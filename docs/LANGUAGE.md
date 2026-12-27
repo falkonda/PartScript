@@ -490,7 +490,8 @@ print(len([1,2]),range(0,1,0.25),zip([1,2],[3,4]),enumerate([7,8],start=1),sorte
 
 ## Export
 
-2D shapes go to [`.dxf` or `.svg`](#flat-drawings), bodies to the others: `export(b,"part.step")`, or
+2D shapes go to [`.dxf` or `.svg`](#flat-drawings), bodies to the others: `export(b,"part.step")`,
+`.pdf` for a [drawing with sizes](#drawings-with-sizes), or
 `.stl` for one part to print, `.3mf` for several parts to print at their places, or `.png` for a
 picture. A list of bodies becomes one file with several parts, named like the variables (an `.stl` has
 no names), or one picture with a colour for each. A picture shows the part from above, from below and
@@ -513,6 +514,27 @@ export(base,"base.stl")
 export([base,lid.at(30)],"print.3mf")
 export([base,lid],"look.png")
 ```
+
+## Drawings with sizes
+
+`export(b,"part.pdf")` makes a finished drawing of a body or a list of bodies. `.svg` and `.dxf` hold the
+same sheet when they get bodies instead of 2D shapes; the `.dxf` is in the size of the part.
+
+```kern
+b=box(80,60,12)
+b.fillet(6,Z)
+b.hole(6.6,at=grid(2,2,60,40),cbore=[11,6])
+b.hole(24)
+export(b,"plate.pdf")
+```
+
+- Three views in first angle: the front, below it the view from above, at its right the view from the
+  left. A view from a corner stands at the lower right.
+- Hidden lines are dashed. Hidden lines of threads are left out.
+- Sizes: width, height and depth over all, and the diameter of each whole round that a view sees from its
+  end, with their number, such as `4× Ø6.6`. Other sizes, tolerances and depths of holes are not written.
+- The scale and the paper, A4 or A3, are chosen so that everything fits. Both stand in the title.
+- Smooth edges, where a rounding begins, are not drawn.
 
 ## Errors
 

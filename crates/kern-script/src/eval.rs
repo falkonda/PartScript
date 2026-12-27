@@ -726,11 +726,13 @@ impl<'a, K: Kernel> Eval<'a, K> {
         let plain = file.len() <= 100 && !file.starts_with(['.', ' ', '-']) && file.chars().all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c)) && !file.contains("..");
         if !plain || file.is_empty() { return err(line, format!("`{}` is not a plain file name", given.chars().take(60).collect::<String>()), "use only letters, digits, - and _; the host picks the folder"); }
         let flat = crate::drawing::kind(file);
-        if flat.is_none() && crate::run::format_of(file).is_none() { return err(line, format!("`{file}` has no known file type"), "end it with .step, .stl, .3mf or .png, or a 2D shape with .dxf or .svg"); }
+        if crate::run::format_of(file).is_none() { return err(line, format!("`{file}` has no known file type"), "end it with .step, .stl, .3mf, .png, .pdf, .svg or .dxf"); }
         if self.exports.iter().any(|e| e.part == self.part && e.file.eq_ignore_ascii_case(file)) { return err(line, format!("`{file}` is exported twice"), "use another name, or export([a, b], ...) for several bodies"); }
         if file.len() < given.len() { self.hints.push(Diag::new(line, format!("the host picks the folder, so {file} is there and not where the script says"))); }
         let value = b.take("b").unwrap_or(Value::None);
-        if let Some(kind) = flat {
+        // Bodies in these files become a drawing on a sheet.
+        fn solid(v: &Value) -> bool { match v { Value::Body(_) => true, Value::List(l) => l.items.first().is_some_and(solid), _ => false } }
+        if let Some(kind) = flat.filter(|_| !solid(&value)) {
             // A layer or group for each part.
             let var = |e: Option<&Expr>, i: usize| e.and_then(|e| e.root_var()).map_or_else(|| format!("part_{}", i + 1), ToString::to_string);
             let parts = match (what.map(|e| &e.kind), value) {

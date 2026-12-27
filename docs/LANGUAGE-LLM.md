@@ -92,6 +92,7 @@ export([case,wheel],"set.step")
 ```
 
 End with the body on a line of its own, which shows size and validity, and the export: `.step`,
-`.stl` for printing, `.3mf` for several parts to print, or `.png`, a picture from four sides. After an
+`.stl` for printing, `.3mf` for several parts to print, `.png`, a picture from four sides, or `.pdf`, a drawing
+with three views, hidden lines, overall sizes and hole diameters (`.svg` and `.dxf` of bodies give it too). After an
 error only the named line needs a change. Later scripts can use the variables of earlier ones that
 had no error.

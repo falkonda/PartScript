@@ -414,7 +414,7 @@ impl<K: Kernel> Eval<'_, K> {
     pub(crate) fn flat_parts(&mut self, line: u32, parts: Vec<(String, Value)>) -> Ev<Vec<drawing::Named>> {
         let mut frame = None;
         parts.into_iter().map(|(name, v)| {
-            if v.ty().meets(Ty::BODY) { return err(line, "a .dxf or .svg file holds 2D shapes, not bodies", "export the shape that is extruded, or the body as .step"); }
+            if v.ty().meets(Ty::BODY) { return err(line, "bodies and 2D shapes don't go into one file", "export them one by one"); }
             let shapes = self.shapes(line, v, "what to export")?;
             let loops = shapes.iter().map(|p| bad(line, shape::in_frame(p, frame.get_or_insert(p.frame)))).collect::<Ev<_>>()?;
             Ok((name, loops))

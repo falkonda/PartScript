@@ -227,7 +227,9 @@ pub struct Mass {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format { Step, Stl, /// Named parts for a slicer, the file type 3MF.
     ThreeMf, /// A picture.
-    Png }
+    Png,
+    /// A drawing with three views and sizes.
+    Sheet(crate::sheet::Paper) }
 
 /// One named solid or group of solids in an export.
 pub struct Part<'a, B> {

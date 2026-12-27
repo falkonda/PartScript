@@ -64,7 +64,7 @@ fn side(s: &Step) -> Seg2 {
 }
 
 /// How far `p` is from the line or arc.
-fn beside(s: &Step, p: Point2) -> f64 {
+pub fn beside(s: &Step, p: Point2) -> f64 {
     match side(s) { Seg2::Arc { a, center, .. } => (p.dist(center) - a.dist(center)).abs(), _ => { let v = s.b - s.a; (p - s.a).cross(v).abs() / v.norm().max(NEAR) } }
 }
 

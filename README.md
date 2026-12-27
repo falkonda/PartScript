@@ -94,6 +94,7 @@ repeat them in patterns, and drill holes with counterbore or countersink. Thread
 M1.6 to M24 and gears are ready-made, and text comes in any TrueType font. You pick edges and faces by
 words such as `top`, `outer` or `concave`. A script can also measure parts, check distance and overlap,
 load STEP, DXF and SVG files and tables of numbers, and write 2D shapes as DXF or SVG for a laser cutter.
+One line, `export(b,"plate.pdf")`, makes a drawing with three views, hidden lines, sizes and hole diameters.
 The whole language is in [docs/LANGUAGE.md](docs/LANGUAGE.md).
 
 Before `kern` writes a print file, it compares it with the exact body. If a wall is missing or the

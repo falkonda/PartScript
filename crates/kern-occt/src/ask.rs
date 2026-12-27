@@ -163,6 +163,10 @@ pub fn write(_: &Ctx, format: Format, parts: &[Part<'_, Body>]) -> Res<Vec<u8>> 
             let size = all.iter().map(|(b, _)| Ok(b.bounds()?.size().norm())).collect::<Res<Vec<f64>>>()?.into_iter().fold(0.0, f64::max);
             Ok(picture::png(&all.par_iter().map(|(b, k)| guard(what, || Ok((mesh::Mesh::of(b, 4e-4 * size, TURN)?, *k)))).collect::<Res<Vec<_>>>()?))
         }
+        Format::Sheet(paper) => {
+            let named: Vec<(&str, &[Body])> = parts.iter().map(|p| (p.name, p.bodies)).collect();
+            Ok(kern_script::sheet::write(paper, &crate::sheet::sheet(&named)?))
+        }
         Format::Step => {
             let files: Vec<String> = parts.iter().map(|p| {
                 let s = if let [b] = p.bodies { b.shape.clone() } else { compound(p.bodies.iter().map(|b| b.shape.clone()))? };

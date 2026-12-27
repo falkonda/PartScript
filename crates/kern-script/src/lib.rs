@@ -27,6 +27,7 @@ mod rounded;
 mod run;
 pub mod select;
 mod shape;
+pub mod sheet;
 mod sig;
 mod stock;
 mod svg;
@@ -39,6 +40,7 @@ pub mod world;
 
 pub use check::{check, check_in};
 pub use diag::Diag;
+pub use drawing::Step;
 pub use engine::Stats;
 pub use eval::Limits;
 pub use format::format;
