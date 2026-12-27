@@ -42,6 +42,8 @@ the examples and the language guide.
 The files are not signed, so Windows and macOS warn at the first start. On a Mac, run
 `xattr -d com.apple.quarantine kern` in the folder once. On Windows, choose "More info", then "Run anyway".
 
+No release there yet, or none for your computer? [Build it yourself](#build-it-yourself) in about 4 minutes.
+
 Open a terminal in the folder. Write `./kern` instead of `kern`, or put the program into a folder of your
 `PATH`; an AI needs the second.
 
