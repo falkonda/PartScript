@@ -115,7 +115,7 @@ surface isn't closed, you get an error and no file.
 ## What it cannot do yet
 
 - There are no sketches with constraints and no joints that move.
-- There is no round with a changing radius.
+- A round can change its radius only along an edge that ends at corners, not around a rim or a rounded outline.
 - Some rounds fail with an error: where two pipes meet, on lofts and at the foot of twisted blades. So does a
   wall inside many lofts. [Which ones](docs/LANGUAGE-MEASURED.md#hard-shapes).
 - Cutting a chamfer or a flat face into the flanks of a thread often breaks the body. You nearly always get told, but

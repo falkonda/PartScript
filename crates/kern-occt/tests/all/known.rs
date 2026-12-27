@@ -322,6 +322,25 @@ fn agrees_with_the_port_on_size() {
     });
 }
 
+/// A round from `p` to `q` on a square edge takes away what the mean of the squares gives.
+#[test]
+fn rounds_that_change_their_radius() {
+    let cut = |p: f64, q: f64, len: f64| (1.0 - PI / 4.0) * len * (p * p + p * q + q * q) / 3.0;
+    near(volume("b=box(20,10,10)\nb.fillet(1,Z,to=3)"), 2000.0 - 4.0 * cut(1.0, 3.0, 10.0), 1e-6, "upright");
+    near(volume("b=box(20,10,10)\nb.fillet(3,top and front,to=1)"), 2000.0 - cut(1.0, 3.0, 20.0), 1e-6, "level");
+    near(volume("b=box(20,10,10)+box(6,10,8).at(0,0,10)\nb.fillet(1,concave,to=3)"), 2480.0 + 2.0 * cut(1.0, 3.0, 10.0), 1e-6, "inside corners");
+    // The first radius is at the lower, the left or the front end, whatever way the kernel's edge runs.
+    for (sel, axis) in [("Z and left and front", 2), ("Z and right and back", 2), ("top and front", 0), ("bottom and back", 0), ("top and left", 1), ("bottom and right", 1)] {
+        let at = |r: &str| { let r = run(&format!("b=box(20,10,10)\nb.fillet({r})\nprint(b.center[{axis}])").replace("SEL", sel)); assert!(r.ok(), "{sel}: {r}"); r.output[0].1.parse::<f64>().unwrap() };
+        assert!(at("1,SEL,to=3") < at("3,SEL,to=1"), "{sel}");
+    }
+    for (src, says) in [("b=cylinder(5,10)\nb.fillet(1,top,to=2)", "is closed, so its radius cannot change"), ("b=box(20,10,10)\nb.fillet(2,Z)\nb.fillet(.5,top,to=1)", "one of these goes on smoothly"), ("b=box(20,10,10)\nb.fillet(1,Z,to=8)", "a radius of 8 does not fit these 4 edges")] {
+        assert!(run(src).to_string().contains(says), "{}", run(src));
+    }
+    // The same sizes at both ends are a plain round.
+    assert_eq!(run("b=box(20,10,10)\nb.fillet(1,Z,to=1)\nb").to_string(), run("b=box(20,10,10)\nb.fillet(1,Z)\nb").to_string());
+}
+
 /// A smooth round of size 1 on a square edge takes 1/10 of its length away, with the centroid 10/63 from
 /// either face.
 #[test]

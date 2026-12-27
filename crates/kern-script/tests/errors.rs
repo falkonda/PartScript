@@ -41,7 +41,7 @@ const CASES: &[(&str, &[&str])] = &[
     ("b=box(1,1,1)\nb.faces(top).workplane()", &["2: a set of faces or edges has no `.workplane` | use .hole(d, on=top), or shape.on(b, top)"]),
     ("b=box(1,1,1)\nb.edges(\"|Z\").fillet(0.1)", &["2: no feature is named \"|Z\" | write Z without quotes"]),
     ("a=math.sin(3)", &["1: there is no `math` module | write sin without `math.` (angles in degrees)"]),
-    ("a=box(1,2,3).fillet(radius=0.1,angel=3)", &["1: fillet has no argument `angel=` | usage: fillet(r, sel..., smooth=, r=, len=, z=, ...)"]),
+    ("a=box(1,2,3).fillet(radius=0.1,angel=3)", &["1: fillet has no argument `angel=` | usage: fillet(r, sel..., smooth=, to=, r=, len=, z=, ...)"]),
     // Results that go nowhere.
     ("box(1,1,1)\nx=1", &["1: the result of this line is not kept | write `name = ...`"]),
     ("box(1,1,1).fillet(0.1)\nx=1", &["1: the result of this line is not kept | write `name = ...`"]),
@@ -109,6 +109,9 @@ const CASES: &[(&str, &[&str])] = &[
     ("a=rect(9,9)\na.fillet(1,concave)", &["2: fillet: no corners match `concave` | choose from: the shape has 4 convex corner"]),
     ("a=rect(9,9)\na.fillet(1,left,n=1)", &["2: fillet: `left,n=1` matches 2 corners, not 1 | narrow it, or change n; matched convex corner at [-4.5,-4.5,0], convex corner at [-4.5,4.5,0]"]),
     ("a=rect(9,9)\na.fillet(1,top)", &["2: fillet: a 2D shape is flat, so `top` does not tell its corners apart | use near(x,y), convex, concave, outer, inner, left, right, front, back, x= or y="]),
+    ("a=rect(9,9)\na.fillet(1,to=2)", &["2: the corners of a 2D shape have one radius each | extrude it first and round the edges with to="]),
+    ("a=box(9,9,9)\na.fillet(1,Z,to=2,smooth=True)", &["2: a smooth round cannot change its size | leave out smooth= or to="]),
+    ("a=box(9,9,9)\na.fillet(1,Z,to=0)", &["2: to is 0, but must be positive | give a positive to"]),
     ("a=rect(9,9)\na.fillet(1,circle)", &["2: `circle, curve, flat, round, smooth, ...` does not apply to corners | use near(x,y), convex, concave, outer, inner, left, right, front, back, x= or y="]),
     ("a=rect(9,9)\nb=a.extrude(2)\na.fillet(1,b)", &["3: names and bodies do not select the corners of a 2D shape | use near(x,y), convex, concave, outer, inner, left, right, front, back, x= or y="]),
     ("a=rect(9,9)\na.fillet(1,name=\"x\")", &["2: a 2D shape takes no name= | name the body instead: .extrude(h,name=\"...\")"]),

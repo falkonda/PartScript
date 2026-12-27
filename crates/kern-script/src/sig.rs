@@ -191,7 +191,7 @@ shape|list.revolve(deg:num=,axis:list=,at:list=) body
 shape|list|path.sweep(path:path|list|shape) body
 
 body|pick.hole(d:num,at:list=,depth:num=,on:sel=,cbore:list=,csink:list=) body
-body|pick|shape|list.fillet(r:num,*sel:sel,smooth:bool=) same
+body|pick|shape|list.fillet(r:num,*sel:sel,smooth:bool=,to:num=) same
 body|pick|shape|list.chamfer(d:num,*sel:sel,d2:num=,on:sel=) same
 body|pick.shell(t:num,*sel:sel) body
 body|pick.draft(deg:num,*sel:sel,pull:list=,at:list=) body
@@ -525,6 +525,6 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for s in &CORE.sigs { assert!(seen.insert((s.recv == Ty::NEVER, s.name)), "{} twice", s.name); }
         assert!(CORE.sigs.len() > 80);
-        assert_eq!(CORE.core_method("fillet").unwrap().usage(), "fillet(r, sel..., smooth=, r=, len=, z=, ...)");
+        assert_eq!(CORE.core_method("fillet").unwrap().usage(), "fillet(r, sel..., smooth=, to=, r=, len=, z=, ...)");
     }
 }

@@ -160,6 +160,11 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             let parts = split(topo, &hit, What::Edges);
             each(body()?, |i, b| if parts[i].is_empty() { Ok(b.clone()) } else { let e: Vec<(usize, f64)> = parts[i].iter().map(|e| (*e, *r)).collect(); Ok(if *smooth { k.smooth(cx, b, &e) } else { k.fillet(cx, b, &e) }?) })?
         }
+        Op::Swell { sel, r } => {
+            let topo = topology(&input[1])?;
+            let parts = split(topo, &pick(sel, topo, What::Edges)?, What::Edges);
+            each(body()?, |i, b| if parts[i].is_empty() { Ok(b.clone()) } else { Ok(k.swell(cx, b, &parts[i], *r)?) })?
+        }
         Op::Chamfer { sel, d1, d2, on } => {
             let topo = topology(&input[1])?;
             let hit = pick(sel, topo, What::Edges)?;
