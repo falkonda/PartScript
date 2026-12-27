@@ -261,6 +261,38 @@ pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<B
     Err(no_fit(cx, b, &v, top, &spare, if smooth { &SMOOTH } else { &ROUND }, |k| try_fillet(cx, b, &v, |i| r(i) * k, grows, smooth).is_ok(), |i| try_fillet(cx, b, &[i], |i| 0.1 * r(i), Grows::Unsure, smooth).is_ok())?)
 }
 
+/// Which end of an edge comes first: the lower one, else the left one, else the front one.
+fn upwards(b: &Body, i: usize) -> Res<bool> {
+    let (p, q) = top_exp::vertices(b.edge(i)?, false);
+    let [p, q] = [p, q].map(|v| crate::geom::at(&occt_topo::brep::tool::pnt(&v)));
+    let d = q - p;
+    if let Some(x) = [d.z, d.x, d.y].into_iter().find(|x| x.abs() > 1e-6) { return Ok(x > 0.0); }
+    Err(KernelError::failed(format!("{} is closed, so its radius cannot change from one end to the other", place(&b.edges()?[i]))).hint("leave out to="))
+}
+
+fn try_swell(cx: &Ctx, b: &Body, edges: &[(usize, bool)], r: [f64; 2], grows: Grows) -> Result<Body, String> {
+    guard("fillet", || {
+        let mut m = MakeFillet::new(b.shape.clone());
+        for (i, up) in edges { let [p, q] = if *up { r } else { [r[1], r[0]] }; m.add_variable_linear(p, q, b.edge(*i)?); }
+        m.build();
+        if !m.is_done() { note("fillet", &m.last_error()); return Err(KernelError::failed("not done")); }
+        let s = one(m.shape().because("no shape")?, "fillet")?;
+        sound(b, trace(s, &[b], &mut m, cx.feature), grows, 1e-6).map_err(KernelError::failed)
+    }).map_err(|e| { note("fillet", &e.message); e.message })
+}
+
+/// Rounds whose radius changes evenly along each edge.
+pub fn swell(cx: &Ctx, b: &Body, edges: &[usize], r: [f64; 2]) -> Res<Body> {
+    let (v, grows) = corners(b, edges.iter().copied(), "round")?;
+    let edges = v.iter().map(|i| Ok((*i, upwards(b, *i)?))).collect::<Res<Vec<_>>>()?;
+    let (first, spare) = Spare::after(|| try_swell(cx, b, &edges, r, grows));
+    if let Ok(b) = first { return Ok(b); }
+    // One by one, because edges that are chosen themselves are not reported as going on.
+    if v.iter().map(|i| Ok(!onwards(b, &[*i])?.is_empty())).collect::<Res<Vec<_>>>()?.contains(&true) { return Err(KernelError::failed("a radius can change only along an edge that ends at corners, and one of these goes on smoothly").hint("choose other edges, or leave out to=")); }
+    let scaled = |k: f64| try_swell(cx, b, &edges, r.map(|r| r * k), grows).is_ok();
+    Err(no_fit(cx, b, &v, r[0].max(r[1]), &spare, &ROUND, scaled, |i| edges.iter().filter(|e| e.0 == i).any(|e| try_swell(cx, b, &[*e], r.map(|r| 0.1 * r), Grows::Unsure).is_ok()))?)
+}
+
 fn try_chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)], k: f64, grows: Grows) -> Result<Body, String> {
     guard("chamfer", || {
         let mut m = MakeChamfer::new(b.shape.clone());

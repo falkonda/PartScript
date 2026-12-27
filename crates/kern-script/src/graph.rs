@@ -60,6 +60,8 @@ pub enum Op {
     Place { on: Sel<Ids>, by: Option<Sel<Ids>>, gap: f64 },
     /// Inputs of these: body, its topology.
     Fillet { sel: Sel<Ids>, r: f64, smooth: bool },
+    /// Rounds whose radius changes evenly from the first to the second along each edge.
+    Swell { sel: Sel<Ids>, r: [f64; 2] },
     Chamfer { sel: Sel<Ids>, d1: f64, d2: f64, on: Option<Sel<Ids>> },
     Shell { open: Option<Sel<Ids>>, t: f64 },
     /// Without a selector: everything that stands along the pull direction.
@@ -139,6 +141,7 @@ impl Op {
             Op::Offset(d) => { h.u64(13).f64(*d); }
             Op::Section(f) => { h.u64(14); feed_frame(h, f); }
             Op::Place { on, by, gap } => { h.u64(15).f64(*gap).u64(u64::from(by.is_some())); on.feed(h); by.iter().for_each(|s| s.feed(h)); }
+            Op::Swell { sel, r } => { h.u64(117).f64(r[0]).f64(r[1]); sel.feed(h); }
             Op::Fillet { sel, r, smooth } => { h.u64(if *smooth { 116 } else { 16 }).f64(*r); sel.feed(h); }
             Op::Chamfer { sel, d1, d2, on } => { h.u64(17).f64(*d1).f64(*d2); sel.feed(h); h.u64(u64::from(on.is_some())); on.iter().for_each(|s| s.feed(h)); }
             Op::Shell { open, t } => { h.u64(18).f64(*t).u64(u64::from(open.is_some())); open.iter().for_each(|s| s.feed(h)); }
@@ -193,7 +196,7 @@ impl Op {
             Op::Offset(_) => "offset",
             Op::Section(_) => "section",
             Op::Place { .. } => "on",
-            Op::Fillet { .. } => "fillet",
+            Op::Fillet { .. } | Op::Swell { .. } => "fillet",
             Op::Chamfer { .. } => "chamfer",
             Op::Shell { .. } => "shell",
             Op::Draft { .. } => "draft",
@@ -220,7 +223,7 @@ impl Op {
 
     /// The first input is a body whose features live on in the result.
     fn keeps_first(&self) -> bool {
-        matches!(self, Op::Offset(_) | Op::Fillet { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Hole(_))
+        matches!(self, Op::Offset(_) | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Hole(_))
     }
 }
 
