@@ -95,6 +95,8 @@ pub enum StmtKind {
     For { vars: Vec<Name>, iter: Expr, body: Vec<Stmt> },
     While { cond: Expr, body: Vec<Stmt> },
     Def(Arc<Def>),
+    /// `from file import a, b as c`: the name there and the name here.
+    Import { file: Name, names: Vec<(Name, Name)> },
     Return(Option<Expr>),
     Assert(Expr),
     Break,
@@ -148,6 +150,7 @@ pub fn assigned(body: &[Stmt], out: &mut BTreeSet<Name>) {
             StmtKind::Assign { vars, .. } | StmtKind::Same { vars, .. } => out.extend(vars.iter().cloned()),
             StmtKind::Aug { var, .. } | StmtKind::SetIndex { var, .. } => { out.insert(var.clone()); }
             StmtKind::Def(d) => { out.insert(d.name.clone()); }
+            StmtKind::Import { names, .. } => out.extend(names.iter().map(|n| n.1.clone())),
             StmtKind::For { vars, body, .. } => { out.extend(vars.iter().cloned()); assigned(body, out); }
             StmtKind::While { body, .. } => assigned(body, out),
             StmtKind::If { arms, other } => { arms.iter().for_each(|(_, b)| assigned(b, out)); assigned(other, out); }

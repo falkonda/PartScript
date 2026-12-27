@@ -38,7 +38,7 @@ mod trim;
 mod value;
 pub mod world;
 
-pub use check::{check, check_in};
+pub use check::{check, check_in, check_with};
 pub use diag::Diag;
 pub use drawing::Step;
 pub use engine::Stats;
@@ -49,7 +49,7 @@ pub use kernel::{Cancel, Ctx, Kernel, KernelError};
 pub use parse::{Parsed, parse};
 pub use recorder::{Recorder, Solid};
 pub use run::{ExportFile, Options, Report, Runner, format_of};
-pub use talk::Talk;
+pub use talk::{Talk, imports};
 pub use world::{Words, World};
 
 /// Every name the language defines, for editors and tests: functions, methods (with a

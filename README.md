@@ -103,7 +103,8 @@ that you extrude (also twisted), turn, sweep or loft. You can join and cut them,
 repeat them in patterns, and drill holes with counterbore or countersink. Threads, screws and nuts from
 M1.6 to M24 and gears are ready-made, and text comes in any TrueType font. You pick edges and faces by
 words such as `top`, `outer` or `concave`, and put parts together by their faces: a lid onto its case,
-a screw into every hole. A script can also measure parts, check distance and overlap,
+a screw into every hole. A part that you need again goes into its own script: `from parts import knob`.
+A script can also measure parts, check distance and overlap,
 load STEP, DXF and SVG files and tables of numbers, and write 2D shapes as DXF or SVG for a laser cutter.
 One line, `export(b,"plate.pdf")`, makes a drawing with three views, hidden lines, sizes and hole diameters.
 The whole language is in [docs/LANGUAGE.md](docs/LANGUAGE.md).

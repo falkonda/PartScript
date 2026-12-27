@@ -1,13 +1,17 @@
 //! Scripts that are sent one after another while somebody works on a part. Each can use the
 //! variables of those before it, as the cells of a notebook do, and pieces of it can be replaced.
-use crate::ast::Name;
+use crate::ast::{Name, StmtKind};
 use crate::check::{self, Names};
 use crate::deep::{SOURCE_LEVELS, deep};
+use crate::diag::Diag;
 use crate::parse::{Parsed, parse_part};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 /// So many scripts are remembered, and what they go on from.
 const KEPT: usize = 100;
+/// So many files can be imported from. Each may import from the next, so this also limits the depth.
+const MAX_FILES: usize = 100;
 
 /// What was sent so far, and what of it the last script needs.
 #[derive(Clone, Debug, Default)]
@@ -156,11 +160,12 @@ fn quoted<'n>(names: impl Iterator<Item = &'n Name>) -> String {
 }
 
 /// The parts as one text, and where each starts: its first byte and its first line.
-pub(crate) struct Whole { pub src: String, pub starts: Vec<(usize, u32)> }
+/// The first ones are files that the others import from, each after those that it imports from itself.
+pub(crate) struct Whole { pub src: String, pub starts: Vec<(usize, u32)>, pub files: Vec<Name> }
 
 impl Whole {
     pub fn new<S: AsRef<str>>(parts: &[S]) -> Self {
-        let mut w = Self { src: String::with_capacity(parts.iter().map(|p| p.as_ref().len() + 1).sum()), starts: vec![] };
+        let mut w = Self { src: String::with_capacity(parts.iter().map(|p| p.as_ref().len() + 1).sum()), starts: vec![], files: vec![] };
         if parts.is_empty() { w.starts.push((0, 1)); }
         let mut line = 1;
         for p in parts {
@@ -172,10 +177,36 @@ impl Whole {
         w
     }
 
-    /// Each part by itself, so that a bracket left open in one does not swallow the next.
+    /// With the files that they import from, as far as they are there.
+    pub fn with(parts: &[&str], inputs: &BTreeMap<String, Arc<[u8]>>) -> Self {
+        let (mut files, mut seen) = (vec![], BTreeSet::new());
+        for p in parts { gather(p, inputs, &mut seen, &mut files); }
+        if files.is_empty() { return Self::new(parts); }
+        let all: Vec<&str> = files.iter().map(|f| &*f.1).chain(parts.iter().copied()).collect();
+        Self { files: files.iter().map(|f| f.0.clone()).collect(), ..Self::new(&all) }
+    }
+
+    pub fn file(&self, name: &str) -> Option<usize> { self.files.iter().position(|f| **f == *name) }
+
+    pub fn parse_files(&self) -> Vec<Parsed> { (0..self.files.len()).map(|i| { let (text, from, line) = self.text(i); parse_part(text, from, line) }).collect() }
+
+    /// Where a line is, for a message about another one: in a file, or in an earlier part.
+    fn place(&self, line: u32) -> String {
+        let p = self.part(line);
+        match self.files.get(p) { Some(f) => format!("{f}.kern line {}", line - self.before(p)), None => format!("the earlier line `{}`", self.line(line)) }
+    }
+
+    /// Names a line as whoever sent the last part counts it, and names the place of any other.
+    pub fn count(&self, d: &mut Diag) {
+        let old = self.before(self.starts.len() - 1);
+        if let Some(l) = d.caller.take() { d.msg += &if l > old { format!(" (called from line {})", l - old) } else { format!(" (called from {})", self.place(l)) }; }
+        if d.line > old { d.line -= old; } else if d.line > 0 { d.msg = format!("{}: {}", self.place(d.line), d.msg); d.line = 0; }
+    }
+
+    /// Each part by itself, so that a bracket left open in one does not swallow the next. Without the files.
     pub fn parse(&self) -> Parsed {
         let mut all = Parsed::default();
-        for i in 0..self.starts.len() {
+        for i in self.files.len()..self.starts.len() {
             let (text, from, line) = self.text(i);
             let p = parse_part(text, from, line);
             all.stmts.extend(p.stmts);
@@ -201,6 +232,25 @@ impl Whole {
     pub fn line(&self, n: u32) -> String {
         let l = self.src.lines().nth(n.max(1) as usize - 1).unwrap_or("").trim();
         if l.chars().count() > 60 { l.chars().take(57).chain("...".chars()).collect() } else { l.into() }
+    }
+}
+
+/// The files that a script imports from, by name.
+pub fn imports(src: &str) -> Vec<String> { deep(SOURCE_LEVELS, || imported(src)).unwrap_or_default().iter().map(|n| format!("{n}.kern")).collect() }
+
+fn imported(src: &str) -> Vec<Name> {
+    if !src.contains("import") { return vec![]; }
+    parse_part(src, 0, 1).stmts.into_iter().filter_map(|s| if let StmtKind::Import { file, .. } = s.kind { Some(file) } else { None }).collect()
+}
+
+/// Each file after those that it needs. In a circle the first one met comes last, and the checker complains.
+fn gather(src: &str, inputs: &BTreeMap<String, Arc<[u8]>>, seen: &mut BTreeSet<Name>, out: &mut Vec<(Name, String)>) {
+    for n in imported(src) {
+        let Some(b) = inputs.get(&format!("{n}.kern")) else { continue };
+        if seen.len() >= MAX_FILES || !seen.insert(n.clone()) { continue; }
+        let text = String::from_utf8_lossy(b).into_owned();
+        gather(&text, inputs, seen, out);
+        out.push((n, text));
     }
 }
 

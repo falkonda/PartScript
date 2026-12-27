@@ -40,21 +40,31 @@ impl Host {
     pub fn report(&self, runner: &mut Runner<Occt>, talk: &Talk, cancel: &Cancel) -> Report<Body> { self.go(runner, talk, cancel, None) }
 
     fn go(&self, runner: &mut Runner<Occt>, talk: &Talk, cancel: &Cancel, export_dir: Option<PathBuf>) -> Report<Body> {
-        let inputs = self.inputs(&talk.parts().concat());
+        let inputs = self.inputs(&talk.parts().join("\n"));
         runner.go_on(talk, &Options { limits: Limits { time: self.limit, ..Limits::default() }, cancel: cancel.clone(), export_dir, inputs, ..Options::default() })
     }
 
-    /// The files that the script names.
-    fn inputs(&self, src: &str) -> BTreeMap<String, Arc<[u8]>> {
-        if !["load", "table", "font"].iter().any(|w| src.contains(w)) { return BTreeMap::new(); }
-        let files = std::fs::read_dir(Self::folder(&self.inputs)).into_iter().flatten().flatten();
-        files.filter_map(|f| {
-            let name = f.file_name().into_string().ok()?;
-            let end = name.rsplit_once('.')?.1.to_ascii_lowercase();
-            if !matches!(end.as_str(), "step" | "stp" | "csv" | "tsv" | "txt" | "ttf" | "dxf" | "svg") || !src.contains(&name) { return None; }
-            Some((name, std::fs::read(f.path()).ok()?.into()))
-        }).collect()
+    /// The files that the script names and the scripts that it imports from, with what those name.
+    pub fn files(&self, src: &str) -> BTreeMap<String, PathBuf> {
+        let mut found = BTreeMap::new();
+        let mut open = vec![src.to_string()];
+        let mut all: Option<Vec<(String, PathBuf)>> = None;
+        while let Some(src) = open.pop() {
+            let scripts = kern_script::imports(&src);
+            if scripts.is_empty() && !["load", "table", "font"].iter().any(|w| src.contains(w)) { continue; }
+            let all = all.get_or_insert_with(|| std::fs::read_dir(Self::folder(&self.inputs)).into_iter().flatten().flatten().filter_map(|f| Some((f.file_name().into_string().ok()?, f.path()))).collect());
+            for (name, path) in all {
+                let Some((_, end)) = name.rsplit_once('.') else { continue };
+                let script = scripts.contains(name);
+                let data = matches!(&*end.to_ascii_lowercase(), "step" | "stp" | "csv" | "tsv" | "txt" | "ttf" | "dxf" | "svg") && src.contains(&**name);
+                if !script && !data || found.insert(name.clone(), path.clone()).is_some() || !script { continue; }
+                if let Ok(b) = std::fs::read(path) { open.push(String::from_utf8_lossy(&b).into_owned()); }
+            }
+        }
+        found
     }
+
+    pub fn inputs(&self, src: &str) -> BTreeMap<String, Arc<[u8]>> { self.files(src).into_iter().filter_map(|(n, p)| Some((n, std::fs::read(p).ok()?.into()))).collect() }
 
     fn args(&self) -> Vec<std::ffi::OsString> {
         let mut a: Vec<std::ffi::OsString> = vec!["worker".into()];

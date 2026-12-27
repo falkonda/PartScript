@@ -54,6 +54,12 @@ fn the_page_follows_the_file() {
     std::fs::write(&file, "b=box(11,20,30)\n").unwrap();
     let (head, _) = next(at, &mut number);
     assert!(head.contains("\"size\":[11,20,30]") && head.contains("\"errors\":[]"), "{head}");
+    // It also follows the scripts that this one uses.
+    std::fs::write(dir.join("sizes.kern"), "w=12\n").unwrap();
+    std::fs::write(&file, "from sizes import w\nb=box(w,20,30)\n").unwrap();
+    assert!(next(at, &mut number).0.contains("\"size\":[12,20,30]"));
+    std::fs::write(dir.join("sizes.kern"), "w=13.5\n").unwrap();
+    assert!(next(at, &mut number).0.contains("\"size\":[13.5,20,30]"));
     drop(k);
     std::fs::remove_dir_all(&dir).unwrap();
 }

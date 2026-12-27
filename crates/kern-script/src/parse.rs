@@ -12,6 +12,8 @@ use std::sync::Arc;
 const MAX_DEPTH: u16 = 100;
 /// Parameters of one function, or named arguments of one call.
 const MAX_NAMED: usize = 40;
+/// What scripts for Python often start with.
+const PYTHON: [&str; 19] = ["math", "numpy", "np", "cadquery", "cq", "build123d", "solid", "solid2", "ocp_vscode", "OCP", "os", "sys", "random", "itertools", "functools", "typing", "dataclasses", "collections", "trimesh"];
 
 #[derive(Default)]
 pub struct Parsed {
@@ -33,7 +35,7 @@ pub(crate) fn parse_here(src: &str) -> Parsed { parse_part(src, 0, 1) }
 /// The text from the byte `from`, which starts the line `line`, to the end.
 pub(crate) fn parse_part(src: &str, from: usize, line: u32) -> Parsed {
     let lexed = lex::lex_part(src, from, line);
-    let mut p = Parser { src, toks: lexed.tokens, i: 0, errors: lexed.errors, lost: BTreeSet::new(), unset: BTreeSet::new(), nest: 0, base: 0, selecting: false, in_def: false, in_loop: false };
+    let mut p = Parser { src, toks: lexed.tokens, i: 0, errors: lexed.errors, lost: BTreeSet::new(), unset: BTreeSet::new(), nest: 0, base: 0, selecting: false, in_def: false, in_loop: false, blocks: 0 };
     let mut stmts = vec![];
     loop {
         match p.peek() {
@@ -64,6 +66,8 @@ struct Parser<'a> {
     selecting: bool,
     in_def: bool,
     in_loop: bool,
+    /// So many blocks are open.
+    blocks: u16,
 }
 
 /// The error is already in `errors`.
@@ -188,6 +192,13 @@ impl Parser<'_> {
     }
 
     fn block(&mut self, what: &str) -> PResult<Vec<Stmt>> {
+        self.blocks += 1;
+        let r = self.block_body(what);
+        self.blocks -= 1;
+        r
+    }
+
+    fn block_body(&mut self, what: &str) -> PResult<Vec<Stmt>> {
         // Where an indented block follows, it is clear without the colon.
         let clear = *self.peek() == Tok::Newline && matches!(self.toks.get(self.i + 1), Some(Token { tok: Tok::Indent, .. }));
         if !clear { self.expect(":", &format!("after {what}"))?; }
@@ -293,6 +304,29 @@ impl Parser<'_> {
         Ok(StmtKind::Def(Arc::new(Def { name, params, body: body?, line })))
     }
 
+    /// `from file import a, b as c`
+    fn import(&mut self) -> PResult<StmtKind> {
+        let from = self.is("from");
+        self.i += 1;
+        let file = self.name("the name of a script")?;
+        if PYTHON.contains(&&*file) { return Err(self.fail("Python's modules are not there", "remove the line; sin, sqrt, pi and all shapes are built in (angles in degrees)")); }
+        if self.is(".") { return Err(self.fail("a script to import from must be in the same folder", "write its name without a folder and without .kern")); }
+        if !from { return Err(self.fail("`import` needs the names to take", format!("write `from {file} import name`"))); }
+        if self.blocks > 0 { return Err(self.fail("an import stands inside a block", "put it at the top of the script, without indentation")); }
+        if !self.eat("import") { let f = self.found(); return Err(self.fail(format!("expected `import`, found {f}"), format!("write `from {file} import name`"))); }
+        if self.is("*") { return Err(self.fail("`import *` would hide where a name comes from", format!("name what you need: `from {file} import a, b`"))); }
+        let bracket = self.eat("(");
+        let mut names = vec![];
+        loop {
+            let there = self.name("a name")?;
+            let here = if *self.peek() == Tok::Name && self.text(&self.toks[self.i]) == "as" { self.i += 1; self.name("a name")? } else { there.clone() };
+            names.push((there, here));
+            if !self.eat(",") || bracket && self.is(")") { break; }
+        }
+        if bracket { self.expect(")", "after the names")?; }
+        Ok(StmtKind::Import { file, names })
+    }
+
     fn simple(&mut self) -> PResult<StmtKind> {
         match self.peek() {
             Tok::Op("pass") => { self.i += 1; return Ok(StmtKind::Pass); }
@@ -315,7 +349,7 @@ impl Parser<'_> {
                 if self.eat(",") { self.expr()?; }
                 return Ok(StmtKind::Assert(e));
             }
-            Tok::Op("import" | "from") => return Err(self.fail("there are no imports", "remove the line; sin, sqrt, pi and all shapes are built in (angles in degrees)")),
+            Tok::Op("import" | "from") => return self.import(),
             Tok::Op("elif" | "else") => { let f = self.found(); return Err(self.fail(format!("{f} has no matching `if`"), "align it with its `if`")); }
             _ => {}
         }
@@ -734,7 +768,7 @@ impl Parser<'_> {
         if self.nest > 8 && code.contains(['"', '\'']) { self.nest -= 1; return Err(self.fail("f-strings are nested too deep", "use a variable")); }
         let lexed = lex::lex(code.trim());
         let base = base + (code.len() - code.trim_start().len());
-        let mut p = Parser { src: code.trim(), toks: lexed.tokens, i: 0, errors: lexed.errors, lost: BTreeSet::new(), unset: BTreeSet::new(), nest: self.nest, base, selecting: false, in_def: false, in_loop: false };
+        let mut p = Parser { src: code.trim(), toks: lexed.tokens, i: 0, errors: lexed.errors, lost: BTreeSet::new(), unset: BTreeSet::new(), nest: self.nest, base, selecting: false, in_def: false, in_loop: false, blocks: 0 };
         let mut r = p.expr();
         if r.is_ok() && !matches!(p.peek(), Tok::Newline | Tok::Eof) {
             let f = p.found();

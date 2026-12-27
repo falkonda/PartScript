@@ -11,12 +11,14 @@ use crate::engine::Engine;
 use crate::exec::{Fail, Val};
 use crate::graph::{Op, Site};
 use crate::kernel::Kernel;
+use crate::parse::Parsed;
 use crate::sig::{self, Need, Sig, Slot, Ty, Words};
 use crate::talk::Whole;
 use crate::value::*;
 use crate::world::{Call, Datum, World};
 use kern_math::{Frame, Vec3};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::sync::Arc;
 
 pub enum Halt {
@@ -61,6 +63,20 @@ pub enum Piece {
     Node(NodeId),
 }
 
+/// For the checker and for a run that was not checked.
+pub(crate) fn no_file(line: u32, file: &str) -> Diag { Diag::new(line, format!("there is no script {file}.kern")).fix(format!("put {file}.kern beside this script")) }
+
+pub(crate) fn not_in_file<'n>(line: u32, file: &str, name: &str, has: impl Iterator<Item = &'n Name>) -> Diag {
+    let mut has: Vec<&str> = has.map(|n| &**n).collect();
+    has.sort_unstable();
+    let fix = match crate::diag::closest(name, has.iter().copied()) {
+        Some(c) => format!("did you mean `{c}`?"),
+        None if has.is_empty() => "it sets no names".into(),
+        None => { let more = if has.len() > 8 { ", ..." } else { "" }; has.truncate(8); format!("it has {}{more}", has.join(", ")) }
+    };
+    Diag::new(line, format!("{file}.kern has no `{name}`")).fix(fix)
+}
+
 pub struct ExportJob {
     pub line: u32,
     pub file: String,
@@ -89,6 +105,15 @@ pub struct Eval<'a, K: Kernel> {
     whole: &'a Whole,
     /// So many parts of the script ran before.
     known: usize,
+    /// Scripts to import from, in the order of [`Whole::files`].
+    files: &'a [Parsed],
+    ran: Vec<bool>,
+    /// The variables of each file and, last, of the script. Those in use are in `globals`.
+    homes: Vec<HashMap<Name, Value>>,
+    /// Whose variables these are.
+    home: usize,
+    /// What the files made for themselves. It counts only where the script uses it.
+    pub aside: Vec<Range<NodeId>>,
     pub limits: &'a Limits,
     pub inputs: &'a BTreeMap<String, Arc<[u8]>>,
     steps: u64,
@@ -114,9 +139,9 @@ pub struct Eval<'a, K: Kernel> {
 }
 
 impl<'a, K: Kernel> Eval<'a, K> {
-    pub fn new(eng: Engine<'a, K>, world: Option<Around<'a>>, whole: &'a Whole, known: usize, limits: &'a Limits, inputs: &'a BTreeMap<String, Arc<[u8]>>) -> Self {
+    pub fn new(eng: Engine<'a, K>, world: Option<Around<'a>>, whole: &'a Whole, known: usize, files: &'a [Parsed], limits: &'a Limits, inputs: &'a BTreeMap<String, Arc<[u8]>>) -> Self {
         let words = world.as_ref().map_or(Words::core(), |w| w.words());
-        Self { eng, world, words, asked: None, whole, known, limits, inputs, steps: 0, items: 0, depth: 0, globals: HashMap::new(), frames: vec![], callers: vec![], part: 0, quiet: false, shown: false, errors: vec![], out: vec![], exports: vec![], hints: vec![], sized: vec![] }
+        Self { eng, world, words, asked: None, whole, known, files, ran: vec![false; files.len()], homes: vec![HashMap::new(); files.len() + 1], home: files.len(), aside: vec![], limits, inputs, steps: 0, items: 0, depth: 0, globals: HashMap::new(), frames: vec![], callers: vec![], part: 0, quiet: false, shown: false, errors: vec![], out: vec![], exports: vec![], hints: vec![], sized: vec![] }
     }
 
     pub fn hint(&mut self, line: u32, msg: String, fix: String) {
@@ -131,6 +156,40 @@ impl<'a, K: Kernel> Eval<'a, K> {
             self.shown = check::shown(body, i, |l| self.whole.part(l));
             if let Err(Halt::Fatal(d) | Halt::Diag(d)) = self.block(std::slice::from_ref(s)) { self.errors.push(d); return; }
         }
+    }
+
+    /// Changes to the variables of another file, and tells whose were in use.
+    fn enter(&mut self, home: usize) -> usize {
+        std::mem::swap(&mut self.globals, &mut self.homes[self.home]);
+        std::mem::swap(&mut self.globals, &mut self.homes[home]);
+        std::mem::replace(&mut self.home, home)
+    }
+
+    fn import(&mut self, line: u32, file: &Name, names: &[(Name, Name)]) -> Ev<()> {
+        let Some(i) = self.whole.file(file) else { return Err(Halt::Diag(no_file(line, file))) };
+        if !std::mem::replace(&mut self.ran[i], true) { self.run_file(i)?; }
+        for (there, here) in names {
+            let Some(v) = self.homes[i].get(there).cloned() else { return Err(Halt::Diag(not_in_file(line, file, there, self.homes[i].keys()))) };
+            self.set(here, v);
+        }
+        Ok(())
+    }
+
+    /// Runs a file once. What it prints, shows and exports is for those who run it by itself.
+    fn run_file(&mut self, i: usize) -> Ev<()> {
+        let was = (self.part, self.quiet, self.shown);
+        let (from, back) = (self.eng.graph.nodes.len() as NodeId, self.enter(i));
+        (self.part, self.quiet) = (i, true);
+        let body = &self.files[i].stmts;
+        let mut done = Ok(());
+        for (k, s) in body.iter().enumerate() {
+            self.shown = check::shown(body, k, |_| 0);
+            if let Err(h) = self.block(std::slice::from_ref(s)) { done = Err(h); break; }
+        }
+        self.enter(back);
+        (self.part, self.quiet, self.shown) = was;
+        self.aside.push(from..self.eng.graph.nodes.len() as NodeId);
+        done
     }
 
     fn fatal<T>(&self, line: u32, what: &str, fix: &str) -> Ev<T> { Err(Halt::Fatal(Diag::new(line, format!("stopped: {what}")).fix(fix))) }
@@ -359,7 +418,8 @@ impl<'a, K: Kernel> Eval<'a, K> {
                 if !self.truth(cond.line, c)? { break; }
                 match self.block(body)? { Flow::Break => break, Flow::Return(v) => return Ok(Flow::Return(v)), Flow::Next | Flow::Continue => {} }
             },
-            StmtKind::Def(d) => self.set(&d.name, Value::Def(d.clone())),
+            StmtKind::Def(d) => self.set(&d.name, Value::Def(d.clone(), self.home)),
+            StmtKind::Import { file, names } => self.import(line, file, names)?,
             StmtKind::Return(e) => return Ok(Flow::Return(match e { Some(e) => self.eval(e)?, None => Value::None })),
             StmtKind::Assert(e) => self.assert(e)?,
             StmtKind::Break => return Ok(Flow::Break),
@@ -490,7 +550,7 @@ impl<'a, K: Kernel> Eval<'a, K> {
                 format!("2D shape, area {about}{}, box {about}{}..{}", num(e.area), point(e.min), point(e.max))
             }
             Value::Thing(t) => { let s = self.world.as_mut().map_or(String::new(), |w| w.show(t, false)); self.charge(line, s.len())?; s }
-            v @ (Value::Path(_) | Value::Elem(_) | Value::Sel(_) | Value::Plane(_) | Value::Def(_) | Value::Lazy(..) | Value::Poison) => self.what(&v),
+            v @ (Value::Path(_) | Value::Elem(_) | Value::Sel(_) | Value::Plane(_) | Value::Def(..) | Value::Lazy(..) | Value::Poison) => self.what(&v),
         })
     }
 
@@ -694,12 +754,12 @@ impl<'a, K: Kernel> Eval<'a, K> {
 
     fn call(&mut self, line: u32, name: &Name, args: &[Arg]) -> Ev<Value> {
         match self.get(name) {
-            Some(Value::Def(d)) => { let d = d.clone(); let v = self.call_def(line, &d, args); self.asked = None; return v; }
+            Some(Value::Def(d, home)) => { let (d, home) = (d.clone(), *home); let v = self.call_def(line, &d, home, args); self.asked = None; return v; }
             Some(Value::Poison) => return Err(Halt::Poison),
             _ => {}
         }
         let Some(sig) = self.words.function(name) else {
-            let fix = unknown_function(self.words, name, self.globals.iter().filter(|(_, v)| matches!(v, Value::Def(_))).map(|(k, _)| &**k));
+            let fix = unknown_function(self.words, name, self.globals.iter().filter(|(_, v)| matches!(v, Value::Def(..))).map(|(k, _)| &**k));
             return err(line, format!("there is no function `{name}`"), fix);
         };
         let vals = self.args(args)?;
@@ -767,17 +827,23 @@ impl<'a, K: Kernel> Eval<'a, K> {
         Ok(Value::None)
     }
 
-    fn call_def(&mut self, line: u32, d: &Arc<Def>, args: &[Arg]) -> Ev<Value> {
+    fn call_def(&mut self, line: u32, d: &Arc<Def>, home: usize, args: &[Arg]) -> Ev<Value> {
         let vals = self.args(args)?;
         let names: Vec<Option<&str>> = vals.iter().map(|v| v.0.as_deref()).collect();
         let slots = sig::assign_def(d, &names).map_err(|(m, f)| Halt::Diag(Diag::new(line, m).fix(f)))?;
-        let mut frame: HashMap<Name, Value> = slots.into_iter().zip(vals).map(|(i, (_, v))| (d.params[i].0.clone(), v)).collect();
-        for (n, default) in &d.params {
-            if frame.contains_key(n) { continue; }
-            let Some(e) = default else { return Err(Halt::Poison) };
-            let v = self.eval(e)?;
-            frame.insert(n.clone(), v);
-        }
+        let frame: HashMap<Name, Value> = slots.into_iter().zip(vals).map(|(i, (_, v))| (d.params[i].0.clone(), v)).collect();
+        let back = self.enter(home);
+        let r = self.run_def(line, d, frame);
+        self.enter(back);
+        match r? { Flow::Return(Value::Poison) => Err(Halt::Poison), Flow::Return(v) => Ok(v), _ => Ok(Value::None) }
+    }
+
+    fn run_def(&mut self, line: u32, d: &Arc<Def>, mut frame: HashMap<Name, Value>) -> Ev<Flow> {
+        // Defaults see what is outside the function, not the variables of whoever calls it.
+        self.frames.push(HashMap::new());
+        let defaults = d.params.iter().filter(|p| !frame.contains_key(&p.0)).map(|(n, e)| Ok((n.clone(), self.eval(e.as_ref().ok_or(Halt::Poison)?)?))).collect::<Ev<Vec<_>>>();
+        self.frames.pop();
+        frame.extend(defaults?);
         self.frames.push(frame);
         self.callers.push(line);
         self.depth += 1;
@@ -785,7 +851,7 @@ impl<'a, K: Kernel> Eval<'a, K> {
         self.depth -= 1;
         self.callers.pop();
         self.frames.pop();
-        match r? { Flow::Return(Value::Poison) => Err(Halt::Poison), Flow::Return(v) => Ok(v), _ => Ok(Value::None) }
+        r
     }
 
     fn method(&mut self, line: u32, recv: &Expr, name: &Name, args: Option<&[Arg]>, e: &Expr) -> Ev<Value> {

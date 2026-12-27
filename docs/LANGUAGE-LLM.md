@@ -1,8 +1,8 @@
 # kern: CAD in short scripts
 
-Python syntax: `=`, `def`, `for`, `while`, `if`, lists, f-strings, `print`, `assert`; no imports,
-classes or dicts. mm and degrees. Z is up, front is -y, right is +x. Write `20*sin(45)`, never a
-rounded number.
+Python syntax: `=`, `def`, `for`, `while`, `if`, lists, f-strings, `print`, `assert`; no classes or
+dicts. `from parts import knob` takes from `parts.kern` in the same folder; nothing else can be
+imported. mm and degrees. Z is up, front is -y, right is +x. Write `20*sin(45)`, never a rounded number.
 
 A line that calls a method changes its variable: `b.fillet(2,Z)` is `b=b.fillet(2,Z)`; inside an
 expression it returns a changed copy. A line with only a value prints it. Unused results are
