@@ -34,7 +34,7 @@ whole kernel, so it takes a few minutes. GitHub's computers build everything, te
 minutes on Linux and 6 on Windows.
 
 ```bash
-git clone https://github.com/roskuttan/PartScript.git && cd PartScript
+git clone https://github.com/falkonda/PartScript.git && cd PartScript
 ```
 ```bash
 ./kernel/setup.sh
