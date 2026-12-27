@@ -445,7 +445,9 @@ model coordinates: the two that vary over the face, `[x,y]` on top, `[y,z]` on t
 several faces with the same middle. `on=` names the side to drill from, by default the top, or a
 face; `on=X` means from the right and `on=-X` from the left. From a side, a hole starts where the
 drill first meets the body at that point: in the low rim of a flange beside its hub, on the floor
-of a pocket, or across a round shaft. `cbore=[wide,depth]` and `csink=[wide,angle]` widen its start;
+of a pocket, or across a round shaft. On a round place depths count from where the middle of the drill
+meets it. Without `at=`, a side that has no flat face, such as the top of a ball, is drilled in the middle of
+the body. `cbore=[wide,depth]` and `csink=[wide,angle]` widen its start;
 `wide` is the diameter at the surface, above that of the hole.
 
 ```kern

@@ -409,9 +409,17 @@ pub fn seats(topo: &Topo, sel: &Sel<Ids>) -> Res<Vec<(Vec3, Vec3)>> {
     Ok(out)
 }
 
+/// Where a hole starts, and how far the drill also reaches outwards from there: on a round place the
+/// material beside its middle would stay otherwise.
+type Start = (Vec3, f64);
+
 /// Where each hole starts and which way is out.
-fn starts<K: Kernel>(k: &K, body: &[K::Body], topo: &Topo, spec: &HoleSpec, all: &Aabb3) -> Res<(Vec<Vec3>, Vec3)> {
-    if let (Sel::Side(side, high), Some(at)) = (&spec.on, &spec.at) { return from_side(k, body, topo, spec, all, (*side, *high), at); }
+fn starts<K: Kernel>(k: &K, body: &[K::Body], topo: &Topo, spec: &HoleSpec, all: &Aabb3) -> Res<(Vec<Start>, Vec3)> {
+    if let Sel::Side(side, high) = &spec.on {
+        if let Some(at) = &spec.at { return from_side(k, body, topo, spec, all, (*side, *high), at); }
+        // A side without a flat face, such as the top of a ball: in the middle of the body.
+        if pick(&spec.on, topo, What::Faces).is_err() { return from_side(k, body, topo, spec, all, (*side, *high), &[HolePoint::Space((all.min + all.max) * 0.5)]); }
+    }
     let (p0, n) = one_plane(topo, &spec.on, spec.at.is_none())?;
     let main = (0..3).find(|i| axis(n, *i).abs() > 1.0 - 1e-12);
     let points: Vec<Vec3> = match &spec.at {
@@ -435,12 +443,12 @@ fn starts<K: Kernel>(k: &K, body: &[K::Body], topo: &Topo, spec: &HoleSpec, all:
             return Err(Fail::op(format!("the hole at {} is off the face {{sel}}", point(*p)), format!("at= takes model coordinates; the face spans {}", span.join(", "))));
         }
     }
-    Ok((points, n))
+    Ok((points.into_iter().map(|p| (p, 0.0)).collect(), n))
 }
 
 /// A drill that comes from one side starts at the first flat face it meets: in the disc of a
 /// flange that lies lower than its hub, or on the floor of a pocket.
-fn from_side<K: Kernel>(k: &K, body: &[K::Body], topo: &Topo, spec: &HoleSpec, all: &Aabb3, (side, high): (usize, bool), at: &[HolePoint]) -> Res<(Vec<Vec3>, Vec3)> {
+fn from_side<K: Kernel>(k: &K, body: &[K::Body], topo: &Topo, spec: &HoleSpec, all: &Aabb3, (side, high): (usize, bool), at: &[HolePoint]) -> Res<(Vec<Start>, Vec3)> {
     let n = [Vec3::X, Vec3::Y, Vec3::Z][side] * if high { 1.0 } else { -1.0 };
     let outside = if high { axis(all.max, side) } else { axis(all.min, side) };
     let mut flat: Vec<(f64, &Aabb3)> = topo.faces.iter().filter_map(|f| match f.kind { FaceKind::Flat { normal } if normal.dot(n) > 1.0 - 1e-12 => Some((f.mid.dot(n), &f.bounds)), _ => None }).collect();
@@ -460,12 +468,21 @@ fn from_side<K: Kernel>(k: &K, body: &[K::Body], topo: &Topo, spec: &HoleSpec, a
         let mut below = flat.iter().filter(|f| near(f.1, p)).map(|f| p + n * (f.0 - p.dot(n)));
         let step = n * (1e-6 * (1.0 + all.size().norm()));
         let filled = |q: Vec3| -> Res<bool> { for b in body { if k.contains(b, q)? { return Ok(true); } } Ok(false) };
-        for q in below.clone() { if filled(q - step)? && !filled(q + step)? { return Ok(q); } }
+        for q in below.clone() { if filled(q - step)? && !filled(q + step)? { return Ok((q, 0.0)); } }
         // Over an opening: at the level of the face around it.
-        if let Some(q) = below.next() { return Ok(q); }
+        if let Some(q) = below.next() { return Ok((q, 0.0)); }
         // A curved face, as across a shaft: from outside.
-        if spec.depth.is_none() && spec.cbore.is_none() && spec.csink.is_none() { return Ok(p + n); }
-        Err(Fail::op(format!("the hole at [{}] meets no flat face from that side, so its depth has no start", place()), "leave out depth, cbore and csink, or cut a cylinder"))
+        if spec.depth.is_none() && spec.cbore.is_none() && spec.csink.is_none() { return Ok((p + n, 0.0)); }
+        // Depths count from where the middle of the drill meets the material.
+        let long = axis(all.max, side) - axis(all.min, side);
+        let mut out = 0.0;
+        for i in 1..=500 {
+            let mut into = long * f64::from(i) / 500.0;
+            if !filled(p - n * into)? { out = into; continue; }
+            for _ in 0..40 { let m = f64::midpoint(out, into); if filled(p - n * m)? { into = m; } else { out = m; } }
+            return Ok((p - n * into, into + 1.0));
+        }
+        Err(Fail::op(format!("the hole at [{}] meets no material from that side", place()), "move it, or cut a cylinder"))
     }).collect::<Res<_>>()?;
     Ok((points, n))
 }
@@ -474,13 +491,17 @@ fn hole<K: Kernel>(k: &K, cx: &Ctx, body: &[K::Body], topo: &Topo, spec: &HoleSp
     let b = bounds(k, body)?;
     let (points, n) = starts(k, body, topo, spec, &b)?;
     let corners: Vec<Vec3> = (0..8).map(|i| Vec3::new(if i & 1 == 0 { b.min.x } else { b.max.x }, if i & 2 == 0 { b.min.y } else { b.max.y }, if i & 4 == 0 { b.min.z } else { b.max.z })).collect();
-    let tools: Vec<Vec<K::Body>> = points.par_iter().map(|p| {
+    let tools: Vec<Vec<K::Body>> = points.par_iter().map(|(p, up)| {
         // A through hole ends 1 mm outside, so that no face of the tool lies on the body.
         let depth = spec.depth.unwrap_or_else(|| corners.iter().map(|c| (*p - *c).dot(n)).fold(0.0, f64::max) + 1.0);
         let f = Frame::from_z(*p, -n).ok_or_else(internal)?;
-        let mut v = vec![k.cylinder(cx, &f, spec.d / 2.0, depth)?];
-        if let Some((d, deep)) = spec.cbore { v.push(k.cylinder(cx, &f, d / 2.0, deep)?); }
-        if let Some((d, angle)) = spec.csink { v.push(k.cone(cx, &f, d / 2.0, spec.d / 2.0, (d - spec.d) / 2.0 / (angle / 2.0).tan())?); }
+        let high = Frame::from_z(*p + n * *up, -n).ok_or_else(internal)?;
+        let mut v = vec![k.cylinder(cx, &high, spec.d / 2.0, depth + up)?];
+        if let Some((d, deep)) = spec.cbore { v.push(k.cylinder(cx, &high, d / 2.0, deep + up)?); }
+        if let Some((d, angle)) = spec.csink {
+            v.push(k.cone(cx, &f, d / 2.0, spec.d / 2.0, (d - spec.d) / 2.0 / (angle / 2.0).tan())?);
+            if *up > 0.0 { v.push(k.cylinder(cx, &high, d / 2.0, *up)?); }
+        }
         Ok(v)
     }).collect::<Res<_>>()?;
     let tools: Vec<&K::Body> = tools.iter().flatten().collect();

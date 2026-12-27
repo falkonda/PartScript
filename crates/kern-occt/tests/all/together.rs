@@ -47,3 +47,19 @@ fn what_does_not_fit_is_explained() {
     ];
     all(&cases, |(src, want)| { let r = run(&format!("b=box(40,30,10)\n{src}")); assert!(!r.ok() && r.to_string().contains(want), "{src}: {r}"); });
 }
+
+/// Volumes against the same thing cut by hand.
+#[test]
+fn holes_start_on_round_places_too() {
+    let cases = [
+        ("b=sphere(20)", "b.hole(5)", "cylinder(2.5,60,center=True)"),
+        ("b=sphere(20)", "b.hole(5,depth=8)", "cylinder(2.5,30).at(z=12)"),
+        ("b=sphere(20)", "b.hole(4,on=right,cbore=[8,3])", "[cylinder(2,60,axis=X,center=True),cylinder(4,30,axis=X).at(17)]"),
+        ("b=cylinder(10,60,axis=X).at(-30)", "b.hole(4,at=[[-20,0],[20,3]],on=front,depth=5)", "[cylinder(2,30,axis=-Y).at(-20,-5,0),cylinder(2,30,axis=-Y).at(20,-(100-9)**0.5+5,3)]"),
+        ("b=cylinder(10,60)", "b.hole(4,at=[0,30],on=front,csink=[8,90])", "[cylinder(2,60,axis=Y,center=True).at(z=30),cone(2,4,2).rotate(X,90).at(0,-8,30),cylinder(4,20,axis=-Y).at(0,-10,30)]"),
+    ];
+    all(&cases, |(b, hole, by_hand)| {
+        let r = run(&format!("{b}\nc=b-{by_hand}\n{hole}\nprint(b.valid,abs(b.volume/c.volume-1)<1e-6,b.volume,c.volume)"));
+        assert!(r.ok() && r.output[0].1.starts_with("True True"), "{hole}: {r}");
+    });
+}
