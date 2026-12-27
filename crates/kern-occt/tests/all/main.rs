@@ -10,3 +10,4 @@ mod offset;
 mod parts;
 mod promises;
 mod stock;
+mod text;

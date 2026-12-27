@@ -62,6 +62,7 @@ jobs:
           rm -f "out/$d"/*.d "out/$d"/*.pdb
           cp -r README.md LICENSE NOTICE examples skill "out/$d/"
           cp kernel/README.md kernel/LICENSE-LGPL-2.1.txt kernel/OCCT_LGPL_EXCEPTION.txt "out/$d/kernel/"
+          cp crates/kern-script/font/LICENSE-DejaVu.txt "out/$d/"
           cp docs/LANGUAGE*.md "out/$d/docs/"
           cd out
           if [ "$RUNNER_OS" = Windows ]; then 7z a -bso0 "$d.zip" "$d"; else tar czf "$d.tar.gz" "$d"; fi

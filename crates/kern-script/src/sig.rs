@@ -108,6 +108,8 @@ pub struct Sig {
     bare: Option<Ty>,
     /// Written without brackets.
     constant: bool,
+    /// Takes the place of a function of the language.
+    replaces: bool,
 }
 
 /// Named filters that go with selectors.
@@ -130,6 +132,7 @@ ngon(n:num,r:num=,across:num=) shape
 slot(w:num,h:num) shape
 poly(*points:list|elem,r:num=) shape
 hull(*shapes:shape|list) shape
+text(text:str,h:num,font:str=,align:str=,gap:num=) shape|list
 gear(m:num,z:num,angle:num=,inner:bool=,gap:num=) shape
 thread(size:str|num,h:num,pitch:num=,inner:bool=,gap:num=) body
 screw(size:str,length:num,head:str=,plain:bool=) body
@@ -244,7 +247,8 @@ impl Words {
     /// one that takes the rest. A type is one of `num bool str list body shape path any none` or a
     /// kind, or several with `|`. The result `same` is what the method was called on. `list/same`
     /// gives a list if there are no arguments, for a word that reads a value and also sets it. `+`
-    /// is for words that do something: their result need not be kept.
+    /// is for words that do something: their result need not be kept. A function with `!` in front
+    /// takes the place of one that the language has: `!text(text:str) label`.
     ///
     /// # Panics
     /// If the table has a mistake, or a word that the language has already.
@@ -253,7 +257,7 @@ impl Words {
         let w = Words::table(kinds, table);
         for (i, s) in w.sigs.iter().enumerate() {
             let same = |o: &Sig| o.name == s.name && if s.recv == Ty::NEVER { o.recv == Ty::NEVER } else { o.recv.meets(s.recv) };
-            assert!(!w.sigs[..i].iter().any(same), "`{}` is there twice", s.name);
+            assert!(!w.sigs[..i].iter().any(|o| same(o) && (o.host || !s.replaces)), "`{}` is there twice", s.name);
         }
         w
     }
@@ -269,7 +273,7 @@ impl Words {
     }
 
     fn named(&self, name: &str) -> impl Iterator<Item = &Sig> { self.by_name.get(name).into_iter().flatten().map(|i| &self.sigs[*i]) }
-    pub(crate) fn function(&self, name: &str) -> Option<&Sig> { self.named(name).find(|s| s.recv == Ty::NEVER) }
+    pub(crate) fn function(&self, name: &str) -> Option<&Sig> { self.named(name).filter(|s| s.recv == Ty::NEVER).last() }
     pub(crate) fn constant(&self, name: &str) -> Option<&Sig> { self.function(name).filter(|s| s.constant) }
     /// The methods that this can mean for a value of type `ty`: one, or none, if the type is known.
     /// What other languages call a method counts only for those of the language itself.
@@ -288,6 +292,7 @@ impl Words {
 }
 
 fn parse_sig(line: &'static str, kinds: &[Kind], host: bool) -> Sig {
+    let (line, replaces) = line.strip_prefix('!').map_or((line, false), |l| (l, true));
     let constant = !line.contains('(');
     let (head, rest) = line.split_once(if constant { ' ' } else { '(' }).expect("a word has a result");
     let (params, ret) = if constant { ("", rest) } else { rest.split_once(") ").expect("a word has a result") };
@@ -301,7 +306,7 @@ fn parse_sig(line: &'static str, kinds: &[Kind], host: bool) -> Sig {
     let (bare, ret) = ret.split_once('/').map_or((None, ret), |(b, r)| (Some(Ty::parse(b, kinds)), r));
     let same = ret == "same";
     let ret = match ret { "same" => changed(recv), "sel" => Ty::SEL, r => Ty::parse(r, kinds) };
-    Sig { recv, name, selects: params.iter().any(|p| p.name == "sel"), params, ret, same, host, acts, bare, constant }
+    Sig { recv, name, selects: params.iter().any(|p| p.name == "sel"), params, ret, same, host, acts, bare, constant, replaces }
 }
 
 /// Changing the edges of a body changes the body.

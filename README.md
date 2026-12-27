@@ -91,7 +91,7 @@ and what went wrong in the others.
 You start with boxes, cylinders, cones, balls and rings, or with 2D outlines of lines, arcs and splines
 that you extrude, turn, sweep or loft. You can join and cut them, add rounds, chamfers, shells and
 drafts, repeat them in patterns, and drill holes with counterbore or countersink. Threads, screws and
-nuts from M1.6 to M24 and gears are ready-made. You pick edges and
+nuts from M1.6 to M24 and gears are ready-made, and text comes in any TrueType font. You pick edges and
 faces by words such as `top`, `outer` or `concave`. A script can also measure parts, check distance
 and overlap, and load STEP files and tables of numbers. The whole language is in
 [docs/LANGUAGE.md](docs/LANGUAGE.md).
@@ -102,7 +102,7 @@ surface isn't closed, you get an error and no file.
 ## What it cannot do yet
 
 - There are no sketches with constraints and no assemblies with joints.
-- There is no text, no round with a changing radius and no twisted extrusion.
+- There is no round with a changing radius and no twisted extrusion.
 - Some rounds fail with an error: where two pipes meet, on lofts and at the foot of twisted blades. So does a
   wall inside many lofts. [Which ones](docs/LANGUAGE-MEASURED.md#hard-shapes).
 - Cutting a chamfer or a flat face into the flanks of a thread often breaks the body. You nearly always get told, but

@@ -4,6 +4,9 @@ Copyright 2026 Roskuttan and the PartScript contributors
 Licensed under the Apache License, Version 2.0 (see LICENSE), except for the patches in
 kernel/patches, which change OCCT-Rust and have its licence. Both texts are in kernel/.
 
+The font in crates/kern-script/font is DejaVu Sans Bold, which every built `kern` contains. Its licence is
+beside it.
+
 The program `kern` contains OCCT-Rust, a port of Open CASCADE Technology to Rust, licensed under the
 GNU Lesser General Public License 2.1 with the Open CASCADE exception 1.0
 (https://github.com/Thrivima-Labs/OCCT-Rust). Whoever passes on a built `kern` has to give the

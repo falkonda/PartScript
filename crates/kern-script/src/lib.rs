@@ -27,6 +27,7 @@ pub mod select;
 mod shape;
 mod sig;
 mod stock;
+mod text;
 mod table;
 mod talk;
 mod trim;

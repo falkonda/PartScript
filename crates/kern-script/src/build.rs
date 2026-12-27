@@ -13,6 +13,7 @@ use crate::select::{CORNERS, Ids, Sel, Topo, What, Word, axis, pick};
 use crate::shape::{self, Bad, Elem};
 use crate::sig::{Sig, Slot, Ty};
 use crate::stock::{self, Size, Thread};
+use crate::text::{self, Align};
 use crate::table;
 use crate::trim::{self, Corner, Cut};
 use crate::value::*;
@@ -685,6 +686,21 @@ impl<K: Kernel> Eval<'_, K> {
                 }).collect::<Ev<Vec<_>>>()?;
                 let outer = bad(line, hull::hull(&loops, &flat))?;
                 Ok(Value::Shape(Arc::new(Profile { frame, outer, holes: vec![] })))
+            }
+            "text" => {
+                let Some(Value::Str(t)) = b.take("text") else { return err(line, "text needs what to write", "text(\"M8\",10)") };
+                let h = self.length(line, b, "h")?;
+                let font = match b.take("font") { Some(Value::Str(n)) => Some(self.input(line, &n)?), _ => None };
+                let align = match b.take("align") {
+                    Some(Value::Str(a)) => match &*a { "left" => Align::Left, "center" => Align::Center, "right" => Align::Right, a => return err(line, format!("there is no align \"{a}\""), "align=\"left\", \"center\" or \"right\"") },
+                    _ => Align::Center,
+                };
+                let gap = self.num_or(line, b, "gap", 0.0)?;
+                self.charge(line, 100 * t.len())?;
+                let parts = bad(line, text::outlines(&t, h, font.as_deref(), align, gap))?;
+                self.charge(line, parts.iter().map(|(o, i)| o.len() + i.iter().map(Vec::len).sum::<usize>()).sum())?;
+                let mut v: Vec<Value> = parts.into_iter().map(|(outer, holes)| Value::Shape(Arc::new(Profile { frame: Frame::WORLD, outer, holes }))).collect();
+                if v.len() == 1 { Ok(v.swap_remove(0)) } else { self.list(line, v) }
             }
             "gear" => {
                 let m = self.length(line, b, "m")?;

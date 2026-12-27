@@ -196,6 +196,24 @@ oval=ellipse(10,5).extrude([0,2,5])
 half=rect(4,4).at(10,0).revolve(180,axis=Y)
 ```
 
+## Text
+
+`text(text,h,font=,align=,gap=)` gives the letters as 2D shapes, a list of them, that you extrude, move
+and cut with like others. Capital letters are `h` high. The text is centred on the origin;
+`align="left"` starts it at x=0 and `"right"` ends it there. `\n` starts a new line. `gap` puts that
+much more room between letters, which helps small print.
+
+The letters are DejaVu Sans Bold. `font="my.ttf"` takes a TrueType font from the input files. Latin,
+Greek and Cyrillic and all scripts whose letters stand side by side work; Arabic, Hebrew and the scripts
+of India and South-East Asia don't yet and are an error. The outlines are lines and arcs that lie within
+`h/1000` of the font. Cut right through a plate, the inside of letters such as `o` falls out: cut less deep.
+
+```kern
+label=box(70,16,3)+text("PartScript",8).at(z=3).extrude(0.8)
+sign=box(50,30,4)-text("Ø 8\nmax",7,gap=0.3).at(z=3).extrude(1)
+tag=box(40,10,2)-text("FILL",6,align="left").at(-18,0).extrude(2)
+```
+
 ## Threads, screws, nuts and gears
 
 | Call | Result |
@@ -556,7 +574,7 @@ see. A `Runner` keeps results between runs, keyed by the content of each operati
 everything it depends on, so a small edit costs only the operations it affects, and gives the
 same result as a fresh run. `Runner::go_on` runs a `Talk`, a script that was sent in parts.
 `check` finds mistakes without running, `format` gives the canonical style. `Options` holds the
-limits, the cancel flag, the export folder, the input files for `load` and the threads to use. A
+limits, the cancel flag, the export folder, the input files for `load`, `table` and `font=` and the threads to use. A
 kernel is connected by implementing the `Kernel` trait; `Recorder` is a stand-in for tests.
 
 ### Words of your own
@@ -574,6 +592,7 @@ shelf shelf                            without brackets: a constant
 items(name:str=) list
 item.at(x:num|list=,y:num=) list/same  a method: `i.at` reads a list, `i.at(3,4)` sets and gives the item
 item.drop() +none
+!text(text:str) item                  ! takes the place of the function that the language has
 ```
 
 Each call reaches the host once, in the order of the script. If the report has errors, some calls
