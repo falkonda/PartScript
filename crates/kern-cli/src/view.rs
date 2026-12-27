@@ -41,11 +41,9 @@ fn state(file: &Path, host: &Host) -> State {
     let src = std::fs::read_to_string(file).ok();
     let mut v = vec![];
     if let Some(s) = &src {
-        for f in std::fs::read_dir(host.inputs.as_deref().unwrap_or(Path::new("."))).into_iter().flatten().flatten() {
-            let (Ok(name), Ok(m)) = (f.file_name().into_string(), f.metadata()) else { continue };
-            if m.is_file() && s.contains(&name) { v.push((name, m.len(), m.modified().ok())); }
+        for (name, path) in host.files(s) {
+            if let Ok(m) = std::fs::metadata(path) { v.push((name, m.len(), m.modified().ok())); }
         }
-        v.sort();
     }
     (src, v)
 }

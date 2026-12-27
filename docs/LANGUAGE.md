@@ -92,7 +92,43 @@ b.solids = 1
 - `def` takes defaults and named arguments. A function can read the variables outside it but
   cannot change them; return the result instead.
 - `assert test,"note"` stops with an error if the test is false and shows the values.
-- There are no imports, classes, dictionaries or files.
+- There are no classes and no dictionaries.
+
+### Using other scripts
+
+A part that you need again goes into a script of its own, here `parts.kern`:
+
+```kern
+wall=2
+def knob(d,h=15):
+ k=cylinder(d=d,h=h)
+ k.fillet(wall,top)
+ k.hole(6,on=bottom,depth=h-wall)
+ return k
+
+knob(30)
+```
+
+Every script in the same folder can then use what it defines:
+
+```kern
+from parts import knob,wall
+k=knob(24)
+k.size
+wall
+```
+```text
+k.size = [24,24,15]
+wall = 2
+```
+
+- `from parts import knob as handle` gives it another name here. Name everything you need: there is no `import *`.
+- A function keeps the variables of its own script. A `wall` in yours does not change its knobs.
+- What the other script prints, shows and exports stays out, and bodies that only it uses are not even
+  built. So it can end with a trial of its parts, as this one does.
+- Scripts that you import from can import from others, but not in a circle.
+- An error in another script names it: `parts.kern line 3: ...`.
+- Python's modules, such as `math`, are not there. What scripts need of them is built in.
 
 ## Bodies
 
@@ -618,13 +654,13 @@ because that costs the fewest tokens. Any other spacing is accepted.
 | Command | Does |
 |---|---|
 | `kern run part.kern` | runs a script; exported files go beside it, or into `--out DIR` |
-| `kern view part.kern` | shows the parts in the browser, and again after each change of the file |
+| `kern view part.kern` | shows the parts in the browser, and again after each change of the file or of one that it uses |
 | `kern check part.kern` | finds mistakes without running |
 | `kern fmt part.kern` | writes the script in the canonical style |
 | `kern guide` | prints the short guide to give to an LLM |
 | `kern serve` | serves an LLM directly, over MCP on standard input and output |
 
-`-` as the file is standard input. `--in DIR` is the folder for `load`, `--threads N` and
+`-` as the file is standard input. `--in DIR` is the folder for `load` and for scripts to import from, `--threads N` and
 `--limit SECONDS` bound the work, `--time` shows how long it took. The exit code is 0 if the
 script ran without errors, 1 if not and 2 if the command itself is wrong.
 
@@ -653,8 +689,8 @@ by default, costs an answer and not the server.
 see. A `Runner` keeps results between runs, keyed by the content of each operation and
 everything it depends on, so a small edit costs only the operations it affects, and gives the
 same result as a fresh run. `Runner::go_on` runs a `Talk`, a script that was sent in parts.
-`check` finds mistakes without running, `format` gives the canonical style. `Options` holds the
-limits, the cancel flag, the export folder, the input files for `load`, `table` and `font=` and the threads to use. A
+`check` finds mistakes without running, `check_with` also in the scripts that it imports from, `format` gives the canonical style. `Options` holds the
+limits, the cancel flag, the export folder, the input files for `load`, `table`, `font=` and `from parts import`, and the threads to use. A
 kernel is connected by implementing the `Kernel` trait; `Recorder` is a stand-in for tests.
 
 ### Words of your own

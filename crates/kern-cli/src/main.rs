@@ -65,7 +65,7 @@ fn main() -> ExitCode {
     let done = match (a.command.as_str(), a.files.len()) {
         ("run", 1) => run(a),
         ("view", 1) => view(a),
-        ("check", 1..) => check(&a.files),
+        ("check", 1..) => check(&a),
         ("fmt", 1..) => format(&a.files),
         ("guide", 0) => { print!("{GUIDE}"); Ok(true) }
         ("serve", 0) => serve::serve(a.host).map(|()| true).map_err(|e| e.to_string()),
@@ -99,10 +99,12 @@ fn view(mut a: Args) -> Result<bool, String> {
     view::view(&a.files[0], &a.host)
 }
 
-fn check(files: &[String]) -> Result<bool, String> {
-    let mut ok = true;
+fn check(a: &Args) -> Result<bool, String> {
+    let (files, mut ok) = (&a.files, true);
     for f in files {
-        for e in kern_script::check(&read(f)?) {
+        let src = read(f)?;
+        let host = Host { inputs: Some(a.host.inputs.clone().unwrap_or_else(|| beside(f))), ..Host::default() };
+        for e in kern_script::check_with(&src, &host.inputs(&src)) {
             ok = false;
             if files.len() > 1 { print!("{f}: "); }
             println!("{e}");

@@ -42,6 +42,8 @@ pub fn examples<K: Kernel>(name: &str, motor: &[u8], compare: bool, run: impl Fn
     let mut opt = Options::default();
     opt.inputs.insert("motor.step".into(), motor.into());
     opt.inputs.insert("holes.csv".into(), (*b"x,y,d\n-20,0,4.5\n20,0,4.5\n0,12.5,6\n").into());
+    // The documentation shows this file.
+    if let Some(b) = blocks(&read("LANGUAGE.md")).iter().find(|b| b.1.starts_with("wall=")) { opt.inputs.insert("parts.kern".into(), b.1.as_bytes().into()); }
     let all = blocks(&read(name));
     assert!(all.len() > 1);
     let mut wrong = vec![];

@@ -52,7 +52,8 @@ pub enum Value {
     Plane(Frame),
     /// The result of a query that has not run yet.
     Lazy(NodeId, Ty),
-    Def(Arc<Def>),
+    /// With the file it is from, whose variables it uses.
+    Def(Arc<Def>, usize),
     /// Something of the host's.
     Thing(Thing),
     /// Stands for a result that an earlier, reported error made impossible.
@@ -75,7 +76,7 @@ impl Value {
             Value::Pick(_) => Ty::PICK,
             Value::Plane(_) => Ty::PLANE,
             Value::Lazy(_, t) => *t,
-            Value::Def(_) => Ty::NEVER,
+            Value::Def(..) => Ty::NEVER,
             Value::Thing(t) => Ty::thing(t.kind),
             Value::Poison => Ty::ANY,
         }

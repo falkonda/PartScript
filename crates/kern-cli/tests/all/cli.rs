@@ -29,6 +29,20 @@ fn run_writes_beside_the_script_and_loads_from_there() {
     assert!(code == Some(1) && out.starts_with("line 1: "), "{out}");
 }
 
+/// Also what a file loads that the script itself does not name.
+#[test]
+fn a_script_uses_the_ones_beside_it() {
+    let d = folder("import");
+    for (n, t) in [("m.csv", "3\n"), ("sizes.kern", "r=table(\"m.csv\")[0][0]\n"), ("parts.kern", "from sizes import r\ndef knob(h): return box(2*r,r,h)\nexport(knob(1),\"demo.step\")\n"), ("a.kern", "from parts import knob\nk=knob(4)\nk.volume\n")] { std::fs::write(d.join(n), t).unwrap(); }
+    let f = d.join("a.kern");
+    assert_eq!(kern(&["run", f.to_str().unwrap()], ""), (Some(0), "k.volume = 72\n".into(), String::new()));
+    assert!(!d.join("demo.step").exists());
+    assert_eq!(kern(&["check", f.to_str().unwrap()], "").0, Some(0));
+    std::fs::write(d.join("parts.kern"), "nob=1\n").unwrap();
+    let (code, out, _) = kern(&["check", f.to_str().unwrap()], "");
+    assert!(code == Some(1) && out.contains("did you mean `nob`?"), "{out}");
+}
+
 /// One thread cannot use more processor time than has passed. Every pool that forgets the option breaks this.
 #[cfg(target_os = "linux")]
 #[test]

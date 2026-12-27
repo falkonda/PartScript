@@ -4,9 +4,10 @@
 use crate::ast::*;
 use crate::deep::{SOURCE_LEVELS, deep, no_thread};
 use crate::diag::Diag;
-use crate::eval::{constant, rebound, unknown_function, unknown_method, unknown_name};
+use crate::eval::{constant, no_file, not_in_file, rebound, unknown_function, unknown_method, unknown_name};
 use crate::parse::{self, Parsed};
 use crate::sig::{self, Need, Sig, Slot, Ty, Words};
+use crate::talk::Whole;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -18,7 +19,37 @@ pub fn check_in(src: &str, words: &Words) -> Vec<Diag> { deep(SOURCE_LEVELS, || 
 
 /// `part` tells to which part of the script a line belongs.
 pub(crate) fn check_parsed(words: &Words, p: &Parsed, part: impl Fn(u32) -> usize) -> Vec<Diag> {
-    let mut errors = look(words, p, part).errors;
+    let mut errors = look(words, p, part, None).errors;
+    errors.sort();
+    errors.dedup();
+    errors
+}
+
+/// The same for a script that imports from others. `inputs` are the files that it can use, by name.
+pub fn check_with(src: &str, inputs: &BTreeMap<String, Arc<[u8]>>) -> Vec<Diag> {
+    deep(SOURCE_LEVELS, || {
+        let whole = Whole::with(&[src], inputs);
+        let mut errors = check_whole(Words::core(), &whole, &whole.parse_files(), &whole.parse());
+        errors.iter_mut().for_each(|d| whole.count(d));
+        errors
+    }).unwrap_or_else(|| vec![no_thread()])
+}
+
+/// What a file offers to those that import from it.
+struct Offer { name: Name, sets: BTreeSet<Name>, defs: HashMap<Name, Arc<Def>> }
+
+/// The mistakes in a script and in all files that it imports from.
+pub(crate) fn check_whole(words: &Words, whole: &Whole, files: &[Parsed], p: &Parsed) -> Vec<Diag> {
+    let (mut errors, mut offers) = (vec![], vec![]);
+    for (name, p) in whole.files.iter().zip(files) {
+        let c = look(words, p, |_| 0, Some((&offers, &whole.files)));
+        let mut sets = p.lost.clone();
+        assigned(&p.stmts, &mut sets);
+        let defs = c.defs;
+        errors.extend(c.errors);
+        offers.push(Offer { name: name.clone(), sets, defs });
+    }
+    errors.extend(look(words, p, |l| whole.part(l), Some((&offers, &whole.files))).errors);
     errors.sort();
     errors.dedup();
     errors
@@ -42,17 +73,17 @@ impl Names {
 
 pub(crate) fn names(p: &Parsed) -> Names {
     let words = Words::core();
-    let mut names = look(words, p, |_| 0).names;
+    let mut names = look(words, p, |_| 0, None).names;
     names.sets.clone_from(&p.unset);
     assigned(&p.stmts, &mut names.sets);
     rebound(words, &p.stmts, &mut names.sets);
     names
 }
 
-fn look<'a>(words: &'a Words, p: &'a Parsed, part: impl Fn(u32) -> usize) -> Checker<'a> {
+fn look<'a>(words: &'a Words, p: &'a Parsed, part: impl Fn(u32) -> usize, files: Option<(&'a [Offer], &'a [Name])>) -> Checker<'a> {
     let mut later = BTreeSet::new();
     assigned(&p.stmts, &mut later);
-    let mut c = Checker { words, hosted: false, env: HashMap::new(), defs: HashMap::new(), later, lost: &p.lost, def: None, shown: false, names: Names::default(), errors: p.errors.clone() };
+    let mut c = Checker { words, files, hosted: false, env: HashMap::new(), defs: HashMap::new(), later, lost: &p.lost, def: None, shown: false, names: Names::default(), errors: p.errors.clone() };
     for i in 0..p.stmts.len() {
         c.shown = shown(&p.stmts, i, &part);
         c.stmt(&p.stmts[i]);
@@ -68,6 +99,8 @@ pub(crate) fn shown(all: &[Stmt], i: usize, part: impl Fn(u32) -> usize) -> bool
 
 struct Checker<'a> {
     words: &'a Words,
+    /// The files to import from that ran before, and the names of all. `None` if nobody has looked for them.
+    files: Option<(&'a [Offer], &'a [Name])>,
     /// The outermost method of the last expression may be one of the host.
     hosted: bool,
     env: HashMap<Name, Ty>,
@@ -147,9 +180,23 @@ impl Checker<'_> {
                 self.def = None;
                 self.env = outer;
             }
+            StmtKind::Import { file, names } => self.import(s.line, file, names),
             StmtKind::Return(e) => { if let Some(e) = e { self.expr(e); } }
             StmtKind::Assert(e) => { self.expr(e); }
             StmtKind::Break | StmtKind::Continue | StmtKind::Pass => {}
+        }
+    }
+
+    fn import(&mut self, line: u32, file: &Name, names: &[(Name, Name)]) {
+        let offer = self.files.and_then(|f| f.0.iter().find(|o| o.name == *file));
+        if let (None, Some((_, all))) = (offer, self.files) {
+            if all.contains(file) { self.err(line, format!("{file}.kern imports from this script, so this one cannot import from it"), "move what both need into a third script"); }
+            else { self.errors.push(no_file(line, file)); }
+        }
+        for (there, here) in names {
+            self.env.insert(here.clone(), Ty::ANY);
+            match offer.and_then(|o| o.defs.get(there)) { Some(d) => { self.defs.insert(here.clone(), d.clone()); } None => { self.defs.remove(here); } }
+            if let Some(o) = offer.filter(|o| !o.sets.contains(there)) { self.errors.push(not_in_file(line, file, there, o.sets.iter())); }
         }
     }
 
