@@ -3,6 +3,7 @@
 use crate::fail::{Explain, Res};
 use crate::spline::{Base, Fast};
 use kern_math::{Aabb3, Frame, Vec2, Vec3};
+use occt_geom::geom2d::Curve2d;
 use occt_geom::{Curve as OCurve, GeomCurve, GeomSurface, HCurve, HSurface, Surface as OSurface};
 use occt_gp::{Ax1, Ax2, Ax3, Dir, Pnt, Trsf};
 use occt_topo::brep::tool as bt;
@@ -283,6 +284,8 @@ pub enum SurfKind {
 #[derive(Clone, Debug)]
 pub struct Surf { pub kind: SurfKind, pub at: Axes, raw: HSurface, trsf: Option<Trsf>, wide: OnceLock<[f64; 4]>, fast: OnceLock<Option<Arc<Fast>>> }
 
+/// Whether an edge runs straight over its face. Lines that a cut has made come as pieces of lines.
+pub fn straight(c: &Curve2d) -> bool { match c { Curve2d::Line(_) => true, Curve2d::Trimmed(t) => straight(t.basis_curve()), _ => false } }
 pub fn basis_surface(s: &OSurface) -> &OSurface { if let OSurface::RectangularTrimmed(t) = s { basis_surface(t.basis_surface()) } else { s } }
 
 fn surface_breaks(s: &OSurface, along_u: bool, a: f64, b: f64, out: &mut Vec<f64>) {
@@ -326,6 +329,31 @@ impl Surf {
             _ => (SurfKind::Other, Axes { o: Vec3::ZERO, x: Vec3::X, y: Vec3::Y, z: Vec3::Z }),
         };
         Ok(Self { kind, at, raw, trsf, wide: OnceLock::new(), fast: OnceLock::new() })
+    }
+
+    /// A circle turned about an axis in its own plane, in the form of a torus: its place, both radii, and how
+    /// much further `v` runs there. The port makes one where a round closes up to a point.
+    pub fn ring(&self) -> Option<(Axes, f64, f64, f64)> {
+        let OSurface::Revolution(r) = basis_surface(&self.raw) else { return None };
+        let mut c = r.basis_curve();
+        while let OCurve::Trimmed(t) = c.as_ref() { c = t.basis_curve(); }
+        let OCurve::Circle(c) = c.as_ref() else { return None };
+        let v = |d: &Dir| Vec3::new(d.x(), d.y(), d.z());
+        let (p, a) = (c.position(), v(r.axis().direction()));
+        let (o, m) = (at(r.axis().location()), at(p.location()));
+        let (cx, cy) = (v(p.x_direction()), v(p.y_direction()));
+        let foot = o + a * (m - o).dot(a);
+        let major = m.dist(foot);
+        if major < 1e-7 { return None; }
+        let x = (m - foot) * (1.0 / major);
+        let y = a.cross(x);
+        if cx.dot(y).abs() > 1e-9 || cy.dot(y).abs() > 1e-9 { return None; }
+        // The way in which the circle runs decides which way is up.
+        let z = if cx.dot(x) * cy.dot(a) - cx.dot(a) * cy.dot(x) > 0.0 { a } else { -a };
+        let scale = self.trsf.as_ref().map_or(1.0, |t| t.scale_factor().abs());
+        let place = |d: Vec3| self.trsf.as_ref().map_or(Some(d), |t| turn(&OVec::new(d.x, d.y, d.z), &Some(t.clone())).normalized());
+        let axes = Axes { o: put(&Pnt::new(foot.x, foot.y, foot.z), &self.trsf), x: place(x)?, y: place(y)?, z: place(z)? };
+        Some((axes, major * scale, c.radius() * scale, cx.dot(z).atan2(cx.dot(x))))
     }
 
     /// A spline surface ready for many points.

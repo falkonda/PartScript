@@ -15,14 +15,20 @@ use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use rayon::prelude::*;
 use occt_topo::{Edge, Orientation, Shape, ShapeEnum, State, Vertex};
 
-pub fn contains(b: &Body, p: Vec3) -> Res<bool> {
+pub fn contains(b: &Body, p: Vec3) -> Res<bool> { Ok(inside(b, &[p])?[0]) }
+
+/// Which of these places are inside. Quicker than to ask for one after the other.
+pub fn inside(b: &Body, all: &[Vec3]) -> Res<Vec<bool>> {
     let what = "it cannot be told whether the point is inside";
     let x = b.bounds()?.inflate(1e-3 * b.bounds()?.size().norm());
-    if b.sheet || !x.contains(p) { return Ok(false); }
+    if b.sheet || !all.iter().any(|p| x.contains(*p)) { return Ok(vec![false; all.len()]); }
     guard(what, || {
         let mut c = occt_classify::brep_class3d::SolidClassifier::new(&b.shape).because(what)?;
-        c.perform(&pnt(p), 1e-7).because(what)?;
-        Ok(matches!(c.state(), State::In | State::On))
+        all.iter().map(|p| {
+            if !x.contains(*p) { return Ok(false); }
+            c.perform(&pnt(*p), 1e-7).because(what)?;
+            Ok(matches!(c.state(), State::In | State::On))
+        }).collect()
     })
 }
 
@@ -101,7 +107,7 @@ fn crossed(b: &Body) -> Res<bool> {
                 let e = Edge::from_shape_unchecked(e);
                 let (c, a, b, _) = occt_topo::brep::tool::curve_on_surface(&e, &face);
                 let c = c.because("an edge has no place on its face")?;
-                let n = if matches!(*c, occt_geom::geom2d::Curve2d::Line(_)) { 1 } else { 64 };
+                let n = if crate::geom::straight(&c) { 1 } else { 64 };
                 let p: Vec<Vec2> = (0..=n).filter_map(|i| c.d0(a + (b - a) * i as f64 / n as f64).ok()).map(|p| Vec2::new(p.x(), p.y())).collect();
                 segs.extend(p.windows(2).map(|q| (q[0], q[1])));
             }

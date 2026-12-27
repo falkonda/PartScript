@@ -15,10 +15,12 @@ mod merge;
 mod measure;
 mod miss;
 mod profile;
+pub mod show;
 mod spline;
 mod sweep;
 mod tilt;
 
+pub use ask::inside;
 pub use body::Body;
 
 use fail::Res;
@@ -48,7 +50,8 @@ impl kern_script::Kernel for Occt {
     fn boolean(&self, cx: &Ctx, op: BoolOp, targets: &[&Body], tools: &[&Body]) -> Res<Vec<Body>> { boolean::boolean(cx, op, targets, tools) }
     fn skin(&self, out: &[Body], tools: &[&Body]) -> Option<(usize, String)> { miss::skin(out, tools) }
     fn section(&self, cx: &Ctx, b: &Body, plane: &Frame) -> Res<Vec<Body>> { boolean::section(cx, b, plane) }
-    fn fillet(&self, cx: &Ctx, b: &Body, e: &[(usize, f64)]) -> Res<Body> { change::fillet(cx, b, e) }
+    fn fillet(&self, cx: &Ctx, b: &Body, e: &[(usize, f64)]) -> Res<Body> { change::fillet(cx, b, e, false) }
+    fn smooth(&self, cx: &Ctx, b: &Body, e: &[(usize, f64)]) -> Res<Body> { change::fillet(cx, b, e, true) }
     fn chamfer(&self, cx: &Ctx, b: &Body, e: &[(usize, Chamfer)]) -> Res<Body> { change::chamfer(cx, b, e) }
     fn shell(&self, cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> { change::shell(cx, b, open, t) }
     fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { change::offset(cx, b, d) }

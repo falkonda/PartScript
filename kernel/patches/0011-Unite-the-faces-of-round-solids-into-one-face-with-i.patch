@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Roskuttan <roskuttan@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 17:57:15 +0530
-Subject: [PATCH 11/22] Unite the faces of round solids into one face with its
+Date: Sun, 27 Dec 2026 10:11:22 +0000
+Subject: [PATCH 11/23] Unite the faces of round solids into one face with its
  seam
 
 Halves and bands of a cylinder, cone, sphere or torus came out of UnifySameDomain
@@ -16,24 +16,21 @@ as invalid or wrong solids, or were not united at all.
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  crates/occt-shapefix/src/face.rs              |   6 +-
- crates/occt-shapefix/src/lib.rs               |   2 +-
- crates/occt-shapeupgrade/src/lib.rs           |   2 +
- .../src/unify_same_domain.rs                  | 189 +++++-------
- .../src/union_closed_faces.rs                 | 239 +++++++++++++++
- crates/occt-shapeupgrade/src/union_pcurves.rs | 277 ++++++++++++++++++
- .../occt-shapeupgrade/tests/closed_faces.rs   | 145 +++++++++
+ crates/occt-shapeupgrade/src/lib.rs           |   1 +
+ .../src/unify_same_domain.rs                  |  63 ++++-
+ .../src/union_closed_faces.rs                 | 247 ++++++++++++++++++
+ .../occt-shapeupgrade/tests/closed_faces.rs   | 145 ++++++++++
  docs/occt-shapefix.md                         |   4 +
  docs/occt-shapeupgrade.md                     |  10 +-
- 9 files changed, 761 insertions(+), 113 deletions(-)
+ 7 files changed, 458 insertions(+), 18 deletions(-)
  create mode 100644 crates/occt-shapeupgrade/src/union_closed_faces.rs
- create mode 100644 crates/occt-shapeupgrade/src/union_pcurves.rs
  create mode 100644 crates/occt-shapeupgrade/tests/closed_faces.rs
 
 diff --git a/crates/occt-shapefix/src/face.rs b/crates/occt-shapefix/src/face.rs
-index 908592e..07d71fc 100644
+index ecfc214..362a74e 100644
 --- a/crates/occt-shapefix/src/face.rs
 +++ b/crates/occt-shapefix/src/face.rs
-@@ -430,6 +430,10 @@ impl ShapeFixFace {
+@@ -429,6 +429,10 @@ impl ShapeFixFace {
              let Ok(fc) = FClass2d::new(&sf, self.root.precision()) else {
                  continue;
              };
@@ -44,7 +41,7 @@ index 908592e..07d71fc 100644
              for j in 0..n {
                  if i == j {
                      continue;
-@@ -441,7 +445,7 @@ impl ShapeFixFace {
+@@ -440,7 +444,7 @@ impl ShapeFixFace {
                          if let (Some(c2d), f, l) = sae.pcurve_face(&e, &face_fwd, true) {
                              if let Ok(pt) = c2d.value((f + l) * 0.5) {
                                  if let Ok(st) = fc.perform(&pt, false) {
@@ -53,65 +50,38 @@ index 908592e..07d71fc 100644
                                          is_inner[j] = !is_inner[j];
                                      }
                                  }
-diff --git a/crates/occt-shapefix/src/lib.rs b/crates/occt-shapefix/src/lib.rs
-index a09d396..0dcb384 100644
---- a/crates/occt-shapefix/src/lib.rs
-+++ b/crates/occt-shapefix/src/lib.rs
-@@ -38,7 +38,7 @@ pub mod fix_small_face;
- pub mod fix_small_solid;
- pub mod free_bounds;
- pub mod intersection_tool;
--pub(crate) mod project_curve;
-+pub mod project_curve;
- pub mod root;
- pub mod shape;
- pub mod shape_tolerance;
 diff --git a/crates/occt-shapeupgrade/src/lib.rs b/crates/occt-shapeupgrade/src/lib.rs
-index af00cb1..2fa0abd 100644
+index 51c6ee7..f9447e9 100644
 --- a/crates/occt-shapeupgrade/src/lib.rs
 +++ b/crates/occt-shapeupgrade/src/lib.rs
-@@ -41,6 +41,8 @@ pub mod shape_upgrade;
+@@ -41,6 +41,7 @@ pub mod shape_upgrade;
  pub mod split_curve;
  pub mod split_surface;
  pub mod tool;
 +mod union_closed_faces;
-+mod union_pcurves;
+ mod union_edge;
  pub mod unify_same_domain;
  pub mod wire_divide;
- 
 diff --git a/crates/occt-shapeupgrade/src/unify_same_domain.rs b/crates/occt-shapeupgrade/src/unify_same_domain.rs
-index b6ef9cc..1e96094 100644
+index aeb1b34..e8b8145 100644
 --- a/crates/occt-shapeupgrade/src/unify_same_domain.rs
 +++ b/crates/occt-shapeupgrade/src/unify_same_domain.rs
-@@ -14,10 +14,9 @@ use std::sync::Arc;
- use occt_bop::history::History;
- use occt_bop::shape_ext::ShapeKey;
- use occt_brepadaptor::BRepAdaptorCurve;
--use occt_convert::geom2d_convert::CompCurveToBSplineCurve2d;
- use occt_convert::geom_convert::CompCurveToBSplineCurve;
- use occt_convert::ParameterisationType;
--use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, Line2d, TrimmedCurve2d};
-+use occt_geom::geom2d::{Curve2d, GeomCurve2d, Line2d, TrimmedCurve2d};
- use occt_geom::{
-     Circle, Curve, CurveType, Ellipse, GeomCurve, GeomSurface, HCurve, HSurface, Line, Plane,
-     Surface, TrimmedCurve,
-@@ -28,6 +27,8 @@ use occt_shapeanalysis::shape_build::ShapeBuildReShape;
+@@ -24,6 +24,7 @@ use occt_shapeanalysis::shape_build::ShapeBuildReShape;
  use occt_shapefix::{ShapeFixFace, ShapeFixShell};
  use occt_topo::brep::tool;
  use occt_topo::top_tools::{IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, MapOfShape};
 +use crate::union_closed_faces::{union_closed_faces, ClosedUnion};
-+use crate::union_pcurves::union_pcurves;
  use occt_topo::{top_exp, Builder, Edge, Face, Location, Orientation, Shape, ShapeEnum, Vertex, Wire};
  
- /// Context wrapper pairing `ShapeBuildReShape` with explicit `BRepTools_History`
-@@ -671,8 +672,18 @@ impl UnifySameDomain {
+ use crate::union_edge::{changed_faces, give_pcurve, onto_one_turn, same_cover, union_edge};
+@@ -689,8 +690,18 @@ impl UnifySameDomain {
              let new_face_fwd = Face::from_shape_unchecked(new_face_raw.oriented(Orientation::Forward));
              let is_plane = matches!(final_surf.as_ref(), Surface::Plane(_));
  
 +            // Faces that go round a closed surface keep their seam.
 +            let closed_face = match union_closed_faces(&faces, &final_surf, &final_loc, self.lin_tol) {
-+                ClosedUnion::NotClosed => None,
-+                ClosedUnion::Apart => continue,
++                // Apart: also faces of an open strip whose curves stand on different turns, which the way below unites.
++                ClosedUnion::NotClosed | ClosedUnion::Apart => None,
 +                ClosedUnion::One(f, seams) => {
 +                    removed_edges.retain(|e| !seams.iter().any(|s| s.is_same(e)));
 +                    Some(f)
@@ -124,16 +94,13 @@ index b6ef9cc..1e96094 100644
                  if let Some((full_cyl_face, bot_old, bot_new, top_old, top_new)) =
                      try_build_closed_cylinder_face(
                          cyl_surf,
-@@ -727,7 +738,7 @@ impl UnifySameDomain {
+@@ -748,16 +759,17 @@ impl UnifySameDomain {
                  }
              }
  
--            if !is_plane {
-+            if !is_plane && closed_face.is_none() {
-                 for be in &boundary_edges {
-                     if let Some(edge) = crate::as_edge(be) {
-                         ensure_pcurve_on_face(&edge, &new_face_fwd, &faces);
-@@ -736,11 +747,12 @@ impl UnifySameDomain {
+-            if !is_plane && !boundary_edges.iter().filter_map(crate::as_edge).all(|e| give_pcurve(&e, &new_face_fwd)) {
++            if !is_plane && closed_face.is_none() && !boundary_edges.iter().filter_map(crate::as_edge).all(|e| give_pcurve(&e, &new_face_fwd)) {
+                 continue;
              }
  
              // Chain boundary edges into closed wires.
@@ -145,102 +112,22 @@ index b6ef9cc..1e96094 100644
              }
  
 +            let new_face_fwd = closed_face.map_or(new_face_fwd, |f| f.oriented(Orientation::Forward));
-             let new_face_fwd_s: Shape = new_face_fwd.clone().into();
-             for w in &wires {
-                 let _ = bb.add(&new_face_fwd_s, w);
-@@ -794,6 +806,10 @@ impl UnifySameDomain {
-             }
- 
-             let new_face_s: Shape = final_face.into();
-+            // A union that is not what the faces were together is worse than none.
-+            if (final_surf.is_u_periodic() || final_surf.is_v_periodic()) && !same_area(&faces, &new_face_s) {
-+                continue;
-+            }
-             self.context.merge(&faces, &new_face_s);
-             for f in &faces {
-                 self.face_new_face.insert(ShapeKey(f.clone()), new_face_s.clone());
-@@ -888,7 +904,10 @@ impl UnifySameDomain {
-             sff.set_fix_loop_wires_mode(0);
-             sff.set_fix_split_face_mode(0);
-             sff.set_fix_periodic_degenerated_mode(0);
--            sff.perform();
-+            // A whole torus is all seams: there is nothing to repair, and the repair would turn them.
-+            if !all_seams(&face) {
-+                sff.perform();
-+            }
-             let new_f: Shape = sff.face().clone().into();
-             if !new_f.is_same(&f_s) {
-                 self.context.replace(&f_s, &new_f);
-@@ -1089,33 +1108,25 @@ impl UnifySameDomain {
-                 let line = Line::from_pnt_dir(p1, dir);
-                 (Arc::new(Curve::Line(line)), 0.0, len)
-             }
--            CurveBaseType::Circle => {
--                let circ = extract_circle(&c0)?;
--                let mut total_span = 0.0_f64;
--                for e in chain {
--                    let (_, _, ef, el) = tool::curve(e);
--                    total_span += (el - ef).abs();
--                }
--                let (nf, nl) = if first_e.orientation() == Orientation::Forward {
--                    (f0, f0 + total_span)
--                } else {
--                    (l0 - total_span, l0)
-+            // The new edge is FORWARD along the chain, so the curve of a REVERSED first edge is turned round.
-+            CurveBaseType::Circle | CurveBaseType::Ellipse => {
-+                let conic = match base_type {
-+                    CurveBaseType::Circle => Curve::Circle(extract_circle(&c0)?),
-+                    _ => Curve::Ellipse(extract_ellipse(&c0)?),
-                 };
--                (Arc::new(Curve::Circle(circ)), nf, nl)
--            }
--            CurveBaseType::Ellipse => {
--                let ell = extract_ellipse(&c0)?;
--                let mut total_span = 0.0_f64;
--                for e in chain {
--                    let (_, _, ef, el) = tool::curve(e);
--                    total_span += (el - ef).abs();
--                }
--                let (nf, nl) = if first_e.orientation() == Orientation::Forward {
--                    (f0, f0 + total_span)
-+                let span: f64 = chain
-+                    .iter()
-+                    .map(|e| {
-+                        let (_, _, ef, el) = tool::curve(e);
-+                        (el - ef).abs()
-+                    })
-+                    .sum();
-+                if first_e.orientation() == Orientation::Forward {
-+                    (Arc::new(conic), f0, f0 + span)
-                 } else {
--                    (l0 - total_span, l0)
--                };
--                (Arc::new(Curve::Ellipse(ell)), nf, nl)
-+                    let start = conic.reversed_parameter(l0);
-+                    (Arc::new(conic.reversed()), start, start + span)
-+                }
-             }
-             CurveBaseType::BSplineOrBezier if self.concat_bsplines => {
-                 let mut comp = CompCurveToBSplineCurve::new(ParameterisationType::RationalC1);
-@@ -1151,15 +1162,8 @@ impl UnifySameDomain {
-         let _ = bb.add(out_edge.as_shape(), vf_ori.as_shape());
-         let _ = bb.add(out_edge.as_shape(), vl_ori.as_shape());
- 
--        // Merge/rebuild pcurves on every adjacent face.
--        let sae = ShapeAnalysisEdge::new();
--        for face in adj_faces {
--            if let Some(pcurve) = build_union_pcurve(chain, face, self.lin_tol, self.concat_bsplines, &sae) {
--                let pf = pcurve.first_parameter();
--                let pl = pcurve.last_parameter();
--                let _ = bb.update_edge_pcurve_face(&out_edge, Some(pcurve), face, max_tol);
--                let _ = bb.range_face(&out_edge, face, pf, pl);
--            }
-+        if !union_pcurves(chain, adj_faces, &out_edge, &new_curve, new_f, new_l) {
-+            return None;
-         }
- 
-         // Preserve closed flag if start and end vertices match.
-@@ -1172,7 +1176,7 @@ impl UnifySameDomain {
+             // On a surface of its own, so that no other face on the old one gets the curves moved here.
+             let new_face_fwd = match onto_one_turn(&wires, &new_face_fwd) {
+                 None => new_face_fwd,
+@@ -987,7 +999,10 @@ impl UnifySameDomain {
+         // The merged edges' curves stand where the curves they replace stood. This would bring each wire into the
+         // surface's own range by itself, and a hole apart from the edge round it (OCCT leaves it on).
+         sff.fix_wire_tool_mut().set_fix_shifted_mode(0);
+-        sff.perform();
++        // A whole torus is all seams: there is nothing to repair, and the repair would turn them.
++        if !all_seams(&face) {
++            sff.perform();
++        }
+         let new_f: Shape = sff.face().clone().into();
+         if !new_f.is_same(&f_s) {
+             self.context.replace(&f_s, &new_f);
+@@ -1130,7 +1145,7 @@ impl UnifySameDomain {
      }
  
      fn fill_history(&mut self) {
@@ -249,7 +136,7 @@ index b6ef9cc..1e96094 100644
              return;
          };
          let ctx_hist = self.context.history();
-@@ -1205,18 +1209,25 @@ impl UnifySameDomain {
+@@ -1163,18 +1178,25 @@ impl UnifySameDomain {
                  .get(&ShapeKey(a_s.clone()))
                  .unwrap_or(a_s);
              if map_result.contains(lookup_s) {
@@ -283,7 +170,7 @@ index b6ef9cc..1e96094 100644
                      }
                      removed = false;
                  }
-@@ -1227,6 +1238,7 @@ impl UnifySameDomain {
+@@ -1185,6 +1207,7 @@ impl UnifySameDomain {
          }
  
          hist.merge(&usd_hist);
@@ -291,72 +178,7 @@ index b6ef9cc..1e96094 100644
      }
  }
  
-@@ -1454,64 +1466,6 @@ fn generate_sub_seq(
-     res
- }
- 
--fn build_union_pcurve(
--    chain: &[Edge],
--    face: &Face,
--    lin_tol: f64,
--    concat_bsplines: bool,
--    sae: &ShapeAnalysisEdge,
--) -> Option<HCurve2d> {
--    let (p0_opt, f0, l0) = sae.pcurve_face(&chain[0], face, false);
--    let p0 = p0_opt?;
--    match p0.as_ref() {
--        Curve2d::Line(_) => {
--            let (_, _, _, _) = (f0, l0, 0, 0);
--            let p_start = p0.d0(if chain[0].orientation() == Orientation::Forward {
--                f0
--            } else {
--                l0
--            })
--            .ok()?;
--            let last_e = chain.last()?;
--            let (pl_opt, fl, ll) = sae.pcurve_face(last_e, face, false);
--            let pl = pl_opt?;
--            let p_end = pl
--                .d0(if last_e.orientation() == Orientation::Forward {
--                    ll
--                } else {
--                    fl
--                })
--                .ok()?;
--            let dx = p_end.x() - p_start.x();
--            let dy = p_end.y() - p_start.y();
--            let len = (dx * dx + dy * dy).sqrt();
--            if len <= precision::p_confusion() {
--                return None;
--            }
--            let dir = occt_gp::Dir2d::new(dx, dy).ok()?;
--            let l2d = Line2d::from_pnt_dir(p_start, dir);
--            let tc = TrimmedCurve2d::new(Arc::new(Curve2d::Line(l2d)), 0.0, len, true, false).ok()?;
--            Some(Arc::new(Curve2d::Trimmed(tc)))
--        }
--        Curve2d::BSpline(_) | Curve2d::Bezier(_) if concat_bsplines => {
--            let mut comp = CompCurveToBSplineCurve2d::new(ParameterisationType::RationalC1);
--            for e in chain {
--                let (ep_opt, ef, el) = sae.pcurve_face(e, face, false);
--                let ep = ep_opt?;
--                let tc = TrimmedCurve2d::new(ep, ef, el, true, false).ok()?;
--                let ok = comp
--                    .add(&Curve2d::Trimmed(tc), lin_tol, true)
--                    .unwrap_or(false);
--                if !ok {
--                    return None;
--                }
--            }
--            Some(Arc::new(Curve2d::BSpline(comp.bspline_curve()?.clone())))
--        }
--        _ => None,
--    }
--}
--
- fn edge_face_set(e: &Shape, ef_map: &IndexedDataMapOfShapeListOfShape) -> HashMap<ShapeKey, Shape> {
-     let mut set = HashMap::new();
-     let idx = ef_map.find_index(e);
-@@ -1822,6 +1776,25 @@ fn is_same_sets(s1: Option<&HashSet<ShapeKey>>, s2: Option<&HashSet<ShapeKey>>)
+@@ -1686,6 +1709,18 @@ fn is_same_sets(s1: Option<&HashSet<ShapeKey>>, s2: Option<&HashSet<ShapeKey>>)
      }
  }
  
@@ -372,22 +194,15 @@ index b6ef9cc..1e96094 100644
 +    true
 +}
 +
-+/// Whether `union` has the area of `faces` together.
-+fn same_area(faces: &[Shape], union: &Shape) -> bool {
-+    let area = |s: &Shape| occt_gprop::brep_gprop::surface_properties(s, false).map(|p| p.mass().abs());
-+    let parts: Result<f64, _> = faces.iter().map(area).sum();
-+    matches!((parts, area(union)), (Ok(a), Ok(b)) if (a - b).abs() <= 1e-4 * a.max(b))
-+}
-+
  fn add_ordinary_edges(
      edges: &mut Vec<Shape>,
      a_shape: &Shape,
 diff --git a/crates/occt-shapeupgrade/src/union_closed_faces.rs b/crates/occt-shapeupgrade/src/union_closed_faces.rs
 new file mode 100644
-index 0000000..4e8cfc8
+index 0000000..0ad2b4e
 --- /dev/null
 +++ b/crates/occt-shapeupgrade/src/union_closed_faces.rs
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,247 @@
 +// Port of OCCT 8.0.2 TKShHealing/ShapeUpgrade
 +// Copyright (c) 1999-2014 OPEN CASCADE SAS
 +// Licensed under LGPL-2.1-only WITH OCCT-exception-1.0
@@ -421,6 +236,8 @@ index 0000000..4e8cfc8
 +
 +/// An edge as one of the faces has it.
 +struct Use {
++    /// Which of the faces.
++    face: usize,
 +    edge: Edge,
 +    curve: HCurve2d,
 +    first: f64,
@@ -465,7 +282,7 @@ index 0000000..4e8cfc8
 +/// The edges of `faces` with their curves on `on`, those between two faces twice.
 +fn uses(faces: &[Shape], on: &(HSurface, Location)) -> Option<Vec<Use>> {
 +    let mut found = Vec::new();
-+    for f in faces {
++    for (face, f) in faces.iter().enumerate() {
 +        if f.orientation() != faces[0].orientation() {
 +            return None;
 +        }
@@ -477,7 +294,7 @@ index 0000000..4e8cfc8
 +        for edge in edges(f.as_shape()) {
 +            let (Some(c), first, last, _) = tool::curve_on_surface(&edge, &f) else { return None };
 +            let curve = if by.x() == 0.0 && by.y() == 0.0 { c } else { Arc::new(c.transformed(&t).ok()?) };
-+            found.push(Use { edge, curve, first, last });
++            found.push(Use { face, edge, curve, first, last });
 +        }
 +    }
 +    Some(found)
@@ -529,6 +346,8 @@ index 0000000..4e8cfc8
 +        by_edge[i - 1].push(u);
 +    }
 +    let mut kept: Vec<&Vec<&Use>> = Vec::new();
++    // The faces that hang together without a jump of the parameters, by the number of one of them.
++    let mut group: Vec<usize> = (0..faces.len()).collect();
 +    let mut seams = Vec::new();
 +    for of_edge in &by_edge {
 +        match of_edge.as_slice() {
@@ -538,13 +357,17 @@ index 0000000..4e8cfc8
 +                    kept.push(of_edge);
 +                    seams.push(a.edge.as_shape().clone());
 +                }
-+                Some(false) => {}
++                Some(false) => {
++                    let (from, to) = (group[a.face], group[b.face]);
++                    group.iter_mut().filter(|g| **g == from).for_each(|g| *g = to);
++                }
 +                _ => return ClosedUnion::NotClosed,
 +            },
 +            _ => return ClosedUnion::NotClosed,
 +        }
 +    }
-+    if seams.is_empty() {
++    // An open strip whose faces stand on different turns only looks closed.
++    if seams.is_empty() || group.iter().any(|g| *g != group[0]) {
 +        return ClosedUnion::NotClosed;
 +    }
 +    match build(&kept, surface, location, tolerance) {
@@ -626,289 +449,6 @@ index 0000000..4e8cfc8
 +    let [one] = build.areas() else { return None };
 +    // Every edge has its place, or the face is not the union.
 +    (self::edges(one).len() == edges.len()).then(|| crate::as_face(one))?
-+}
-diff --git a/crates/occt-shapeupgrade/src/union_pcurves.rs b/crates/occt-shapeupgrade/src/union_pcurves.rs
-new file mode 100644
-index 0000000..72f1a31
---- /dev/null
-+++ b/crates/occt-shapeupgrade/src/union_pcurves.rs
-@@ -0,0 +1,277 @@
-+// Port of OCCT 8.0.2 TKShHealing/ShapeUpgrade
-+// Copyright (c) 1999-2014 OPEN CASCADE SAS
-+// Licensed under LGPL-2.1-only WITH OCCT-exception-1.0
-+
-+//! `ShapeUpgrade_UnifySameDomain::UnionPCurves`: the pcurves of an edge that replaces a chain of edges.
-+//!
-+//! A chain that runs along the seam of a face gets both of its pcurves there. Where the joined pcurve does not
-+//! have the range of the 3D curve, the 3D curve is projected on the surface instead, as in OCCT. Two differences:
-+//! - pieces that are not on one line or circle are joined by `Geom2dConvert_CompCurveToBSplineCurve` alone (OCCT
-+//!   first runs `Geom2dConvert::ConcatC1`), and projected when they do not join;
-+//! - a projected pcurve is moved by whole periods to where the chain's own pcurve starts. OCCT leaves it where the
-+//!   projection puts it, which gives both sides of a seam the same pcurve.
-+
-+use std::sync::Arc;
-+
-+use occt_convert::geom2d_convert::{curve_to_bspline_curve, CompCurveToBSplineCurve2d};
-+use occt_convert::ParameterisationType;
-+use occt_geom::geom2d::{Circle2d, Curve2d, GeomCurve2d, HCurve2d, Line2d, TrimmedCurve2d};
-+use occt_geom::{GeomSurface, HCurve, HSurface, Surface};
-+use occt_gp::{elclib, precision, Ax22d, Dir2d, Lin2d, Pnt2d, Trsf2d, Vec2d};
-+use occt_shapefix::project_curve::ProjectCurveOnSurface;
-+use occt_topo::brep::tool;
-+use occt_topo::{Builder, Edge, Face, Orientation};
-+
-+/// A pcurve with its range, and whether the chain runs along it.
-+struct Piece {
-+    curve: HCurve2d,
-+    first: f64,
-+    last: f64,
-+    forward: bool,
-+}
-+
-+/// The pcurve of the whole chain on one side of a face.
-+struct Joined {
-+    curve: HCurve2d,
-+    first: f64,
-+    last: f64,
-+}
-+
-+/// Gives `edge`, the FORWARD edge with the 3D curve `curve` over `first..last` that replaces `chain`, its pcurves
-+/// on `faces`. The edges of `chain` are oriented along it. Returns false when a face is left without its pcurve.
-+pub(crate) fn union_pcurves(chain: &[Edge], faces: &[Face], edge: &Edge, curve: &HCurve, first: f64, last: f64) -> bool {
-+    let tol = tool::tolerance_edge(edge);
-+    let mut done: Vec<Face> = Vec::new();
-+    for face in faces {
-+        // FORWARD, to get the proper pcurves of seam edges.
-+        let face = face.oriented(Orientation::Forward);
-+        let (surface, location) = tool::surface(&face);
-+        let Some(surface) = surface else { continue };
-+        if is_plane(&surface) {
-+            continue;
-+        }
-+        let seen = |f: &Face| {
-+            let (s, l) = tool::surface(f);
-+            s.is_some_and(|s| Arc::ptr_eq(&s, &surface)) && l == location
-+        };
-+        if done.iter().any(seen) {
-+            continue;
-+        }
-+        let seam = chain.iter().any(|e| {
-+            let (one, two) = (tool::curve_on_surface(e, &face).0, tool::curve_on_surface(&e.reversed(), &face).0);
-+            matches!((one, two), (Some(a), Some(b)) if !Arc::ptr_eq(&a, &b))
-+        });
-+        let side = |other: bool| {
-+            let joined = join(chain, &face, other, tol)?;
-+            fit_range(joined, &surface, location.is_identity(), curve, first, last, tol)
-+        };
-+        let b = Builder;
-+        let updated = if seam {
-+            match (side(false), side(true)) {
-+                (Some(c1), Some(c2)) => b.update_edge_pcurves_face(edge, Some(c1), Some(c2), &face, tol).is_ok(),
-+                _ => false,
-+            }
-+        } else {
-+            match side(false) {
-+                Some(c) => b.update_edge_pcurve_face(edge, Some(c), &face, tol).is_ok(),
-+                None => false,
-+            }
-+        };
-+        if !updated || b.range_face(edge, &face, first, last).is_err() {
-+            return false;
-+        }
-+        done.push(face);
-+    }
-+    true
-+}
-+
-+fn is_plane(s: &HSurface) -> bool {
-+    match &**s {
-+        Surface::Plane(_) => true,
-+        Surface::RectangularTrimmed(t) => is_plane(t.basis_surface()),
-+        _ => false,
-+    }
-+}
-+
-+fn basis(c: HCurve2d) -> HCurve2d {
-+    match &*c {
-+        Curve2d::Trimmed(t) => basis(t.basis_curve().clone()),
-+        _ => c,
-+    }
-+}
-+
-+/// The pcurves of `chain` on `face`, or those of its reversed edges for the `other` side of a seam, as one curve.
-+fn join(chain: &[Edge], face: &Face, other: bool, tol: f64) -> Option<Joined> {
-+    let mut pieces: Vec<Piece> = Vec::new();
-+    for e in chain {
-+        let forward = e.orientation() != Orientation::Reversed;
-+        let e = if other { e.reversed() } else { e.clone() };
-+        let (curve, first, last, _) = tool::curve_on_surface(&e, face);
-+        let mut curve = basis(curve?);
-+        if matches!(&*curve, Curve2d::BSpline(_) | Curve2d::Bezier(_)) {
-+            if let Some(line) = try_make_line(&curve, first, last) {
-+                curve = Arc::new(Curve2d::Line(line));
-+            }
-+        }
-+        if let Some(prev) = pieces.last_mut() {
-+            if let Some((f, l)) = range_on(prev, &curve, first, last) {
-+                if prev.forward {
-+                    prev.last = l;
-+                } else {
-+                    prev.first = f;
-+                }
-+                continue;
-+            }
-+        }
-+        pieces.push(Piece { curve, first, last, forward });
-+    }
-+    if let [p] = &pieces[..] {
-+        if p.forward {
-+            return Some(Joined { curve: p.curve.clone(), first: p.first, last: p.last });
-+        }
-+        return Some(Joined {
-+            curve: Arc::new(p.curve.reversed()),
-+            first: p.curve.reversed_parameter(p.last),
-+            last: p.curve.reversed_parameter(p.first),
-+        });
-+    }
-+    let start = pieces.first().and_then(|p| p.curve.d0(if p.forward { p.first } else { p.last }).ok())?;
-+    let mut whole = CompCurveToBSplineCurve2d::new(ParameterisationType::TgtThetaOver2);
-+    for p in &pieces {
-+        let mut c = Curve2d::Trimmed(TrimmedCurve2d::new(p.curve.clone(), p.first, p.last, true, true).ok()?);
-+        if !p.forward {
-+            c.reverse();
-+        }
-+        if !whole.add(&c, tol.max(precision::confusion()), true).unwrap_or(false) {
-+            // Only the start is kept: an empty range sends the 3D curve to the projection.
-+            let line = Line2d::from_pnt_dir(start, Dir2d::new(1.0, 0.0).ok()?);
-+            return Some(Joined { curve: Arc::new(Curve2d::Line(line)), first: 0.0, last: 0.0 });
-+        }
-+    }
-+    let c = whole.bspline_curve()?.clone();
-+    let (first, last) = (c.first_parameter(), c.last_parameter());
-+    Some(Joined { curve: Arc::new(Curve2d::BSpline(c)), first, last })
-+}
-+
-+/// The range of `curve` over `first..last` on the curve of `prev`, when it is the same curve.
-+fn range_on(prev: &Piece, curve: &HCurve2d, first: f64, last: f64) -> Option<(f64, f64)> {
-+    if Arc::ptr_eq(&prev.curve, curve) {
-+        return Some((first, last));
-+    }
-+    let (p1, p2) = (curve.d0(first).ok()?, curve.d0(last).ok()?);
-+    let (a, b) = match (&*prev.curve, &**curve) {
-+        (Curve2d::Line(l), Curve2d::Line(_)) => {
-+            let l = l.lin2d();
-+            if !l.contains(&p1, precision::confusion()) || !l.contains(&p2, precision::confusion()) {
-+                return None;
-+            }
-+            (elclib::parameter_lin2d(&l, &p1), elclib::parameter_lin2d(&l, &p2))
-+        }
-+        (Curve2d::Circle(c1), Curve2d::Circle(c2)) => {
-+            if c1.location().distance(c2.location()) > precision::confusion()
-+                || (c1.radius() - c2.radius()).abs() > precision::confusion()
-+            {
-+                return None;
-+            }
-+            let c = c1.circ2d();
-+            (elclib::parameter_circ2d(&c, &p1), elclib::parameter_circ2d(&c, &p2))
-+        }
-+        _ => return None,
-+    };
-+    Some((a.min(b), a.max(b)))
-+}
-+
-+/// `TryMakeLine`: the line that `c` runs along at unit speed, if it does.
-+fn try_make_line(c: &HCurve2d, first: f64, last: f64) -> Option<Line2d> {
-+    let (p1, p2) = (c.d0(first).ok()?, c.d0(last).ok()?);
-+    let v = Vec2d::from_points(&p1, &p2);
-+    if (v.square_magnitude() - (last - first) * (last - first)).abs() > precision::confusion() {
-+        return None;
-+    }
-+    let dir = Dir2d::from_vec(&v).ok()?;
-+    let line = Line2d::from_pnt_dir(back_along(&p1, &dir, first), dir);
-+    let lin: Lin2d = line.lin2d();
-+    let step = (last - first) / 10.0;
-+    for i in 1..10 {
-+        if lin.distance(&c.d0(first + f64::from(i) * step).ok()?) > precision::confusion() {
-+            return None;
-+        }
-+    }
-+    Some(line)
-+}
-+
-+fn back_along(p: &Pnt2d, dir: &Dir2d, by: f64) -> Pnt2d {
-+    Pnt2d::new(p.x() - by * dir.x(), p.y() - by * dir.y())
-+}
-+
-+/// `joined` over the range `first..last` of the 3D curve.
-+fn fit_range(joined: Joined, surface: &HSurface, in_place: bool, curve: &HCurve, first: f64, last: f64, tol: f64) -> Option<HCurve2d> {
-+    let Joined { curve: pcurve, first: f, last: l } = joined;
-+    if ((last - first) - (l - f)).abs() > tol {
-+        // The surface and the 3D curve are in one frame only when the face has no location.
-+        if in_place {
-+            if let Some(c) = project(&pcurve, f, surface, curve, first, last) {
-+                return Some(c);
-+            }
-+        }
-+        return reparametrized(&pcurve, f, l, first, last);
-+    }
-+    if (first - f).abs() <= tol && (last - l).abs() <= tol {
-+        return Some(pcurve);
-+    }
-+    match &*pcurve {
-+        Curve2d::Line(line) => {
-+            let start = pcurve.d0(f).ok()?;
-+            let line = Line2d::from_pnt_dir(back_along(&start, line.direction(), first), *line.direction());
-+            Some(Arc::new(Curve2d::Line(line)))
-+        }
-+        Curve2d::Circle(c) => {
-+            let circ = c.circ2d();
-+            // The turn is along the circle, which can run clockwise.
-+            let start = pcurve.d0(f).ok()?;
-+            let centre = *c.location();
-+            let to = Vec2d::from_points(&centre, &start);
-+            let position: &Ax22d = circ.position();
-+            let sense = if position.x_direction().crossed(position.y_direction()) < 0.0 { -1.0 } else { 1.0 };
-+            let (sin, cos) = (-sense * first).sin_cos();
-+            let x = Dir2d::new(cos * to.x() - sin * to.y(), sin * to.x() + cos * to.y()).ok()?;
-+            let y = Dir2d::new(-sense * x.y(), sense * x.x()).ok()?;
-+            let c = Circle2d::from_ax22d(Ax22d::new(centre, x, y), c.radius()).ok()?;
-+            Some(Arc::new(Curve2d::Circle(c)))
-+        }
-+        _ => reparametrized(&pcurve, f, l, first, last),
-+    }
-+}
-+
-+/// The 3D curve projected on `surface`, moved by whole periods to where `pcurve` starts.
-+fn project(pcurve: &HCurve2d, f: f64, surface: &HSurface, curve: &HCurve, first: f64, last: f64) -> Option<HCurve2d> {
-+    let mut tool = ProjectCurveOnSurface::new();
-+    tool.init_surface(surface.clone(), precision::confusion());
-+    let c = tool.perform(curve, first, last, -1.0, -1.0)?;
-+    let (want, got) = (pcurve.d0(f).ok()?, c.d0(first).ok()?);
-+    let turns = |periodic: bool, period: occt_geom::Result<f64>, by: f64| match period {
-+        Ok(p) if periodic && p > 0.0 => (by / p).round() * p,
-+        _ => 0.0,
-+    };
-+    let du = turns(surface.is_u_periodic(), surface.u_period(), want.x() - got.x());
-+    let dv = turns(surface.is_v_periodic(), surface.v_period(), want.y() - got.y());
-+    if du == 0.0 && dv == 0.0 {
-+        return Some(c);
-+    }
-+    let mut t = Trsf2d::new();
-+    t.set_translation(&Vec2d::new(du, dv));
-+    Some(Arc::new(c.transformed(&t).ok()?))
-+}
-+
-+/// `pcurve` over `f..l` as a B-spline over `first..last`.
-+fn reparametrized(pcurve: &HCurve2d, f: f64, l: f64, first: f64, last: f64) -> Option<HCurve2d> {
-+    if l - f <= precision::p_confusion() {
-+        return None;
-+    }
-+    let trimmed = Curve2d::Trimmed(TrimmedCurve2d::new(pcurve.clone(), f, l, true, true).ok()?);
-+    let mut c = curve_to_bspline_curve(&trimmed, ParameterisationType::TgtThetaOver2).ok()?;
-+    let mut knots = c.knots().to_vec();
-+    occt_bspl::bsplclib::reparametrize(first, last, &mut knots);
-+    c.set_knots(&knots).ok()?;
-+    Some(Arc::new(Curve2d::BSpline(c)))
 +}
 diff --git a/crates/occt-shapeupgrade/tests/closed_faces.rs b/crates/occt-shapeupgrade/tests/closed_faces.rs
 new file mode 100644
@@ -1104,5 +644,5 @@ index 29cc145..2e8249b 100644
  - `divide_angle` on `cyl_pi`/`cyl_pi2`/`cone_pi`: shared half-circle edges on the split caps currently retain the original cap circle edges (`E=8` vs `E=6` on `cyl_pi`, `E=14` vs `E=12` on `cyl_pi2`), though face count and total surface area match OCCT identically.
  - `tilted_plate` and `offset_step` tolerance boundary cases are recorded in `goldens/shapeupgrade_unify.json` and not yet constructed in `shapeupgrade_tests.rs` (would use `BRepBuilderAPI_Transform` rotation).
 -- 
-2.53.0
+2.43.0
 

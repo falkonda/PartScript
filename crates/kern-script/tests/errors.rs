@@ -36,7 +36,7 @@ const CASES: &[(&str, &[&str])] = &[
     ("b=box(1,1,1)\nb.faces(top).workplane()", &["2: a set of faces or edges has no `.workplane` | use .hole(d, on=top), or shape.on(b, top)"]),
     ("b=box(1,1,1)\nb.edges(\"|Z\").fillet(0.1)", &["2: no feature is named \"|Z\" | write Z without quotes"]),
     ("a=math.sin(3)", &["1: there is no `math` module | write sin without `math.` (angles in degrees)"]),
-    ("a=box(1,2,3).fillet(radius=0.1,angel=3)", &["1: fillet has no argument `angel=` | usage: fillet(r, sel..., r=, len=, z=, ...)"]),
+    ("a=box(1,2,3).fillet(radius=0.1,angel=3)", &["1: fillet has no argument `angel=` | usage: fillet(r, sel..., smooth=, r=, len=, z=, ...)"]),
     // Results that go nowhere.
     ("box(1,1,1)\nx=1", &["1: the result of this line is not kept | write `name = ...`"]),
     ("box(1,1,1).fillet(0.1)\nx=1", &["1: the result of this line is not kept | write `name = ...`"]),

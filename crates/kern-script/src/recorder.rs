@@ -438,6 +438,15 @@ impl Kernel for Recorder {
             Ok(out)
         })
     }
+    /// Free-form faces, and less than half of what a round takes away.
+    fn smooth(&self, cx: &Ctx, body: &Solid, edges: &[(usize, f64)]) -> KResult<Solid> {
+        let mut out = self.fillet(cx, body, edges)?;
+        let n = out.faces.len();
+        for f in &mut out.faces[n - edges.len()..] { f.kind = FaceKind::Other; }
+        out.volume = edges.iter().fold(body.volume, |v, (i, r)| { let e = &body.edges[*i]; v - match e.bend { Bend::Smooth => 0.0, Bend::Concave => -0.1, _ => 0.1 } * r * r * e.len });
+        out.log = log(cx, "smooth", edges, &[body]);
+        Ok(out)
+    }
     fn chamfer(&self, cx: &Ctx, body: &Solid, edges: &[(usize, Chamfer)]) -> KResult<Solid> {
         self.op(cx, || {
             let mut out = body.clone();

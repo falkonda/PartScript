@@ -115,6 +115,7 @@ pub struct Inner {
     pub face_tags: Vec<Tags>,
     pub edge_tags: Vec<Tags>,
     info: OnceLock<Res<Info>>,
+    pub lies: OnceLock<Res<Vec<crate::show::Lie>>>,
 }
 
 /// One connected solid or sheet.
@@ -130,7 +131,7 @@ impl Body {
     pub fn new(shape: Shape, parts: Parts, face_tags: Vec<Tags>, edge_tags: Vec<Tags>) -> Self {
         debug_assert!(parts.faces.len() == face_tags.len() && parts.edges.len() == edge_tags.len());
         let sheet = shape.shape_type() != ShapeEnum::Solid;
-        Self(Arc::new(Inner { shape, sheet, parts, face_tags, edge_tags, info: OnceLock::new() }))
+        Self(Arc::new(Inner { shape, sheet, parts, face_tags, edge_tags, info: OnceLock::new(), lies: OnceLock::new() }))
     }
 
     /// Everything in it belongs to one feature.

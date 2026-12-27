@@ -40,7 +40,7 @@ struct Place { face: usize, turned: bool, c: HCurve2d, a: f64, b: f64 }
 
 impl Place {
     fn at(&self, s: f64) -> Vec2 {
-        let s = if matches!(*self.c, Curve2d::Line(_)) { s } else { s.clamp(0.0, 1.0) };
+        let s = if crate::geom::straight(&self.c) { s } else { s.clamp(0.0, 1.0) };
         self.c.d0(self.a + (self.b - self.a) * s).map_or(Vec2::new(f64::NAN, f64::NAN), |p| Vec2::new(p.x(), p.y()))
     }
 }
@@ -863,9 +863,11 @@ impl Moved {
                     let (p, q) = (on.at(0.0), on.at(1.0));
                     let h = match to.kind { SurfKind::Cone { r, sin, .. } => -r / sin, _ => p.y };
                     let edge = Builder.make_edge_empty();
-                    let c: HCurve2d = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(p.x, h), Dir2d::new((q.x - p.x).signum(), 0.0).because(WHAT)?)));
+                    // On a free-form face a side of any direction can shrink to a point.
+                    let (o, d) = if (q.y - p.y).abs() > (q.x - p.x).abs() { (p, Vec2::new(0.0, q.y - p.y)) } else { (Vec2::new(p.x, h), Vec2::new(q.x - p.x, 0.0)) };
+                    let c: HCurve2d = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(o.x, o.y), Dir2d::new(d.x, d.y).because(WHAT)?)));
                     Builder.update_edge_pcurve(&edge, Some(c), Some(&s), &l, 1e-7).because(WHAT)?;
-                    Builder.range_on_surface(&edge, Some(&s), &l, 0.0, (q.x - p.x).abs()).because(WHAT)?;
+                    Builder.range_on_surface(&edge, Some(&s), &l, 0.0, d.norm()).because(WHAT)?;
                     Builder.degenerated(&edge, true).because(WHAT)?;
                     Builder.add(edge.as_shape(), v.oriented(Orientation::Forward).as_shape()).because(WHAT)?;
                     Builder.add(edge.as_shape(), v.oriented(Orientation::Reversed).as_shape()).because(WHAT)?;

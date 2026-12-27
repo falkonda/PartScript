@@ -51,7 +51,7 @@ machine. Nine tenths of that go into its rounds and chamfers, which are slow in 
 ## Hard shapes
 
 On 27 December 2026 we drew fifteen shapes that are hard on a kernel, with `kern` (OCCT-Rust a800f27 and
-the changes in `kernel/patches`) and with build123d 0.15.0, which uses Open CASCADE 7.9. We chose
+the changes in `kernel/patches` of that day) and with build123d 0.15.0, which uses Open CASCADE 7.9. We chose
 them to find weak spots, so this says nothing about usual parts.
 
 | Shape | kern | build123d |

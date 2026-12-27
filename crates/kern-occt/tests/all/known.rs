@@ -106,7 +106,7 @@ fn volumes_and_areas() {
 fn faces_that_nearly_touch() {
     let v = PI * 36.0 * PI / 2.0 * 30.0 + 2.0 * PI * 260.0 * 4.0;
     let elbow = |middle: &str| format!("f=cylinder(18,4)-cylinder(8,4)\nb=(circle(10)-circle(8)).sweep(path([0,0,0],arc([{middle}],[30,0,30])))\nb+=f.at(z=-4)\nb+=f.rotate(Y,90).at(30,0,30)");
-    for (middle, off, gap) in [("30-30*cos(45),0,30*sin(45)", 1e-9, None), ("8.787,0,21.213", 1e-5, Some("0.0002")), ("8.79,0,21.21", 1e-4, Some("0.0036"))] {
+    for (middle, off, gap) in [("30-30*cos(45),0,30*sin(45)", 1e-9, None), ("8.787,0,21.213", 1e-5, Some("0.0002")), ("8.79,0,21.21", 1e-4, Some("0.0036")), ("8.78,0,21.22", 1e-4, Some("0.0077"))] {
         let (src, r) = (elbow(middle), run(&elbow(middle)));
         assert!(r.ok() && r.bodies.iter().any(|b| b.0 == "b" && b.1.len() == 1), "{src}\n{r}");
         near(mass_of_pieces(&src).volume, v, off, &src);
@@ -114,8 +114,11 @@ fn faces_that_nearly_touch() {
         assert_eq!((numbers.len(), faces.is_empty()), (usize::from(gap.is_some()), gap.is_none()), "{src}\n{r}");
         if let Some(d) = gap { assert!(faces.iter().all(|w| w.contains(&format!("faces miss each other by {d} mm, so the result is slightly off\n  fix: calculate"))), "{src}\n{r}"); }
     }
-    let bad = run(&elbow("8.78,0,21.22")).to_string();
-    assert!(bad.contains("the bodies cannot be joined: faces miss each other by 0.0077 mm\n  fix: calculate"), "{bad}");
+    let bad = run(&elbow("8.77,0,21.23")).to_string();
+    assert!(bad.contains("the bodies cannot be joined: faces miss each other by 0.0191 mm\n  fix: calculate"), "{bad}");
+    // Was joined without a word, and a quarter of it was missing.
+    let lost = run(&elbow("8.85,0,21.15"));
+    assert!(!lost.ok() && lost.to_string().contains("the bodies cannot be joined"), "{lost}");
     for (src, said) in [
         ("b=box(9,9,9)+box(9,9,9).at(z=9.0002)", "union: faces miss each other by 0.0002 mm, so the bodies do not touch\n  fix: calculate"),
         ("b=box(9,9,9)-cylinder(2,9)+cylinder(1.9987,20)", "union: faces miss each other by 0.0013 mm, so the bodies do not touch\n  fix: calculate"),
@@ -318,4 +321,29 @@ fn agrees_with_the_port_on_size() {
         let (p, _) = occt_gprop::brep_gprop::volume_properties_eps(&b.shape, 1e-10, false, false).unwrap();
         near(mass(src).volume, p.mass(), 1e-8, src);
     });
+}
+
+/// A smooth round of size 1 on a square edge takes 1/10 of its length away, with the centroid 10/63 from
+/// either face.
+#[test]
+fn smooth_rounds() {
+    let around = |straight: f64, r: f64, d: f64| 0.1 * d * d * (straight + 2.0 * PI * (r - d * 10.0 / 63.0));
+    near(volume("b=box(20,10,10)\nb.fillet(1,Z,smooth=True)"), 1996.0, 1e-9, "upright");
+    // On and on around a block with round upright edges, whichever of the edges is meant.
+    let block = 2000.0 - 9.0 * (4.0 - PI) * 10.0;
+    for sel in ["top", "top and front", "top and left"] { near(volume(&format!("b=box(20,10,10)\nb.fillet(3,Z)\nb.fillet(1,{sel},smooth=True)")), block - around(36.0, 3.0, 1.0), 1e-9, sel); }
+    near(volume("b=box(20,10,10)\nb.fillet(3,Z)\nb=b.mirror(X)\nb.fillet(1,top,smooth=True)"), block - around(36.0, 3.0, 1.0), 1e-9, "mirrored");
+    // Inside a pocket it adds, and around a boss too.
+    near(volume("b=box(40,40,10)-rect(20,20).fillet(4).extrude(8).at(0,0,2)\nb.fillet(2,concave and curve or concave and line and not Z,smooth=True)"), 16000.0 - (400.0 - 16.0 * (4.0 - PI)) * 8.0 + around(48.0, 4.0, 2.0), 1e-8, "pocket floor");
+    near(volume("b=box(40,40,5)+cylinder(8,20)\nb.fillet(2,concave,smooth=True)"), 8000.0 + PI * 64.0 * 15.0 + 0.4 * 2.0 * PI * (8.0 + 20.0 / 63.0), 1e-8, "boss");
+    // It is a round like any other for what comes after.
+    let r = run("b=box(70,140,8)\nb.fillet(10,Z)\nb.fillet(2.5,top,smooth=True)\nprint(b.edges(top,convex).count)\nb.shell(1.2,bottom)");
+    assert!(r.ok() && r.warnings.is_empty() && r.output[0].1 == "0", "{r}");
+    // Where three meet there are lines, and it says so.
+    let r = run("b=box(20,10,10)\nb.fillet(1,smooth=True)");
+    assert!(r.ok() && r.warnings.len() == 1 && r.warnings[0].to_string().contains("at 8 corners three smooth rounds meet in fine lines"), "{r}");
+    let r = run("b=box(20,10,10)\nb.fillet(5.5,Z,smooth=True)");
+    assert_eq!(r.errors[0].to_string().lines().skip(1).collect::<Vec<_>>(), ["  fix: use r of at most 4.9"], "{r}");
+    near(volume("b=box(20,10,10)\nb.fillet(5,Z,smooth=True)"), 1900.0, 1e-9, "as large as fits");
+    assert!(run("b=rect(9,9).fillet(1,smooth=True).extrude(2)").to_string().contains("corners of a 2D shape cannot be smooth ones"));
 }

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Roskuttan <roskuttan@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 18:54:46 +0530
-Subject: [PATCH 12/22] fillet: exact rounds of whole rings beside spheres and
+Date: Sun, 27 Dec 2026 10:14:06 +0000
+Subject: [PATCH 12/23] fillet: exact rounds of whole rings beside spheres and
  toruses
 
 Where a turned face meets a sphere or torus, the round of the ring between them mostly
@@ -33,7 +33,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/crates/occt-fillet/src/chfi3d/axisym_fillet.rs b/crates/occt-fillet/src/chfi3d/axisym_fillet.rs
 new file mode 100644
-index 0000000..23fd4fc
+index 0000000..16ffaba
 --- /dev/null
 +++ b/crates/occt-fillet/src/chfi3d/axisym_fillet.rs
 @@ -0,0 +1,540 @@
@@ -70,7 +70,7 @@ index 0000000..23fd4fc
 +};
 +
 +use crate::chfi3d::general_builder::{
-+    add2, advance_history_shapes, bake_non_identity_locations, classify_4_sectors, dot2, finish, from_2d,
++    add2, advance_history_shapes, ready_to_round, classify_4_sectors, dot2, finish, from_2d,
 +    make_arc_edge_on_plane, make_line_edge_on_plane, normalize2, polygon_signed_area, scale2, shape_volume, sub2,
 +    unwrap_single_solid,
 +};
@@ -268,7 +268,7 @@ index 0000000..23fd4fc
 +    let mut clf = SolidClassifier::new(input).ok()?;
 +    let eps = (0.02 * ring.circle_radius.min(ring.radius)).clamp(1e-4, 0.05);
 +    [0.7_f64, 1.9, 3.3, 5.1].iter().find_map(|t| {
-+        let r = ring.start.scaled(t.cos()).added(&y.scaled(t.sin()));
++        let r = ring.start.scaled(occt_libm::cos(t)).added(&y.scaled(occt_libm::sin(t)));
 +        let to_3d = |v: Rz| r.scaled(v.0).added(&z.scaled(v.1));
 +        let at = ring.center.translated(&r.scaled(ring.circle_radius));
 +        let (convex, a, b) = classify_4_sectors(&mut clf, &[at], to_3d(n1), to_3d(n2), eps)?;
@@ -535,7 +535,7 @@ index 0000000..23fd4fc
 +        tools.push((ring, convex, tool));
 +    }
 +
-+    let (mut current, baked) = bake_non_identity_locations(&unwrap_single_solid(input.clone())?)?;
++    let (mut current, baked) = ready_to_round(&unwrap_single_solid(input.clone())?)?;
 +    let mut generated: Vec<(Shape, Vec<Shape>)> = Vec::new();
 +    let mut modified: Vec<(Shape, Vec<Shape>)> = Vec::new();
 +    for f in rings.iter().flat_map(|r| &r.faces) {
@@ -578,18 +578,19 @@ index 0000000..23fd4fc
 +    Ok(finish(current, generated, modified).ok())
 +}
 diff --git a/crates/occt-fillet/src/chfi3d/general_builder.rs b/crates/occt-fillet/src/chfi3d/general_builder.rs
-index 2a09154..eba6824 100644
+index 070b2c4..167f959 100644
 --- a/crates/occt-fillet/src/chfi3d/general_builder.rs
 +++ b/crates/occt-fillet/src/chfi3d/general_builder.rs
-@@ -315,14 +315,14 @@ struct PreparedSpec {
- }
+@@ -365,7 +365,7 @@ impl Drop for VolumesInScope {
  
- /// Compute signed volume of a closed shape.
+ /// The signed volume of a closed shape, its faces integrated about the origin (`VolumeMemo`):
+ /// the same number with or without a memo in scope.
 -fn shape_volume(s: &Shape) -> f64 {
 +pub(crate) fn shape_volume(s: &Shape) -> f64 {
-     brep_gprop::volume_properties(s, false, false)
-         .map(|g| g.mass())
-         .unwrap_or(0.0)
+     VOLUMES
+         .with(|m| match m.borrow_mut().as_mut() {
+             Some(memo) => memo.volume(s),
+@@ -399,7 +399,7 @@ fn volume_between(before: &Shape, after: &Shape) -> Result<f64> {
  }
  
  /// Unwrap a single-solid Compound returned by `occt_bop` into its Solid.
@@ -598,7 +599,7 @@ index 2a09154..eba6824 100644
      if s.is_null() {
          return Err(Error::NotDone("boolean operation returned null shape"));
      }
-@@ -360,7 +360,7 @@ fn classify_pnt(clf: &mut SolidClassifier, p: &Pnt) -> State {
+@@ -437,7 +437,7 @@ fn classify_pnt(clf: &mut SolidClassifier, p: &Pnt) -> State {
  /// Determines with certainty:
  /// - `is_convex`: `true` if 1 sector is `In` & 3 are `Out`; `false` if 3 are `In` & 1 is `Out`.
  /// - `(n_a, n_b)`: exact outward unit normals (with signs fixed from the probe).
@@ -607,7 +608,7 @@ index 2a09154..eba6824 100644
      clf: &mut SolidClassifier,
      anchors: &[Pnt],
      u_a: Vec3,
-@@ -424,32 +424,32 @@ fn classify_4_sectors(
+@@ -501,32 +501,32 @@ fn classify_4_sectors(
  
  /// Map a 2D `(u, v)` coordinate back to 3D on `(origin, x_dir, y_dir)`.
  #[inline]
@@ -646,7 +647,7 @@ index 2a09154..eba6824 100644
      let m = a.0.hypot(a.1);
      if m < 1e-12 {
          return Err(Error::Construction("zero 2D vector"));
-@@ -458,7 +458,7 @@ fn normalize2(a: (f64, f64)) -> Result<(f64, f64)> {
+@@ -535,7 +535,7 @@ fn normalize2(a: (f64, f64)) -> Result<(f64, f64)> {
  }
  
  /// Signed area of a 2D polygon (positive for CCW).
@@ -655,7 +656,7 @@ index 2a09154..eba6824 100644
      let mut sum = 0.0;
      let n = pts.len();
      for i in 0..n {
-@@ -469,7 +469,7 @@ fn polygon_signed_area(pts: &[(f64, f64)]) -> f64 {
+@@ -546,7 +546,7 @@ fn polygon_signed_area(pts: &[(f64, f64)]) -> f64 {
  }
  
  /// Create a straight line edge between two existing vertices with exact 3D Line curve and 2D pcurve on `face`.
@@ -664,7 +665,7 @@ index 2a09154..eba6824 100644
      bb: &BRepBuilder,
      v1: &Vertex,
      v2: &Vertex,
-@@ -511,7 +511,7 @@ fn make_line_edge_on_plane(
+@@ -588,7 +588,7 @@ fn make_line_edge_on_plane(
  ///
  /// Always builds a positively-oriented (CCW) 3D `Circle` and 2D `Circle2d`, returning the edge
  /// oriented `Forward` (if arc goes CCW from `v_start` to `v_end`) or `Reversed` (if CW).
@@ -673,7 +674,7 @@ index 2a09154..eba6824 100644
      bb: &BRepBuilder,
      v_start: &Vertex,
      v_end: &Vertex,
-@@ -3184,7 +3184,7 @@ fn build_step_tool(
+@@ -7684,7 +7684,7 @@ fn build_step_tool(
  }
  
  /// Update tracked history faces across a Boolean operation (Cut or Fuse).
@@ -682,16 +683,16 @@ index 2a09154..eba6824 100644
      tracked: &mut Vec<Shape>,
      modified_fn: impl Fn(&Shape) -> Vec<Shape>,
      is_deleted_fn: impl Fn(&Shape) -> bool,
-@@ -3210,7 +3210,7 @@ fn advance_history_shapes(
- /// This decouples prisms created with `MakePrism(..., copy = false)` whose top and bottom
- /// caps share one `TShape` with different `Location` translations, so `occt_bop` always
- /// sees distinct identity-location faces and edges.
--fn bake_non_identity_locations(s: &Shape) -> Result<(Shape, IndexedDataMapOfShape<Shape>)> {
-+pub(crate) fn bake_non_identity_locations(s: &Shape) -> Result<(Shape, IndexedDataMapOfShape<Shape>)> {
-     let mut has_loc = !s.location().is_identity();
-     if !has_loc {
-         let mut ex = occt_topo::Explorer::find(s, ShapeEnum::Face);
-@@ -5393,6 +5393,15 @@ fn run_general_ops(
+@@ -7712,7 +7712,7 @@ fn without_placements(s: &Shape) -> Result<Unplaced> {
+ /// The solid to work on: its locations baked in, and edges that are not marked as running along their curves on
+ /// the faces at the same parameters (a prism's over a B-spline are not) made to. The Booleans do that to their
+ /// arguments; a round that needs none keeps the edges beside it as they are.
+-fn ready_to_round(s: &Shape) -> Result<(Shape, IndexedDataMapOfShape<Shape>)> {
++pub(crate) fn ready_to_round(s: &Shape) -> Result<(Shape, IndexedDataMapOfShape<Shape>)> {
+     let unmarked = |s: &Shape| -> Result<Vec<Edge>> {
+         let mut m = IndexedMapOfShape::new();
+         top_exp::map_shapes(s, ShapeEnum::Edge, &mut m);
+@@ -11661,6 +11661,15 @@ fn run_general_ops(
          }
      }
  
@@ -708,22 +709,22 @@ index 2a09154..eba6824 100644
      // Note: `occt_check` returns `NotImplemented` for `Geom2dInt` self-intersection checks on
      // free-form BSpline pcurves when `geom_controls = true`; in that case fall back to
 diff --git a/crates/occt-fillet/src/chfi3d/mod.rs b/crates/occt-fillet/src/chfi3d/mod.rs
-index ee59801..8e666f3 100644
+index 9aadea3..b6af20f 100644
 --- a/crates/occt-fillet/src/chfi3d/mod.rs
 +++ b/crates/occt-fillet/src/chfi3d/mod.rs
-@@ -14,6 +14,7 @@
- //! - `ChFi3d_SearchSing.{hxx,cxx}`
+@@ -15,6 +15,7 @@
  
+ pub mod advanced_blends;
  pub(crate) mod axisym_chamfer;
 +pub(crate) mod axisym_fillet;
+ pub mod blend_section;
  pub mod builder;
  pub mod ch_builder;
- pub mod fil_builder;
 diff --git a/crates/occt-fillet/src/chfi3d/solid_builder.rs b/crates/occt-fillet/src/chfi3d/solid_builder.rs
-index 40be6bd..5c8ec06 100644
+index 08918af..2e9e690 100644
 --- a/crates/occt-fillet/src/chfi3d/solid_builder.rs
 +++ b/crates/occt-fillet/src/chfi3d/solid_builder.rs
-@@ -3136,14 +3136,21 @@ fn try_build_sphere_plane_fillet(
+@@ -4111,14 +4111,21 @@ fn try_build_sphere_plane_fillet(
      // Find true outward normal of `pf` inside `input` (accounting for solid shell orientation).
      let s_vol = if shape_volume(input) >= 0.0 { 1.0 } else { -1.0 };
      let mut pf_ori = Orientation::Forward;
@@ -746,7 +747,7 @@ index 40be6bd..5c8ec06 100644
      let (Some(pf_hs), pf_loc) = brep_tool::surface(&pf) else {
          return Ok(None);
      };
-@@ -3556,7 +3563,12 @@ pub fn build_fillet(input: &Shape, specs: &[FilletEdgeSpec]) -> Result<(Shape, F
+@@ -4884,7 +4891,12 @@ fn fillet_edges(input: &Shape, specs: &[FilletEdgeSpec]) -> Result<(Shape, Fille
          }
      }
  
@@ -1052,5 +1053,5 @@ index eb651f2..96c9385 100644
  - **Follow-ups**:
    - Generalize `solid_builder.rs` for non-axis-aligned boxes/prisms, arbitrary multi-edge variable-radius chains, and cone/torus/sphere adjacent edges using `BRepBlend::Walking` + `AppSurface`.
 -- 
-2.53.0
+2.43.0
 

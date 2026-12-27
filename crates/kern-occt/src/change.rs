@@ -9,10 +9,10 @@ use crate::merge::merge;
 use crate::tilt;
 use kern_math::{Frame, Transform, Vec3};
 use kern_script::kernel::{Bend, Chamfer, Ctx, EdgeInfo, EdgeKind, ErrorKind, FaceKind, KernelError};
-use occt_fillet::{MakeChamfer, MakeFillet};
+use occt_fillet::{BlendSection, MakeChamfer, MakeFillet};
 use occt_gp::Trsf;
 use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
-use occt_topo::{Builder, Face, Shape, ShapeEnum};
+use occt_topo::{Builder, Face, Shape, ShapeEnum, Vertex, top_exp};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::f64::consts::SQRT_2;
@@ -173,6 +173,7 @@ impl Spare {
 /// How to speak about rounding and about chamfering.
 struct Words { size: &'static str, most: &'static str, verb: &'static str, done: &'static str, apart: &'static str, early: &'static str }
 const ROUND: Words = Words { size: "a radius", most: "use r of at most", verb: "round", done: "rounded", apart: "round them in several steps, the largest radius first", early: "leave them out, or round before the cut or join that made them" };
+const SMOOTH: Words = Words { size: "a smooth round", ..ROUND };
 const CHAMFER: Words = Words { size: "a chamfer", most: "use at most", verb: "chamfer", done: "cut", apart: "chamfer them in several steps", early: "leave them out, or chamfer before the cut or join that made them" };
 
 /// Why the size `top` does not fit the edges `v`. `scaled` tries them at a part of it, and `alone`
@@ -202,11 +203,26 @@ fn no_fit(cx: &Ctx, b: &Body, v: &[usize], top: f64, spare: &Spare, w: &Words, s
 /// Two digits, rounded down.
 fn below(x: f64) -> f64 { if x <= 0.0 { return 0.0; } let p = 10f64.powf(x.log10().floor() - 1.0); let y = ((x / p).floor() * p * 1e9).round() / 1e9; y.min(x) }
 
-fn try_fillet(cx: &Ctx, b: &Body, edges: &[usize], r: impl Fn(usize) -> f64, grows: Grows) -> Result<Body, String> {
+/// How many corners have three or more of these edges. A round ends in a piece of a ball there, smooth
+/// ones meet in lines.
+fn crowded(b: &Body, edges: &[usize]) -> Res<usize> {
+    let mut at: Vec<(Vertex, usize)> = vec![];
+    for i in edges {
+        let (p, q) = top_exp::vertices(b.edge(*i)?, false);
+        for v in [p, q] { match at.iter_mut().find(|x| x.0.as_shape().is_same(v.as_shape())) { Some(x) => x.1 += 1, None => at.push((v, 1)) } }
+    }
+    Ok(at.iter().filter(|x| x.1 > 2).count())
+}
+
+fn try_fillet(cx: &Ctx, b: &Body, edges: &[usize], r: impl Fn(usize) -> f64, grows: Grows, smooth: bool) -> Result<Body, String> {
     guard("fillet", || {
         let mut m = MakeFillet::new(b.shape.clone());
         // One call per run of smoothly joined edges.
-        for i in edges { let e = b.edge(*i)?; if m.contour(e) == 0 { m.add_radius(r(*i), e); } }
+        for i in edges {
+            let e = b.edge(*i)?;
+            if m.contour(e) != 0 { continue; }
+            if smooth { m.add_section(BlendSection::Curvature, r(*i), r(*i), e, None).because("cannot be smooth here")?; } else { m.add_radius(r(*i), e); }
+        }
         m.build();
         if !m.is_done() { note("fillet", &m.last_error()); return Err(KernelError::failed("not done")); }
         let s = one(m.shape().because("no shape")?, "fillet")?;
@@ -214,10 +230,11 @@ fn try_fillet(cx: &Ctx, b: &Body, edges: &[usize], r: impl Fn(usize) -> f64, gro
     }).map_err(|e| { note("fillet", &e.message); e.message })
 }
 
-pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)]) -> Res<Body> {
+/// A round, or with `smooth` a blend that meets the faces without a jump in curvature.
+pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<Body> {
     if let Some(found) = along_rounds(b, edges)? {
         // An earlier step has gone on around them, as around a block whose upright edges are round.
-        if found.iter().zip(edges).all(|(a, (_, r))| (a - r).abs() < 1e-9 * (1.0 + r)) {
+        if !smooth && found.iter().zip(edges).all(|(a, (_, r))| (a - r).abs() < 1e-9 * (1.0 + r)) {
             cx.remark("these edges are rounded already, because rounds go on along smooth edges", "leave this step out");
             return Ok(b.clone());
         }
@@ -228,16 +245,20 @@ pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)]) -> Res<Body> {
     let edges = followed(b, &v, |i| edges.iter().find(|e| e.0 == i).map(|e| e.1), |r, _| r)?;
     let r = |i: usize| edges.iter().find(|e| e.0 == i).map_or(0.0, |e| e.1);
     let run: Vec<usize> = edges.iter().map(|e| e.0).collect();
-    let (first, mut spare) = Spare::after(|| try_fillet(cx, b, &run, r, grows));
+    if smooth {
+        let n = crowded(b, &v)?;
+        if n > 0 { cx.remark(format!("{} three smooth rounds meet in fine lines. Without lines: make the upright edges plain rounds first, in a step of their own", if n == 1 { "at one corner".into() } else { format!("at {n} corners") }), "b.fillet(5,Z), then b.fillet(2,top,smooth=True)"); }
+    }
+    let (first, mut spare) = Spare::after(|| try_fillet(cx, b, &run, r, grows, smooth));
     if let Ok(b) = first { return Ok(b); }
     if run.len() > v.len() {
         // Where the edges that go on from them cannot be rounded, the chosen ones alone.
-        let (second, s) = Spare::after(|| try_fillet(cx, b, &v, r, grows));
+        let (second, s) = Spare::after(|| try_fillet(cx, b, &v, r, grows, smooth));
         if let Ok(b) = second { return Ok(b); }
         spare = s;
     }
     let top = v.iter().map(|i| r(*i)).fold(0.0, f64::max);
-    Err(no_fit(cx, b, &v, top, &spare, &ROUND, |k| try_fillet(cx, b, &v, |i| r(i) * k, grows).is_ok(), |i| try_fillet(cx, b, &[i], |i| 0.1 * r(i), Grows::Unsure).is_ok())?)
+    Err(no_fit(cx, b, &v, top, &spare, if smooth { &SMOOTH } else { &ROUND }, |k| try_fillet(cx, b, &v, |i| r(i) * k, grows, smooth).is_ok(), |i| try_fillet(cx, b, &[i], |i| 0.1 * r(i), Grows::Unsure, smooth).is_ok())?)
 }
 
 fn try_chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)], k: f64, grows: Grows) -> Result<Body, String> {

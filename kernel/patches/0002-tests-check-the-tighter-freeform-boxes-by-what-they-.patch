@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Roskuttan <roskuttan@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 16:22:04 +0530
-Subject: [PATCH 04/22] tests: check the tighter freeform boxes by what they
+Subject: [PATCH 02/23] tests: check the tighter freeform boxes by what they
  must do
 
 Since 54ea3d8 the boxes of freeform surfaces differ from OCCT 8.0.2 on purpose, but two tests still asked for OCCT's values. They now check that the sampled surface is inside its box, that the box is close to it, and that no tolerance derived from it is larger than OCCT's.
@@ -182,5 +182,5 @@ index 082d690..eb1c3ec 100644
 +    Some((lo, hi))
 +}
 -- 
-2.53.0
+2.43.0
 
