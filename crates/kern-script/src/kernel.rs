@@ -265,6 +265,9 @@ pub trait Kernel: Send + Sync {
     fn section(&self, cx: &Ctx, body: &Self::Body, plane: &Frame) -> KResult<Vec<Self::Body>>;
 
     fn fillet(&self, cx: &Ctx, body: &Self::Body, edges: &[(usize, f64)]) -> KResult<Self::Body>;
+    /// Like a round, but without a jump in curvature where it meets the faces. The number is how far it
+    /// reaches from the edge into each face.
+    fn smooth(&self, cx: &Ctx, body: &Self::Body, edges: &[(usize, f64)]) -> KResult<Self::Body>;
     fn chamfer(&self, cx: &Ctx, body: &Self::Body, edges: &[(usize, Chamfer)]) -> KResult<Self::Body>;
     /// Walls grow inward from the present faces. Without open faces the result has a closed void.
     fn shell(&self, cx: &Ctx, body: &Self::Body, open: &[usize], thickness: f64) -> KResult<Self::Body>;

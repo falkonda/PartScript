@@ -1,0 +1,265 @@
+//! What a screen needs of a body: triangles with smooth directions, the lines of its edges, and where every face lies.
+use crate::body::Body;
+use crate::fail::{Explain, Res, guard, note};
+use crate::geom::{Curve, Surf, SurfKind, at};
+use kern_math::Vec3;
+use occt_mesh::{IncrementalMesh, Parameters, PolygonOnTriangulation, Triangulation};
+use occt_topo::Face;
+use rayon::prelude::*;
+use std::collections::HashMap;
+
+/// The surface that a face lies on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sits {
+    /// Through `o`, looking along `n` out of the material.
+    Plane { o: Vec3, n: Vec3 },
+    Cylinder { o: Vec3, axis: Vec3, r: f64 },
+    /// `tip` is where the cone would end, `axis` leads from it into the cone, `half` is the angle between axis and side.
+    Cone { tip: Vec3, axis: Vec3, half: f64 },
+    Sphere { o: Vec3, r: f64 },
+    Torus { o: Vec3, axis: Vec3, major: f64, minor: f64 },
+    Other,
+}
+
+#[derive(Clone, Debug)]
+pub struct ShownFace {
+    pub sits: Sits,
+    /// A place that is certainly on the face, and the direction out of the material there.
+    pub spot: Vec3,
+    pub out: Vec3,
+    /// The face bends towards the outside, as the wall of a hole does.
+    pub hollow: bool,
+    /// Features that own it, the first one first.
+    pub from: Vec<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ShownEdge {
+    pub pts: Vec<Vec3>,
+    /// The two faces meet at an angle.
+    pub sharp: bool,
+    /// The same one twice at the rim of a sheet.
+    pub faces: [usize; 2],
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Shown {
+    pub at: Vec<Vec3>,
+    /// Out of the material.
+    pub out: Vec<Vec3>,
+    /// Number of the face, for every corner.
+    pub face: Vec<u32>,
+    /// Counter-clockwise as seen from outside.
+    pub tri: Vec<[u32; 3]>,
+    /// In the order of [`Body::faces`].
+    pub faces: Vec<ShownFace>,
+    /// In the order of [`Body::edges`].
+    pub edges: Vec<ShownEdge>,
+}
+
+/// How close the triangles follow the shape: the longest distance of a chord, and the largest turn from one to the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fine { pub chord: f64, pub turn: f64 }
+
+/// One face in triangles.
+struct Patch { at: Vec<Vec3>, out: Vec<Vec3>, tri: Vec<[u32; 3]>, face: ShownFace }
+
+/// Where a face lies, known without any triangles.
+#[derive(Clone, Debug)]
+pub struct Lie {
+    pub sits: Sits,
+    /// The face bends towards the outside, as the wall of a hole does.
+    pub hollow: bool,
+    /// The middle of every edge around it.
+    pub rim: Vec<Vec3>,
+    /// Features that own it, the first one first.
+    pub from: Vec<u32>,
+}
+
+/// In the order of [`Body::faces`]. Worked out once for each body.
+pub fn lies(b: &Body) -> Res<&[Lie]> {
+    b.lies.get_or_init(|| guard("the faces cannot be told apart", || {
+        let mut rims: Vec<Vec<Vec3>> = vec![vec![]; b.parts.faces.len()];
+        for e in &b.parts.edges {
+            let Some(c) = Curve::of(&e.edge) else { continue };
+            let mid = c.d0(0.5 * (c.a + c.b));
+            for s in &e.sides { rims[s.face].push(mid); }
+        }
+        b.parts.faces.iter().zip(rims).zip(&b.face_tags).map(|((f, rim), from)| {
+            let s = Surf::of(f)?;
+            let (sits, hollow) = sits(&s, f.orientation() == occt_topo::Orientation::Reversed, rim.first().copied().unwrap_or(s.at.o));
+            Ok(Lie { sits, hollow, rim, from: from.clone() })
+        }).collect()
+    })).as_deref().map_err(Clone::clone)
+}
+
+/// `p` is some point of the face or its border.
+fn sits(s: &Surf, turned: bool, p: Vec3) -> (Sits, bool) {
+    let (o, z) = (s.at.o, s.at.z);
+    let out = |u: f64, v: f64| { let n = s.normal(u, v).unwrap_or(z); if turned { -n } else { n } };
+    match s.kind {
+        SurfKind::Plane => (Sits::Plane { o, n: out(0.0, 0.0) }, false),
+        SurfKind::Cylinder { r } => (Sits::Cylinder { o, axis: z, r }, out(0.0, 0.0).dot(s.at.x) < 0.0),
+        SurfKind::Cone { r, sin, cos } => {
+            let tip = o - z * (r * cos / sin);
+            // The axis leads to the side that the face is on.
+            let axis = if (p - tip).dot(z) < 0.0 { -z } else { z };
+            (Sits::Cone { tip, axis, half: sin.abs().atan2(cos.abs()) }, out(0.0, (r.max(1.0) - r) / sin).dot(s.at.x) < 0.0)
+        }
+        SurfKind::Sphere { r } => (Sits::Sphere { o, r }, out(0.0, 0.0).dot(s.at.x) < 0.0),
+        SurfKind::Torus { major, minor } => (Sits::Torus { o, axis: z, major, minor }, out(0.0, 0.0).dot(s.at.x) < 0.0),
+        SurfKind::Other => match s.flat() { Some(n) => (Sits::Plane { o: p, n: if turned { -n } else { n } }, false), None => (Sits::Other, false) },
+    }
+}
+
+/// `was` is the face that was divided: the same one, or the same shape in another place.
+fn patch(face: &Face, was: &Face, t: &Triangulation, from: &[u32]) -> Res<Patch> {
+    let surf = Surf::of(face)?;
+    let turned = face.orientation() == occt_topo::Orientation::Reversed;
+    let l = face.location().multiplied(&was.location().inverted());
+    let trsf = (!l.is_identity()).then(|| *l.transformation());
+    let mut pts: Vec<Vec3> = t.nodes.iter().map(|p| at(&trsf.as_ref().map_or(*p, |t| p.transformed(t)))).collect();
+    let mut tri: Vec<[u32; 3]> = t.triangles.iter().map(|t| t.map(|i| i as u32 - 1)).collect();
+    if tri.is_empty() { return None.because("a face has no triangles"); }
+    let square = |pts: &[Vec3], t: &[u32; 3]| { let [a, b, c] = t.map(|i| pts[i as usize]); (b - a).cross(c - a) };
+    let uv = |i: usize| t.uv_nodes.get(i).map(|q| (q.x(), q.y()));
+    let mut out: Vec<Option<Vec3>> = (0..pts.len()).map(|i| {
+        let (u, v) = uv(i)?;
+        let n = surf.normal(u, v).filter(|n| n.is_finite())?;
+        Some(if turned { -n } else { n })
+    }).collect();
+    // The port may list the corners either way round; the surface knows which side is out.
+    let side: f64 = tri.iter().map(|t| { let n = square(&pts, t); t.iter().filter_map(|i| out[*i as usize]).map(|m| m.dot(n)).sum::<f64>() }).sum();
+    if side < 0.0 { tri.iter_mut().for_each(|t| t.swap(1, 2)); }
+    // At the tip of a cone or the pole of a sphere the surface has no direction: the triangles around it have.
+    if out.iter().any(Option::is_none) {
+        let mut sum = vec![Vec3::ZERO; pts.len()];
+        for t in &tri { let n = square(&pts, t); for i in t { sum[*i as usize] += n; } }
+        for (o, s) in out.iter_mut().zip(sum) { if o.is_none() { *o = s.normalized(); } }
+    }
+    let mut out: Vec<Vec3> = out.into_iter().map(|n| n.unwrap_or(Vec3::Z)).collect();
+    // Around a tip every triangle needs a direction of its own there.
+    for t in &mut tri {
+        let Some(n) = square(&pts, t).normalized() else { continue };
+        for k in 0..3 {
+            if out[t[k] as usize].dot(n) > 0.6 { continue; }
+            let (p, q) = (out[t[(k + 1) % 3] as usize], out[t[(k + 2) % 3] as usize]);
+            let Some(m) = (p + q).normalized().filter(|m| p.dot(n) > 0.6 && q.dot(n) > 0.6 && m.is_finite()) else { continue };
+            pts.push(pts[t[k] as usize]);
+            out.push(m);
+            t[k] = pts.len() as u32 - 1;
+        }
+    }
+    // The middle of the largest triangle, moved onto the surface.
+    let big = tri.iter().max_by(|a, b| square(&pts, a).norm2().total_cmp(&square(&pts, b).norm2())).because("a face has no triangles")?;
+    let mid = |v: [Vec3; 3]| (v[0] + v[1] + v[2]) / 3.0;
+    let (mut spot, mut dir) = (mid(big.map(|i| pts[i as usize])), mid(big.map(|i| out[i as usize])).normalized().unwrap_or(out[big[0] as usize]));
+    if let [Some(a), Some(b), Some(c)] = big.map(|i| uv(i as usize)) {
+        let (u, v) = ((a.0 + b.0 + c.0) / 3.0, (a.1 + b.1 + c.1) / 3.0);
+        let (p, n) = (surf.d0(u, v), surf.normal(u, v));
+        // A surface that closes in itself may have its triangle across the seam: then the flat middle is nearer.
+        let long = big.iter().map(|i| pts[*i as usize].dist(spot)).fold(0.0, f64::max);
+        if let Some(n) = n.filter(|_| p.is_finite() && p.dist(spot) <= long) { (spot, dir) = (p, if turned { -n } else { n }); }
+    }
+    let (sits, hollow) = sits(&surf, turned, spot);
+    Ok(Patch { at: pts, out, tri, face: ShownFace { sits, spot, out: dir, hollow, from: from.to_vec() } })
+}
+
+/// Triangles and lines of a body. Neighbouring faces meet in the same points, so nothing shows through.
+pub fn show(b: &Body, fine: Fine) -> Res<Shown> {
+    let what = "the body cannot be drawn";
+    guard(what, || {
+        let mesh = IncrementalMesh::with_parameters(&b.shape, Parameters { deflection: fine.chord, angle: fine.turn, ..Parameters::default() }).into_result();
+        // Equal faces in different places, such as both ends of an extrusion, have their triangles only once.
+        let mut known: HashMap<usize, usize> = HashMap::new();
+        for (k, (f, _)) in mesh.faces.iter().enumerate() { known.insert(f.as_shape().tshape_addr(), k); }
+        let of: Vec<Option<usize>> = b.parts.faces.iter().map(|f| known.get(&f.as_shape().tshape_addr()).copied()).collect();
+        let patches: Vec<Patch> = b.parts.faces.par_iter().enumerate().map(|(i, f)| {
+            let Some((was, t)) = of[i].and_then(|k| Some((&mesh.faces[k].0, mesh.faces[k].1.as_ref()?))) else { note("show", &format!("face {i} {:?} has no triangles, state {}", Surf::of(f).map(|s| s.kind), mesh.status)); return None.because(what) };
+            patch(f, was, t, &b.face_tags[i])
+        }).collect::<Res<_>>().inspect_err(|e| note("show", &e.message))?;
+        let mut first = Vec::with_capacity(patches.len());
+        let mut s = Shown::default();
+        let n: usize = patches.iter().map(|p| p.at.len()).sum();
+        (s.at.reserve(n), s.out.reserve(n), s.face.reserve(n));
+        for (i, p) in patches.into_iter().enumerate() {
+            let from = s.at.len() as u32;
+            first.push(from);
+            s.at.extend(p.at);
+            s.out.extend(p.out);
+            s.face.resize(s.at.len(), i as u32);
+            s.tri.extend(p.tri.into_iter().map(|t| t.map(|i| i + from)));
+            s.faces.push(p.face);
+        }
+        // The lines run through the same points as the triangles.
+        let mut mine: Vec<Vec<usize>> = vec![vec![]; b.parts.faces.len()];
+        for (i, e) in b.parts.edges.iter().enumerate() { for q in &e.sides { if !mine[q.face].contains(&i) { mine[q.face].push(i); } } }
+        let mut runs: Vec<Vec<(usize, &PolygonOnTriangulation)>> = vec![vec![]; b.parts.edges.len()];
+        for (i, k) in of.iter().enumerate() {
+            let Some(k) = k else { continue };
+            for (e, p) in &mesh.edge_polys_by_face[*k] {
+                let Some(p) = p.first() else { continue };
+                let alike = || mine[i].iter().copied().filter(|m| b.parts.edges[*m].edge.as_shape().tshape_addr() == e.as_shape().tshape_addr());
+                // Opposite edges of a face may be one and the same in two places as well.
+                let end = |n: Option<&usize>| n.map_or(Vec3::ZERO, |n| s.at[n - 1 + first[i] as usize]);
+                let (p0, p1) = (end(p.nodes.first()), end(p.nodes.last()));
+                let off = |m: usize| Curve::of(&b.parts.edges[m].edge).map_or(f64::INFINITY, |c| { let (a, b) = (c.d0(c.a), c.d0(c.b)); (a.dist(p0) + b.dist(p1)).min(a.dist(p1) + b.dist(p0)) });
+                let hit = if alike().nth(1).is_none() { alike().next() } else { alike().min_by(|a, b| off(*a).total_cmp(&off(*b))) };
+                if let Some(e) = hit { runs[e].push((i, p)); }
+            }
+        }
+        for (e, runs) in b.parts.edges.iter().zip(&runs) {
+            let nodes = |(i, p): &(usize, &PolygonOnTriangulation)| -> Vec<usize> { p.nodes.iter().map(|n| n - 1 + first[*i] as usize).collect() };
+            let mut it = runs.iter().map(nodes);
+            let (a, b) = (it.next().unwrap_or_default(), it.next());
+            let pts: Vec<Vec3> = a.iter().map(|i| s.at[*i]).collect();
+            let sharp = b.is_none_or(|mut b| {
+                if let (Some(p), Some(q), Some(r)) = (pts.first(), b.first(), b.last()) { if p.dist(s.at[*q]) > p.dist(s.at[*r]) { b.reverse(); } }
+                a.iter().zip(&b).any(|(i, j)| s.out[*i].dot(s.out[*j]) < 0.9998)
+            });
+            let f = |k: usize| e.sides.get(k).or(e.sides.first()).map_or(0, |s| s.face);
+            s.edges.push(ShownEdge { pts, sharp, faces: [f(0), f(1)] });
+        }
+        Ok(s)
+    })
+}
+
+/// Places along an edge: both ends of a straight one, more of the others.
+pub fn trace(b: &Body, edge: usize) -> Vec<Vec3> {
+    let Some(c) = b.parts.edges.get(edge).and_then(|e| Curve::of(&e.edge)) else { return vec![] };
+    let n = if matches!(c.kind, crate::geom::CurveKind::Line { .. }) { 1 } else { 24 };
+    (0..=n).map(|i| c.d0(c.a + (c.b - c.a) * i as f64 / n as f64)).collect()
+}
+
+fn sorted<'a>(tags: impl Iterator<Item = &'a crate::body::Tags>) -> Vec<u32> {
+    let mut v: Vec<u32> = tags.flatten().copied().collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+/// All features that something on a body belongs to, the smallest number first.
+pub fn features(b: &Body) -> Vec<u32> { sorted(b.face_tags.iter().chain(&b.edge_tags)) }
+/// Those that a face on it is called after.
+pub fn faced(b: &Body) -> Vec<u32> { let mut v: Vec<u32> = b.face_tags.iter().filter_map(|t| t.first().copied()).collect(); v.sort_unstable(); v.dedup(); v }
+
+/// Edges that run on into each other without a corner. Equal numbers belong together.
+pub fn chains(b: &Body) -> Vec<u32> {
+    let edges = &b.parts.edges;
+    let smooth: Vec<bool> = b.edges().map_or_else(|_| vec![false; edges.len()], |l| l.iter().map(|e| e.bend == kern_script::kernel::Bend::Smooth).collect());
+    let mut set: Vec<u32> = (0..edges.len() as u32).collect();
+    fn root(set: &mut [u32], mut i: u32) -> u32 { while set[i as usize] != i { set[i as usize] = set[set[i as usize] as usize]; i = set[i as usize]; } i }
+    // the way each edge leaves its two ends; the small shift keeps round sizes away from where the grid divides
+    let mut ends: HashMap<[i64; 3], Vec<(usize, Vec3)>> = HashMap::new();
+    for (i, e) in edges.iter().enumerate() {
+        let Some(c) = Curve::of(&e.edge) else { continue };
+        let ((p, d), (q, g)) = (c.d1(c.a), c.d1(c.b));
+        if p.dist(q) < 1e-6 { continue; }
+        for (p, d) in [(p, d), (q, -g)] { if let Some(d) = d.normalized() { ends.entry([p.x, p.y, p.z].map(|v| ((v + 0.00037) * 1e3).round() as i64)).or_default().push((i, d)); } }
+    }
+    for l in ends.values() {
+        for (n, (i, d)) in l.iter().enumerate() {
+            for (j, g) in &l[n + 1..] { if smooth[*i] == smooth[*j] && d.dot(*g) < -0.9997 { let (a, b) = (root(&mut set, *i as u32), root(&mut set, *j as u32)); set[a.max(b) as usize] = a.min(b); } }
+        }
+    }
+    (0..set.len() as u32).map(|i| root(&mut set, i)).collect()
+}

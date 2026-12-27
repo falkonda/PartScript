@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Roskuttan <roskuttan@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 16:22:04 +0530
-Subject: [PATCH 03/22] gprop: integrate swept surfaces with at least OCCT's
+Subject: [PATCH 01/23] gprop: integrate swept surfaces with at least OCCT's
  order
 
 54ea3d8 took the order from the basis curve, which for a single-span curve is below the 9 OCCT uses for every swept surface. Volumes stayed right, but the moments of inertia of a solid of revolution were off by 1.3e-6 (Ixx 617.87445 instead of 617.87363) and no longer equal about its two cross axes. occt-shapediff's oracle_pairs test passes again, unchanged.
@@ -12,10 +12,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 4 insertions(+), 2 deletions(-)
 
 diff --git a/crates/occt-gprop/src/face.rs b/crates/occt-gprop/src/face.rs
-index 13dfedf..df44380 100644
+index 1d12bbb..fcfba1e 100644
 --- a/crates/occt-gprop/src/face.rs
 +++ b/crates/occt-gprop/src/face.rs
-@@ -132,6 +132,8 @@ fn unwrap_basis_curve(mut c: &Curve) -> &Curve {
+@@ -168,6 +168,8 @@ fn unwrap_basis_curve(mut c: &Curve) -> &Curve {
      c
  }
  
@@ -24,7 +24,7 @@ index 13dfedf..df44380 100644
  fn basis_curve_int_order(c: &Curve) -> i32 {
      match unwrap_basis_curve(c) {
          Curve::Line(_) => 4,
-@@ -339,7 +341,7 @@ impl GFace {
+@@ -385,7 +387,7 @@ impl GFace {
              }
              SurfaceType::SurfaceOfExtrusion => {
                  if let Surface::LinearExtrusion(e) = &**s.surface() {
@@ -33,7 +33,7 @@ index 13dfedf..df44380 100644
                  } else {
                      9
                  }
-@@ -361,7 +363,7 @@ impl GFace {
+@@ -407,7 +409,7 @@ impl GFace {
              }
              SurfaceType::SurfaceOfRevolution => {
                  if let Surface::Revolution(r) = &**s.surface() {
@@ -43,5 +43,5 @@ index 13dfedf..df44380 100644
                      9
                  }
 -- 
-2.53.0
+2.43.0
 

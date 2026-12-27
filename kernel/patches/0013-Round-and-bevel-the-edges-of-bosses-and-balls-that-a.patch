@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Roskuttan <roskuttan@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 08:34:43 +0530
-Subject: [PATCH 17/22] Round and bevel the edges of bosses and balls that are
+Date: Sun, 27 Dec 2026 10:14:12 +0000
+Subject: [PATCH 13/23] Round and bevel the edges of bosses and balls that are
  not plain
 
 The builders for the foot of a boss and for balls make the neighbouring faces
@@ -20,45 +20,16 @@ closed: the seam of the ball got other parameters in space than on the face.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- .../occt-fillet/src/chfi3d/axisym_chamfer.rs  |  10 +-
  .../occt-fillet/src/chfi3d/solid_builder.rs   |  47 ++-
  crates/occt-fillet/tests/bosses_and_balls.rs  | 304 ++++++++++++++++++
- 3 files changed, 351 insertions(+), 10 deletions(-)
+ 2 files changed, 345 insertions(+), 6 deletions(-)
  create mode 100644 crates/occt-fillet/tests/bosses_and_balls.rs
 
-diff --git a/crates/occt-fillet/src/chfi3d/axisym_chamfer.rs b/crates/occt-fillet/src/chfi3d/axisym_chamfer.rs
-index 49fd02a..b32f169 100644
---- a/crates/occt-fillet/src/chfi3d/axisym_chamfer.rs
-+++ b/crates/occt-fillet/src/chfi3d/axisym_chamfer.rs
-@@ -1124,17 +1124,19 @@ pub(crate) fn try_build_axisymmetric_chamfer(
-                 )?
-                 .edge()?
-                 .clone();
-+                // Below the equator `MakeEdge` moves the parameters into the period of the circle.
-+                let (_, _, t_lo, t_hi) = brep_tool::curve(&e_seam);
-                 let pc_sf = make_2d_line(
-                     Pnt2d::new(TAU, phi_lo),
-                     Pnt2d::new(TAU, phi_hi),
--                    phi_lo,
--                    phi_hi,
-+                    t_lo,
-+                    t_hi,
-                 )?;
-                 let pc_sr = make_2d_line(
-                     Pnt2d::new(0.0, phi_lo),
-                     Pnt2d::new(0.0, phi_hi),
--                    phi_lo,
--                    phi_hi,
-+                    t_lo,
-+                    t_hi,
-                 )?;
-                 bb.update_edge_pcurves(&e_seam, Some(pc_sf), Some(pc_sr), Some(&hs), &id, TOL)?;
-                 bb.same_parameter(&e_seam, true)?;
 diff --git a/crates/occt-fillet/src/chfi3d/solid_builder.rs b/crates/occt-fillet/src/chfi3d/solid_builder.rs
-index bb2c039..cb38554 100644
+index 2e9e690..83da512 100644
 --- a/crates/occt-fillet/src/chfi3d/solid_builder.rs
 +++ b/crates/occt-fillet/src/chfi3d/solid_builder.rs
-@@ -2421,6 +2421,35 @@ fn build_cylinder_rim(
+@@ -3366,6 +3366,35 @@ fn build_cylinder_rim(
      Ok((solid.as_shape().clone(), hist))
  }
  
@@ -94,7 +65,7 @@ index bb2c039..cb38554 100644
  /// Build an exact concave quarter-torus fillet on a circular edge between a planar face
  /// and a perpendicular cylindrical boss (e.g., box + cylinder fused corner).
  fn try_build_concave_plane_cyl_fillet(
-@@ -2439,7 +2468,6 @@ fn try_build_concave_plane_cyl_fillet(
+@@ -3384,7 +3413,6 @@ fn try_build_concave_plane_cyl_fillet(
      let center = *gp_circ.location();
      let zdir = *gp_circ.axis().direction();
      let xdir = *gp_circ.x_axis().direction();
@@ -102,7 +73,7 @@ index bb2c039..cb38554 100644
  
      // Find adjacent faces (expect 1 plane + 1 cylinder).
      let mut ef = IndexedDataMapOfShapeListOfShape::new();
-@@ -2467,6 +2495,10 @@ fn try_build_concave_plane_cyl_fillet(
+@@ -3412,6 +3440,10 @@ fn try_build_concave_plane_cyl_fillet(
          return Ok(None);
      };
  
@@ -113,7 +84,7 @@ index bb2c039..cb38554 100644
      // Determine boss direction along zdir from the cylinder face vertices.
      let mut z_max = 0.0_f64;
      let mut z_min = 0.0_f64;
-@@ -2478,6 +2510,7 @@ fn try_build_concave_plane_cyl_fillet(
+@@ -3423,6 +3455,7 @@ fn try_build_concave_plane_cyl_fillet(
      let boss_up = if z_max.abs() >= z_min.abs() { 1.0 } else { -1.0 };
      let boss_h = z_max.abs().max(z_min.abs());
      let bdir = if boss_up > 0.0 { zdir } else { zdir.reversed() };
@@ -121,7 +92,7 @@ index bb2c039..cb38554 100644
  
      // Fast path applies ONLY to a concave cylindrical boss protruding from the outward side of `pf`
      // (NOT to a convex hole rim or a blind-hole bottom).
-@@ -2572,8 +2605,7 @@ fn try_build_concave_plane_cyl_fillet(
+@@ -3551,8 +3584,7 @@ fn try_build_concave_plane_cyl_fillet(
      };
      let pf_ori = pf.as_shape().orientation();
      let mut pf_wires = Vec::new();
@@ -131,7 +102,7 @@ index bb2c039..cb38554 100644
      let mut replaced_hole = false;
      for i in 1..=wmap.extent() {
          let w = occt_topo::topods::wire(wmap.find_key(i))?;
-@@ -2584,8 +2616,9 @@ fn try_build_concave_plane_cyl_fillet(
+@@ -3563,8 +3595,9 @@ fn try_build_concave_plane_cyl_fillet(
              ew.as_shape().is_same(spec.edge.as_shape())
          };
          if is_hole {
@@ -142,7 +113,7 @@ index bb2c039..cb38554 100644
              pf_wires.push(mw_h.wire()?.clone());
              replaced_hole = true;
          } else {
-@@ -2736,6 +2769,9 @@ fn try_build_concave_sphere_cyl_fillet(
+@@ -3725,6 +3758,9 @@ fn try_build_concave_sphere_cyl_fillet(
      let (Some(sf), Some(cf)) = (sph_face, cyl_face) else {
          return Ok(None);
      };
@@ -152,9 +123,9 @@ index bb2c039..cb38554 100644
  
      // Extract world-space sphere and cylinder geometry and verify coaxiality.
      let (Some(sf_hs), sf_loc) = brep_tool::surface(&sf) else {
-@@ -3363,8 +3399,7 @@ fn try_build_sphere_plane_fillet(
+@@ -4358,8 +4394,7 @@ fn try_build_sphere_plane_fillet(
      // 3. Rebuild planar face `pf_new` replacing the wire formed by `specs` with `e_c_pln`.
-     let spec_keys: HashSet<usize> = specs.iter().map(|s| FilletHistory::key(s.edge.as_shape())).collect();
+     let spec_keys: HashSet<ShapeKey> = specs.iter().map(|s| FilletHistory::key(s.edge.as_shape())).collect();
      let mut pf_wires = Vec::new();
 -    let mut wmap = IndexedMapOfShape::new();
 -    top_exp::map_shapes(pf.as_shape(), ShapeEnum::Wire, &mut wmap);
@@ -473,5 +444,5 @@ index 0000000..b0b278e
 +    wrong.none();
 +}
 -- 
-2.53.0
+2.43.0
 

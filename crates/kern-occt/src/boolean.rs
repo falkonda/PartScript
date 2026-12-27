@@ -121,10 +121,10 @@ fn run(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body]) -> Res<Vec<Body>> {
             out.push(merge(r));
         }
         // Where faces nearly coincide the port joins them all the same, and gives the edges
-        // between them the tolerance this takes, which is far more than the gap. Such a body is
-        // sound, but its volume is off by a thin layer.
+        // between them the tolerance this takes. Such a body is sound, but there is a hair of air or
+        // of doubled material between its parts.
         let gap = out.iter().map(coarse).fold(0.0, f64::max);
-        let new = gap > 1e-6 && gap > 1.5 * from.iter().map(|b| coarse(b)).fold(0.0, f64::max);
+        let new = gap > 5e-7 && gap > 1.5 * from.iter().map(|b| coarse(b)).fold(0.0, f64::max);
         let exact = possible(op, a, b, &out, 0.0);
         if let Err(e) = &exact {
             note(name, &(e, gap));
@@ -176,6 +176,16 @@ fn possible(op: Operation, a: &[&Body], b: &[&Body], out: &[Body], gap: f64) -> 
         _ => (0.0, va.min(vb)),
     };
     if v < lo - e || v > hi + e { return Err(format!("volume {v} is not in {lo}..{hi}")); }
+    // A part that got lost can leave a volume that is still possible, but hardly ever the same box.
+    if op == Operation::Fuse {
+        let whole = out.iter().try_fold(Aabb3::EMPTY, |x, b| b.bounds().map(|b| x.union(b))).map_err(|e| e.message)?;
+        for b in a.iter().chain(b) {
+            let x = b.bounds().map_err(|e| e.message)?;
+            let room = 1e-6 + gap + 1e-3 * if b.parts.faces.iter().all(crate::measure::elementary) { 0.0 } else { x.size().norm() };
+            let y = whole.inflate(room);
+            if !(y.contains(x.min) && y.contains(x.max)) { return Err(format!("{x:?} has got lost from {whole:?}")); }
+        }
+    }
     Ok(())
 }
 

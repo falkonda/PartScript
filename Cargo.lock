@@ -71,6 +71,7 @@ dependencies = [
  "occt-gp",
  "occt-gprop",
  "occt-io",
+ "occt-mesh",
  "occt-offset",
  "occt-parallel",
  "occt-prim",
@@ -461,6 +462,7 @@ dependencies = [
 name = "occt-gprop"
 version = "0.1.0"
 dependencies = [
+ "occt-bnd",
  "occt-bspl",
  "occt-geom",
  "occt-gp",
@@ -630,11 +632,17 @@ version = "0.1.0"
 name = "occt-prim"
 version = "0.1.0"
 dependencies = [
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
  "occt-extrema",
+ "occt-extrema2",
  "occt-geom",
  "occt-gp",
  "occt-gprop",
  "occt-libm",
+ "occt-projapprox",
+ "occt-sewing",
  "occt-topo",
 ]
 
@@ -653,6 +661,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-topo",
 ]
 
 [[package]]

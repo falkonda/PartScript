@@ -450,6 +450,7 @@ impl<K: Kernel> Eval<'_, K> {
         } else {
             let how = if name == "fillet" { Cut::Round(self.length(line, b, "r")?) } else { Cut::Bevel(self.length(line, b, "d")?) };
             if b.take("d2").or(b.take("on")).is_some() { return err(line, "a 2D shape takes one chamfer size", "for two sizes extrude it first and work on the edges of the body"); }
+            if let Some(v) = b.take("smooth") && matches!(self.settle(line, v)?, Value::Bool(true)) { return err(line, "corners of a 2D shape cannot be smooth ones", "extrude it first and round the edges of the body: b.fillet(2,Z,smooth=True)"); }
             let sel = self.selection(line, b)?;
             let chosen = self.corners(line, name, &all, &loops, sel, text)?;
             let cut = bad(line, trim::cut_all(&loops, &chosen, how))?;
@@ -1100,9 +1101,10 @@ impl<K: Kernel> Eval<'_, K> {
             }
             "fillet" => {
                 let r = self.length(line, b, "r")?;
+                let smooth = match b.take("smooth") { Some(v) => matches!(self.settle(line, v)?, Value::Bool(true)), None => false };
                 let sel = self.selection(line, b)?.unwrap_or(Sel::Word(Word::All));
                 let (topo, sel) = self.resolve(line, &sel, n, What::Edges, &text)?;
-                Ok(Value::Body(self.push_text(line, Op::Fillet { sel, r }, vec![n, topo], text)?))
+                Ok(Value::Body(self.push_text(line, Op::Fillet { sel, r, smooth }, vec![n, topo], text)?))
             }
             "chamfer" => {
                 let d1 = self.length(line, b, "d")?;

@@ -314,7 +314,7 @@ b.faces(all).count>5 = True
 
 | Method | Result |
 |---|---|
-| `.fillet(r,sel...)` | rounds edges; all of them if no selector is given |
+| `.fillet(r,sel...,smooth=)` | rounds edges; all of them if no selector is given. With `smooth=True` the curve starts without a jump in curvature, so reflections run across it unbroken, and `r` is how far it reaches from the edge into each face |
 | `.chamfer(d,sel...,d2=,on=)` | cuts edges; with two sizes, `d` is measured on the face `on=` |
 | `.hole(d,at=,depth=,on=,cbore=,csink=)` | `d` is the diameter |
 | `.shell(t,sel...)` | hollows with wall `t` inwards; the selected faces are open |

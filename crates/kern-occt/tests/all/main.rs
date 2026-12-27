@@ -5,6 +5,7 @@ mod draft;
 mod files;
 mod flat;
 mod known;
+mod mirrored;
 mod offset;
 mod parts;
 mod promises;

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Roskuttan <roskuttan@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 18:52:22 +0530
-Subject: [PATCH 10/22] draft: every wall by its own angle and neutral plane
+Subject: [PATCH 08/23] draft: every wall by its own angle and neutral plane
 
 DraftAngle keeps its faces in a HashMap and took angle, direction and neutral plane of
 "the first" one for whole builders. An L block with walls at 3 and 6 degrees came out
@@ -22,7 +22,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  2 files changed, 149 insertions(+), 82 deletions(-)
 
 diff --git a/crates/occt-offset/src/api/draft_angle.rs b/crates/occt-offset/src/api/draft_angle.rs
-index fcf6af5..709cb05 100644
+index ebf3b9c..40c7054 100644
 --- a/crates/occt-offset/src/api/draft_angle.rs
 +++ b/crates/occt-offset/src/api/draft_angle.rs
 @@ -13,14 +13,13 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -412,5 +412,5 @@ index 04dddda..fedb1cb 100644
 +    check_draft("pocket, walls leaning in", &r, 40.0 * 30.0 * 15.0 - hole, 1e-6);
 +}
 -- 
-2.53.0
+2.43.0
 

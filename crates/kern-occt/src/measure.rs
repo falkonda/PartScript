@@ -42,7 +42,7 @@ struct Pass { pc: HCurve2d, a: f64, b: f64, reversed: bool }
 
 impl Pass {
     fn at(&self, t: f64) -> Point2 { self.pc.d0(t).map_or(Point2::new(f64::NAN, f64::NAN), |p| Point2::new(p.x(), p.y())) }
-    fn line(&self) -> bool { let mut c: &Curve2d = &self.pc; while let Curve2d::Trimmed(t) = c { c = t.basis_curve(); } matches!(c, Curve2d::Line(_)) }
+    fn line(&self) -> bool { crate::geom::straight(&self.pc) }
     fn breaks(&self) -> Vec<f64> {
         let mut c: &Curve2d = &self.pc;
         while let Curve2d::Trimmed(t) = c { c = t.basis_curve(); }

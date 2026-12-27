@@ -262,6 +262,40 @@ impl Model {
         Ok(())
     }
 
+    /// Gives a turned circle the form of a torus, which measuring, moving and merging know.
+    fn to_torus(&mut self, i: usize) -> Res<bool> {
+        let f = self.face(i)?;
+        let Some((at, major, minor, further)) = f.surf.ring() else { return Ok(false) };
+        let s = crate::grow::elementary(SurfKind::Torus { major, minor }, &at)?;
+        let mut on: Vec<(usize, Vec<HCurve2d>, f64, f64)> = vec![];
+        for (e, _) in f.wires.iter().flatten() {
+            if on.iter().any(|o| o.0 == *e) { continue; }
+            let edge = &self.edges[*e].edge;
+            let (c, a, b, _) = bt::curve_on_surface(edge, &f.face);
+            let mut c = vec![c.because("an edge has no place on its face")?];
+            if f.wires.iter().flatten().filter(|(k, _)| k == e).count() == 2 { c.push(bt::curve_on_surface(&edge.oriented(Orientation::Reversed), &f.face).0.because("a seam has one side only")?); }
+            on.push((*e, c, a, b));
+        }
+        // `v` starts in the first turn.
+        let mut low = f64::INFINITY;
+        for (_, c, a, b) in &on { for c in c { for t in [*a, *b] { low = low.min(c.d0(t).because(WHAT)?.y()); } } }
+        let shift = Shift { s: 1.0, a: 0.0, t: 1.0, b: further - ((low + further + 1e-9) / TAU).floor() * TAU };
+        let zero = Location::default();
+        for (e, c, a, b) in on {
+            let e = &self.edges[e].edge;
+            let tol = bt::tolerance_edge(e);
+            match &c[..] {
+                [c, d] => Builder.update_edge_pcurves(e, Some(shift.curve(c)?), Some(shift.curve(d)?), Some(&s), &zero, tol),
+                [c, ..] => Builder.update_edge_pcurve(e, Some(shift.curve(c)?), Some(&s), &zero, tol),
+                [] => continue,
+            }.because(WHAT)?;
+            Builder.range_on_surface(e, Some(&s), &zero, a, b).because(WHAT)?;
+        }
+        let (wires, turned) = (f.wires.clone(), f.turned);
+        self.replace(&[i], wires, s, turned)?;
+        Ok(true)
+    }
+
     fn merge_round(&mut self, g: &[usize], uses: &[Vec<(usize, bool)>]) -> Res<()> {
         for i in g { for (e, _) in self.face(*i)?.wires.iter().flatten() { if bt::degenerated(&self.edges[*e].edge) { return give_up("a tip or pole is involved"); } } }
         let first = self.face(g[0])?;
@@ -275,7 +309,7 @@ impl Model {
             let f = self.face(i)?;
             let (c, a, b, _) = bt::curve_on_surface(&self.edges[e].edge, &f.face);
             let c = shifts[&i].curve(&c.because("an edge has no place on its face")?)?;
-            let n = match &*c { Curve2d::Line(_) => 1, _ => 32 };
+            let n = if crate::geom::straight(&c) { 1 } else { 32 };
             let mut q: Vec<f64> = (0..=n).map(|k| a + (b - a) * k as f64 / n as f64).collect();
             if t { q.reverse(); }
             let s = if t { -1.0 } else { 1.0 };
@@ -360,7 +394,7 @@ impl Model {
                 let (c, a, b, _) = bt::curve_on_surface(&self.edges[*e].edge, &f.face);
                 let Some(c) = c else { continue };
                 let (p, q) = (shifts[i].put(at2(&c.d0(a).because(WHAT)?)), shifts[i].put(at2(&c.d0(b).because(WHAT)?)));
-                if matches!(*c, Curve2d::Line(_)) && (p.x - q.x).abs() < 1e-9 { let (v, w) = self.ends((*e, false)); lines.push((v, w, p.x)); }
+                if crate::geom::straight(&c) && (p.x - q.x).abs() < 1e-9 { let (v, w) = self.ends((*e, false)); lines.push((v, w, p.x)); }
             }
         }
         let same = |a: &Vertex, b: &Vertex| a.as_shape().is_same(b.as_shape());
@@ -493,7 +527,7 @@ impl Model {
                 let (c, x, y, _) = match &face.fresh { Some((s, _)) => bt::curve_on_surface_sl(&self.edges[*e].edge, Some(s), &Location::default()), None => bt::curve_on_surface(&self.edges[*e].edge, &face.face) };
                 let c = c.because("an edge has no place on its face")?;
                 let (p, q) = (at2(&c.d0(x).because(WHAT)?), at2(&c.d0(y).because(WHAT)?));
-                if !matches!(*c, Curve2d::Line(_)) { return give_up("an edge is not straight on its face"); }
+                if !crate::geom::straight(&c) { return give_up("an edge is not straight on its face"); }
                 start.get_or_insert(if *t { q } else { p });
                 sum += if *t { p - q } else { q - p };
             }
@@ -564,9 +598,10 @@ impl Model {
     }
 }
 
-/// Whether touching faces lie in one surface, or two edges continue each other.
+/// Whether touching faces lie in one surface, two edges continue each other, or a torus has another form.
 fn wanted(b: &Body) -> bool {
     let Ok(surf) = b.parts.faces.iter().map(Surf::of).collect::<Res<Vec<_>>>() else { return false };
+    if surf.iter().any(|s| s.ring().is_some()) { return true; }
     if b.parts.edges.iter().any(|e| matches!(&e.sides[..], [x, y] if x.face != y.face && surf[x.face].same(&surf[y.face]))) { return true; }
     let mut corner = IndexedMapOfShape::new();
     let mut at: Vec<Vec<usize>> = vec![];
@@ -587,6 +622,7 @@ pub fn merge(b: Body) -> Body {
     let done = guard(WHAT, || {
         let mut m = Model::new(&b)?;
         let mut changed = false;
+        for i in 0..m.faces.len() { match m.to_torus(i) { Ok(c) => changed |= c, Err(e) => note("a round stays as it is", &e.message) } }
         let uses = m.uses();
         for g in m.groups() {
             let flat = matches!(m.face(g[0])?.surf.kind, SurfKind::Plane);

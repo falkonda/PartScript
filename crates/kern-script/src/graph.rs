@@ -59,7 +59,7 @@ pub enum Op {
     /// Inputs: the body to place, topology of the body it is placed on.
     Place(Sel<Ids>),
     /// Inputs of these: body, its topology.
-    Fillet { sel: Sel<Ids>, r: f64 },
+    Fillet { sel: Sel<Ids>, r: f64, smooth: bool },
     Chamfer { sel: Sel<Ids>, d1: f64, d2: f64, on: Option<Sel<Ids>> },
     Shell { open: Option<Sel<Ids>>, t: f64 },
     /// Without a selector: everything that stands along the pull direction.
@@ -139,7 +139,7 @@ impl Op {
             Op::Offset(d) => { h.u64(13).f64(*d); }
             Op::Section(f) => { h.u64(14); feed_frame(h, f); }
             Op::Place(s) => { h.u64(15); s.feed(h); }
-            Op::Fillet { sel, r } => { h.u64(16).f64(*r); sel.feed(h); }
+            Op::Fillet { sel, r, smooth } => { h.u64(if *smooth { 116 } else { 16 }).f64(*r); sel.feed(h); }
             Op::Chamfer { sel, d1, d2, on } => { h.u64(17).f64(*d1).f64(*d2); sel.feed(h); h.u64(u64::from(on.is_some())); on.iter().for_each(|s| s.feed(h)); }
             Op::Shell { open, t } => { h.u64(18).f64(*t).u64(u64::from(open.is_some())); open.iter().for_each(|s| s.feed(h)); }
             Op::Draft { sel, neutral, angle } => { h.u64(19).f64(*angle).u64(u64::from(sel.is_some())); feed_frame(h, neutral); sel.iter().for_each(|s| s.feed(h)); }

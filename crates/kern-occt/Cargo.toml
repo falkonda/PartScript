@@ -29,6 +29,7 @@ occt-check.workspace = true
 occt-extrema2.workspace = true
 occt-io.workspace = true
 occt-approx.workspace = true
+occt-mesh.workspace = true
 
 [dev-dependencies]
 occt-gprop.workspace = true

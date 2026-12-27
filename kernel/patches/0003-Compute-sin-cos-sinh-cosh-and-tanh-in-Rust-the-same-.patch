@@ -1,14 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Roskuttan <roskuttan@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 16:22:04 +0530
-Subject: [PATCH 05/22] Compute sin, cos, sinh, cosh and tanh in Rust, the same
+Subject: [PATCH 03/23] Compute sin, cos, sinh, cosh and tanh in Rust, the same
  on every machine
 
 glibc picks its code for these functions by processor and version, and the variants differ in the last bit. On a machine whose choice is not the one the reference values were made with, 98 tests failed. occt-libm follows glibc's algorithms with the rounding of the variants OCCT's values need: sin and cos fused, sincos and the hyperbolic functions not. It is as fast as glibc, and replaces the foreign call to sincos.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- Cargo.lock                                    |  27 ++
  crates/occt-approx2/Cargo.toml                |   1 +
  crates/occt-approx2/tests/adv_approx.rs       |   8 +-
  crates/occt-blend/Cargo.toml                  |   1 +
@@ -36,10 +35,9 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  crates/occt-extrema2/src/int_cs/quadric.rs    |   2 +-
  crates/occt-fillet/Cargo.toml                 |   1 +
  crates/occt-fillet/src/brep_blend/rst.rs      |   2 +-
- .../occt-fillet/src/chfi3d/axisym_chamfer.rs  |  27 +-
+ .../occt-fillet/src/chfi3d/axisym_chamfer.rs  |  21 +-
  .../occt-fillet/src/chfi3d/general_builder.rs |  41 ++-
- crates/occt-fillet/src/chfi3d/rolling_ball.rs |  19 +-
- .../occt-fillet/src/chfi3d/solid_builder.rs   |   6 +-
+ crates/occt-fillet/src/chfi3d/rolling_ball.rs |  13 +-
  crates/occt-geomfill/Cargo.toml               |   1 +
  crates/occt-geomfill/src/location/draft.rs    |  18 +-
  crates/occt-geomfill/src/sweep.rs             |   4 +-
@@ -97,7 +95,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../src/shape_analysis/surface.rs             |   2 +-
  crates/occt-shapefix/Cargo.toml               |   1 +
  crates/occt-shapefix/src/wire.rs              |   2 +-
- 89 files changed, 988 insertions(+), 282 deletions(-)
+ 87 files changed, 951 insertions(+), 274 deletions(-)
  create mode 100644 crates/occt-libm/Cargo.toml
  create mode 100644 crates/occt-libm/src/hyperbolic.rs
  create mode 100644 crates/occt-libm/src/lib.rs
@@ -105,202 +103,6 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 crates/occt-libm/src/trig.rs
  create mode 100644 crates/occt-libm/tests/bits.rs
 
-diff --git a/Cargo.lock b/Cargo.lock
-index 0641692..f1f0474 100644
---- a/Cargo.lock
-+++ b/Cargo.lock
-@@ -38,6 +38,7 @@ dependencies = [
-  "occt-extrema",
-  "occt-geom",
-  "occt-gp",
-+ "occt-libm",
-  "occt-math",
-  "occt-shapediff",
-  "occt-testkit",
-@@ -59,6 +60,7 @@ dependencies = [
-  "occt-geomfill",
-  "occt-gp",
-  "occt-intana",
-+ "occt-libm",
-  "occt-math",
-  "occt-testkit",
-  "occt-topo",
-@@ -72,6 +74,7 @@ dependencies = [
-  "occt-bspl",
-  "occt-geom",
-  "occt-gp",
-+ "occt-libm",
-  "occt-math",
-  "occt-testkit",
-  "occt-topo",
-@@ -102,6 +105,7 @@ dependencies = [
-  "occt-intana",
-  "occt-intss",
-  "occt-inttools",
-+ "occt-libm",
-  "occt-math",
-  "occt-parallel",
-  "occt-prim",
-@@ -217,6 +221,7 @@ dependencies = [
-  "occt-gprop",
-  "occt-int2d",
-  "occt-intana",
-+ "occt-libm",
-  "occt-math",
-  "occt-projapprox",
-  "occt-sewing",
-@@ -278,6 +283,7 @@ dependencies = [
-  "occt-bspl",
-  "occt-geom",
-  "occt-gp",
-+ "occt-libm",
-  "occt-testkit",
-  "serde_json",
- ]
-@@ -289,6 +295,7 @@ dependencies = [
-  "occt-bspl",
-  "occt-geom",
-  "occt-gp",
-+ "occt-libm",
-  "occt-math",
-  "occt-testkit",
-  "serde_json",
-@@ -307,6 +314,7 @@ dependencies = [
-  "occt-geom",
-  "occt-gp",
-  "occt-intana",
-+ "occt-libm",
-  "occt-math",
-  "occt-parallel",
-  "occt-testkit",
-@@ -342,6 +350,7 @@ dependencies = [
-  "occt-intana",
-  "occt-intss",
-  "occt-inttools",
-+ "occt-libm",
-  "occt-math",
-  "occt-prim",
-  "occt-projapprox",
-@@ -380,6 +389,7 @@ dependencies = [
-  "occt-extrema2",
-  "occt-geom",
-  "occt-gp",
-+ "occt-libm",
-  "occt-math",
-  "occt-projapprox",
-  "occt-testkit",
-@@ -412,6 +422,7 @@ dependencies = [
- name = "occt-gp"
- version = "0.1.0"
- dependencies = [
-+ "occt-libm",
-  "occt-testkit",
-  "serde_json",
- ]
-@@ -446,6 +457,7 @@ dependencies = [
-  "occt-int2d",
-  "occt-intana",
-  "occt-intss",
-+ "occt-libm",
-  "occt-math",
-  "occt-mesh",
-  "occt-prim",
-@@ -463,6 +475,7 @@ dependencies = [
-  "occt-geom",
-  "occt-gp",
-  "occt-intana",
-+ "occt-libm",
-  "occt-math",
-  "occt-testkit",
-  "serde_json",
-@@ -473,6 +486,7 @@ name = "occt-intana"
- version = "0.1.0"
- dependencies = [
-  "occt-gp",
-+ "occt-libm",
-  "occt-math",
-  "occt-testkit",
-  "serde_json",
-@@ -491,6 +505,7 @@ dependencies = [
-  "occt-gp",
-  "occt-int2d",
-  "occt-intana",
-+ "occt-libm",
-  "occt-math",
-  "occt-parallel",
-  "occt-testkit",
-@@ -519,6 +534,7 @@ dependencies = [
-  "occt-int2d",
-  "occt-intana",
-  "occt-intss",
-+ "occt-libm",
-  "occt-math",
-  "occt-projapprox",
-  "occt-testkit",
-@@ -547,10 +563,15 @@ dependencies = [
-  "occt-topo",
- ]
- 
-+[[package]]
-+name = "occt-libm"
-+version = "0.1.0"
-+
- [[package]]
- name = "occt-math"
- version = "0.1.0"
- dependencies = [
-+ "occt-libm",
-  "occt-testkit",
-  "serde_json",
- ]
-@@ -569,6 +590,7 @@ dependencies = [
-  "occt-extrema2",
-  "occt-geom",
-  "occt-gp",
-+ "occt-libm",
-  "occt-math",
-  "occt-parallel",
-  "occt-prim",
-@@ -607,6 +629,7 @@ dependencies = [
-  "occt-intana",
-  "occt-intss",
-  "occt-inttools",
-+ "occt-libm",
-  "occt-math",
-  "occt-prim",
-  "occt-projapprox",
-@@ -632,6 +655,7 @@ dependencies = [
-  "occt-geom",
-  "occt-gp",
-  "occt-gprop",
-+ "occt-libm",
-  "occt-testkit",
-  "occt-topo",
-  "serde_json",
-@@ -692,6 +716,7 @@ dependencies = [
-  "occt-gp",
-  "occt-gprop",
-  "occt-io",
-+ "occt-libm",
-  "occt-mesh",
-  "occt-offset",
-  "occt-prim",
-@@ -717,6 +742,7 @@ dependencies = [
-  "occt-gp",
-  "occt-gprop",
-  "occt-int2d",
-+ "occt-libm",
-  "occt-math",
-  "occt-shapediff",
-  "occt-testkit",
-@@ -759,6 +785,7 @@ dependencies = [
-  "occt-gp",
-  "occt-gprop",
-  "occt-int2d",
-+ "occt-libm",
-  "occt-math",
-  "occt-projapprox",
-  "occt-sewing",
 diff --git a/crates/occt-approx2/Cargo.toml b/crates/occt-approx2/Cargo.toml
 index c7e5283..9a8756e 100644
 --- a/crates/occt-approx2/Cargo.toml
@@ -635,10 +437,10 @@ index 4472468..93c4a1c 100644
  occt-parallel = { path = "../occt-parallel" }
  occt-math = { path = "../occt-math" }
 diff --git a/crates/occt-bop/src/bopalgo/wire_splitter.rs b/crates/occt-bop/src/bopalgo/wire_splitter.rs
-index a3c47ab..90a79a8 100644
+index 328bb36..146fd2d 100644
 --- a/crates/occt-bop/src/bopalgo/wire_splitter.rs
 +++ b/crates/occt-bop/src/bopalgo/wire_splitter.rs
-@@ -782,7 +782,8 @@ fn refine_angle_2d(
+@@ -799,7 +799,8 @@ fn refine_angle_2d(
  
      for i in 0..2 {
          let ai = if i == 0 { a1 } else { a2 + PI };
@@ -661,7 +463,7 @@ index a43dd2b..8dff5af 100644
  occt-math = { path = "../occt-math" }
  occt-bspl = { path = "../occt-bspl" }
 diff --git a/crates/occt-brepfill/src/corner.rs b/crates/occt-brepfill/src/corner.rs
-index 37f502e..d2f9586 100644
+index fef8795..0b888f3 100644
 --- a/crates/occt-brepfill/src/corner.rs
 +++ b/crates/occt-brepfill/src/corner.rs
 @@ -209,8 +209,7 @@ fn extract_section_edges(sec: &mut dyn SectionLaw) -> Result<Option<Vec<SecEdgeK
@@ -726,7 +528,7 @@ index 37f502e..d2f9586 100644
              false,
          )
 diff --git a/crates/occt-brepfill/src/generator.rs b/crates/occt-brepfill/src/generator.rs
-index 83a5293..c6d4982 100644
+index d31739b..1c3bf36 100644
 --- a/crates/occt-brepfill/src/generator.rs
 +++ b/crates/occt-brepfill/src/generator.rs
 @@ -329,7 +329,7 @@ fn create_kpart(edge1: &Edge, edge2: &Edge, i_type: i32) -> Result<Option<HSurfa
@@ -921,30 +723,10 @@ index ca43cc0..c023c69 100644
  }
  
 diff --git a/crates/occt-fillet/src/chfi3d/axisym_chamfer.rs b/crates/occt-fillet/src/chfi3d/axisym_chamfer.rs
-index 0a8f120..49fd02a 100644
+index 3a59ff8..26470c8 100644
 --- a/crates/occt-fillet/src/chfi3d/axisym_chamfer.rs
 +++ b/crates/occt-fillet/src/chfi3d/axisym_chamfer.rs
-@@ -201,7 +201,8 @@ fn face_outward_normal_rz(
-             let r_hat = rad.normalized().ok()?;
-             let ang = cone.semi_angle();
-             // dS/du x dS/dv points along cos(ang) * r_hat - sin(ang) * ax
--            r_hat.scaled(ang.cos()).subtracted(&ax.scaled(ang.sin()))
-+            let (s, c) = occt_libm::sin_cos(ang);
-+            r_hat.scaled(c).subtracted(&ax.scaled(s))
-         }
-         Surface::Sphere(sph) => {
-             let dv = Vec3::from_points(sph.position().location(), p_test);
-@@ -260,7 +261,8 @@ fn step_chord_along_segment(seg: &MeridianSeg, at_end: bool, d: f64) -> Result<(
-             } else {
-                 phi_start + dir_sign * delta
-             };
--            let p = RZ::new(radius * phi_new.cos(), z_center + radius * phi_new.sin());
-+            let (s, c) = occt_libm::sin_cos(phi_new);
-+            let p = RZ::new(radius * c, z_center + radius * s);
-             Ok((p, phi_new))
-         }
-     }
-@@ -292,7 +294,8 @@ fn tangent_into_segment(seg: &MeridianSeg, at_end: bool) -> Result<(f64, f64)> {
+@@ -378,7 +378,8 @@ fn tangent_into_segment(seg: &MeridianSeg, at_end: bool) -> Result<(f64, f64)> {
              } else {
                  (phi_start, dir_sign)
              };
@@ -954,7 +736,7 @@ index 0a8f120..49fd02a 100644
          }
      }
  }
-@@ -319,9 +322,10 @@ fn intersect_bevel_with_segment(
+@@ -405,9 +406,10 @@ fn intersect_bevel_with_segment(
      let cross = t_ref_to_e.0 * t_other.1 - t_ref_to_e.1 * t_other.0;
      let rot_sign = if cross >= 0.0 { 1.0 } else { -1.0 };
      let perp = (-rot_sign * t_ref_to_e.1, rot_sign * t_ref_to_e.0);
@@ -967,7 +749,7 @@ index 0a8f120..49fd02a 100644
      );
  
      match other_seg.kind {
-@@ -636,9 +640,10 @@ pub(crate) fn try_build_axisymmetric_chamfer(
+@@ -815,9 +817,10 @@ pub(crate) fn try_build_axisymmetric_chamfer(
                      _ => return Ok(None),
                  };
                  let phi_mid = 0.5 * (phi_a + phi_b);
@@ -980,7 +762,7 @@ index 0a8f120..49fd02a 100644
                  let Some((nr, nz)) = face_outward_normal_rz(
                      &face,
                      &surf,
-@@ -650,14 +655,16 @@ pub(crate) fn try_build_axisymmetric_chamfer(
+@@ -829,14 +832,16 @@ pub(crate) fn try_build_axisymmetric_chamfer(
                  ) else {
                      return Ok(None);
                  };
@@ -1001,10 +783,10 @@ index 0a8f120..49fd02a 100644
                      start,
                      end,
 diff --git a/crates/occt-fillet/src/chfi3d/general_builder.rs b/crates/occt-fillet/src/chfi3d/general_builder.rs
-index 3d1e1a4..b23bf49 100644
+index a1d962f..20a3449 100644
 --- a/crates/occt-fillet/src/chfi3d/general_builder.rs
 +++ b/crates/occt-fillet/src/chfi3d/general_builder.rs
-@@ -546,7 +546,8 @@ fn make_arc_edge_on_plane(
+@@ -623,7 +623,8 @@ fn make_arc_edge_on_plane(
      let z_dir = *pos.direction();
  
      let center_3d = from_2d(&origin, &x_vec, &y_vec, center_uv);
@@ -1014,7 +796,7 @@ index 3d1e1a4..b23bf49 100644
      let ax2 = Ax2::new(center_3d, z_dir, rad_x_3d)?;
      let circ = Circ::new(ax2, r)?;
      let c3d = Arc::new(Curve::Circle(Circle::from_circ(&circ)));
-@@ -560,7 +561,7 @@ fn make_arc_edge_on_plane(
+@@ -637,7 +638,7 @@ fn make_arc_edge_on_plane(
      bb.update_vertex_on_edge(&vr, sweep, &e, TOL)?;
      bb.range(&e, 0.0, sweep, false)?;
  
@@ -1023,7 +805,7 @@ index 3d1e1a4..b23bf49 100644
      let c2d = Arc::new(Curve2d::Circle(Circle2d::new(&ax2d, r, true)?));
      bb.update_edge_pcurve_face(&e, Some(c2d), face, TOL)?;
      bb.range(&e, 0.0, sweep, false)?;
-@@ -598,7 +599,7 @@ fn build_profile_face(
+@@ -3134,7 +3135,7 @@ fn build_profile_face(
      let ndot = dot2(n1, n2).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
      let theta = PI - ndot.acos();
      let half = 0.5 * theta;
@@ -1032,7 +814,7 @@ index 3d1e1a4..b23bf49 100644
      let tan_h = half.tan();
      if sin_h < 1e-6 || tan_h < 1e-6 {
          return Err(Error::Construction("degenerate dihedral angle"));
-@@ -773,7 +774,7 @@ fn resolve_chamfer_dists(
+@@ -3452,7 +3453,7 @@ fn resolve_chamfer_dists(
              if !angle.is_finite() || angle <= 1e-6 || theta + angle >= PI - 1e-6 {
                  return Err(Error::Domain("chamfer angle out of range for dihedral angle"));
              }
@@ -1041,7 +823,7 @@ index 3d1e1a4..b23bf49 100644
          }
      };
      if let Some(rf) = ref_face_fp {
-@@ -1095,7 +1096,8 @@ fn prepare_specs(
+@@ -3776,7 +3777,8 @@ fn prepare_specs(
                              let s_nappe = if r_signed >= 0.0 { 1.0 } else { -1.0 };
                              // Tangent in (r_hat, z_dir): (s_nappe * sin(alpha), s_z * cos(alpha))
                              // Unit normal in (r_hat, z_dir): (cos(alpha), -s_nappe * s_z * sin(alpha))
@@ -1051,7 +833,7 @@ index 3d1e1a4..b23bf49 100644
                          }
                          _ => None,
                      }
-@@ -2242,7 +2244,7 @@ fn build_step_tool(
+@@ -5802,7 +5804,7 @@ fn build_step_tool(
              let ndot = n1.dot(n2).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
              let theta = PI - ndot.acos();
              let half = 0.5 * theta;
@@ -1060,7 +842,7 @@ index 3d1e1a4..b23bf49 100644
              let tan_h = half.tan();
  
              // Handle variable-radius planar-planar fillet (`r1 != r2`).
-@@ -2936,7 +2938,7 @@ fn build_step_tool(
+@@ -6976,7 +6978,7 @@ fn build_step_tool(
              let ndot = dot2(*n1_rz, *n2_rz).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
              let theta = PI - ndot.acos();
              let half = 0.5 * theta;
@@ -1069,7 +851,7 @@ index 3d1e1a4..b23bf49 100644
              let tan_h = half.tan();
  
              let (is_fillet, d1, d2) = match &spec.op {
-@@ -2994,7 +2996,8 @@ fn build_step_tool(
+@@ -7026,7 +7028,8 @@ fn build_step_tool(
              let z_v = Vec3::from_dir(z_dir);
  
              let r_hat_at = |ang: f64| -> Vec3 {
@@ -1079,7 +861,7 @@ index 3d1e1a4..b23bf49 100644
              };
              let pnt_rz = |rh: &Vec3, rz: (f64, f64)| -> Pnt {
                  center.translated(&rh.scaled(rz.0)).translated(&z_v.scaled(rz.1))
-@@ -3646,8 +3649,14 @@ fn extract_planar_chain_candidate(
+@@ -8177,8 +8180,14 @@ fn extract_planar_chain_candidate(
  
              let a0 = u0.min(*u1);
              let a1 = u0.max(*u1);
@@ -1096,7 +878,7 @@ index 3d1e1a4..b23bf49 100644
              let n_w_at = |a: f64| r_hat(a).scaled(n2_rz.0).added(&z_v.scaled(n2_rz.1));
              let p_start = center.translated(&r_hat(a0).scaled(*radius));
              let p_end = center.translated(&r_hat(a1).scaled(*radius));
-@@ -4247,7 +4256,7 @@ fn build_tangent_chain_tool(
+@@ -8999,7 +9008,7 @@ fn build_tangent_chain_tool(
  
      // Validate radial clearance & compute ONE common safe `(margin, chord_ext)` across ALL segments.
      let theta = PI - wall_dot_plane.clamp(-1.0 + 1e-9, 1.0 - 1e-9).acos();
@@ -1105,7 +887,7 @@ index 3d1e1a4..b23bf49 100644
      let tan_h = (0.5 * theta).tan();
      let t_plane = if is_fillet { d_plane / tan_h } else { d_plane };
      let t_wall = if is_fillet { d_wall / tan_h } else { d_wall };
-@@ -4308,9 +4317,10 @@ fn build_tangent_chain_tool(
+@@ -9379,9 +9388,10 @@ fn build_tangent_chain_tool(
                          ..
                      } => {
                          let am = 0.5 * (a0 + a1);
@@ -1118,7 +900,7 @@ index 3d1e1a4..b23bf49 100644
                          let zv = Vec3::from_dir(z_dir);
                          (
                              center.translated(&rh.scaled(*radius)),
-@@ -4505,7 +4515,10 @@ fn build_tangent_chain_tool(
+@@ -9882,7 +9892,10 @@ fn build_tangent_chain_tool(
                  let y_v = Vec3::from_dir(y_dir);
                  let z_v = Vec3::from_dir(z_dir);
                  let n_r_sign = if n2_rz.0 >= 0.0 { 1.0 } else { -1.0 };
@@ -1131,26 +913,10 @@ index 3d1e1a4..b23bf49 100644
                  let mut ang0 = *a0;
                  let mut ang1 = *a1;
 diff --git a/crates/occt-fillet/src/chfi3d/rolling_ball.rs b/crates/occt-fillet/src/chfi3d/rolling_ball.rs
-index 74616b8..db3421b 100644
+index 8acdba9..19024f0 100644
 --- a/crates/occt-fillet/src/chfi3d/rolling_ball.rs
 +++ b/crates/occt-fillet/src/chfi3d/rolling_ball.rs
-@@ -319,12 +319,12 @@ fn sample_slerp_arc(p2: &Pnt, p1: &Pnt, center: &Pnt, radius: f64, k_pts: usize)
-     if alpha < 1e-6 || alpha > PI - 1e-6 {
-         return Err(Error::Construction("degenerate rolling-ball arc angle"));
-     }
--    let sin_a = alpha.sin();
-+    let sin_a = occt_libm::sin(alpha);
-     let mut pts = Vec::with_capacity(k_pts);
-     for j in 0..k_pts {
-         let lam = j as f64 / (k_pts - 1) as f64;
--        let w0 = ((1.0 - lam) * alpha).sin() / sin_a;
--        let w1 = (lam * alpha).sin() / sin_a;
-+        let w0 = occt_libm::sin((1.0 - lam) * alpha) / sin_a;
-+        let w1 = occt_libm::sin(lam * alpha) / sin_a;
-         let dir = e0.scaled(w0).added(&e1.scaled(w1));
-         pts.push(center.translated(&dir.scaled(radius)));
-     }
-@@ -964,7 +964,7 @@ pub(crate) fn sample_var_rad_plane_cyl_sections(
+@@ -1641,7 +1641,7 @@ pub(crate) fn sample_var_rad_plane_cyl_sections(
          let ang = u0 + frac * (u1 - u0);
          let r_cur = if is_full {
              // Smooth periodic cosine blend between r1 (at u=0) and r2 (at u=PI) if full circle.
@@ -1159,7 +925,7 @@ index 74616b8..db3421b 100644
          } else {
              r1 + (r2 - r1) * frac
          };
-@@ -974,8 +974,9 @@ pub(crate) fn sample_var_rad_plane_cyl_sections(
+@@ -1651,8 +1651,9 @@ pub(crate) fn sample_var_rad_plane_cyl_sections(
          if radius_cyl + wp_r * r_cur <= 1e-4 {
              return Err(Error::RadiusTooBig("variable fillet radius exceeds cylinder radius"));
          }
@@ -1171,7 +937,7 @@ index 74616b8..db3421b 100644
          let e_pt = center.translated(&r_hat.scaled(radius_cyl));
          let n1_perp = z_v.scaled(n_p_sign); // Plane normal
          let n2_perp = r_hat.scaled(n_r_sign); // Cylinder normal
-@@ -1295,7 +1296,7 @@ fn compute_backing_points(sec: &CrossSection, is_convex: bool, m: f64) -> (Pnt,
+@@ -1995,7 +1996,7 @@ fn compute_backing_points(sec: &CrossSection, is_convex: bool, m: f64) -> (Pnt,
  
      let ndot = sec.n1_perp.dot(&sec.n2_perp).clamp(-0.9999, 0.9999);
      let theta = PI - ndot.acos();
@@ -1180,7 +946,7 @@ index 74616b8..db3421b 100644
      let b_out = sec
          .n1_perp
          .added(&sec.n2_perp)
-@@ -1655,7 +1656,7 @@ pub(crate) fn build_var_rad_planar_tool(
+@@ -2499,7 +2500,7 @@ pub(crate) fn build_var_rad_planar_tool(
      let ndot = n1.dot(n2).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
      let theta = PI - ndot.acos();
      let half = 0.5 * theta;
@@ -1189,7 +955,7 @@ index 74616b8..db3421b 100644
      let tan_h = half.tan();
      if sin_h < 1e-6 || tan_h < 1e-6 {
          return Err(Error::Construction("degenerate dihedral angle for variable fillet"));
-@@ -2243,7 +2244,7 @@ pub(crate) fn apply_var_rad_planar_direct(
+@@ -3671,7 +3672,7 @@ pub(crate) fn apply_var_rad_planar_direct(
      let ndot = n1.dot(n2).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
      let theta = PI - ndot.acos();
      let half = 0.5 * theta;
@@ -1198,35 +964,6 @@ index 74616b8..db3421b 100644
      let tan_h = half.tan();
      if sin_h < 1e-6 || tan_h < 1e-6 {
          return Ok(None);
-diff --git a/crates/occt-fillet/src/chfi3d/solid_builder.rs b/crates/occt-fillet/src/chfi3d/solid_builder.rs
-index 0ca34af..f17172f 100644
---- a/crates/occt-fillet/src/chfi3d/solid_builder.rs
-+++ b/crates/occt-fillet/src/chfi3d/solid_builder.rs
-@@ -2246,7 +2246,7 @@ fn build_cylinder_rim(
-                     Ax3::new(c_cone, zdir.reversed(), xdir)?
-                 };
-                 let v_out = 0.0;
--                let v_in = d_h / semi_ang.cos();
-+                let v_in = d_h / occt_libm::cos(semi_ang);
-                 let cone = ConicalSurface::new(cone_ax3, -semi_ang, cyl.radius)?;
-                 let hs_cone = Arc::new(Surface::Cone(cone));
-                 let (ia, ib) = if is_top { (iv_outer, iv_apex) } else { (iv_apex, iv_outer) };
-@@ -2342,13 +2342,13 @@ fn build_cylinder_rim(
-                 (
-                     Ax3::new(c_cone, zdir, xdir)?,
-                     0.0,
--                    d_h / semi_ang.cos(),
-+                    d_h / occt_libm::cos(semi_ang),
-                 )
-             } else {
-                 (
-                     Ax3::new(c_cone, zdir.reversed(), xdir)?,
-                     0.0,
--                    d_h / semi_ang.cos(),
-+                    d_h / occt_libm::cos(semi_ang),
-                 )
-             };
-             let cone = ConicalSurface::new(cone_ax3, -semi_ang, cyl.radius)?;
 diff --git a/crates/occt-geomfill/Cargo.toml b/crates/occt-geomfill/Cargo.toml
 index 4644aa6..d9724ad 100644
 --- a/crates/occt-geomfill/Cargo.toml
@@ -1978,7 +1715,7 @@ index 2002ced..ecbef44 100644
  occt-math = { path = "../occt-math" }
  occt-bspl = { path = "../occt-bspl" }
 diff --git a/crates/occt-inttools/src/tools.rs b/crates/occt-inttools/src/tools.rs
-index c794667..b49f043 100644
+index b397c3e..3501019 100644
 --- a/crates/occt-inttools/src/tools.rs
 +++ b/crates/occt-inttools/src/tools.rs
 @@ -399,7 +399,7 @@ impl Tools {
@@ -2743,7 +2480,7 @@ index 32d9598..f341d68 100644
  occt-parallel = { path = "../occt-parallel" }
  occt-math = { path = "../occt-math" }
 diff --git a/crates/occt-mesh/src/range_splitter.rs b/crates/occt-mesh/src/range_splitter.rs
-index 6e26278..c2b096e 100644
+index 923956e..fa85643 100644
 --- a/crates/occt-mesh/src/range_splitter.rs
 +++ b/crates/occt-mesh/src/range_splitter.rs
 @@ -294,9 +294,9 @@ impl RangeSplitter {
@@ -2771,7 +2508,7 @@ index aedd7de..b5204f4 100644
  occt-math = { path = "../occt-math" }
  occt-bspl = { path = "../occt-bspl" }
 diff --git a/crates/occt-offset/src/analyse.rs b/crates/occt-offset/src/analyse.rs
-index 08045c3..811a988 100644
+index 58dcaf3..f71bfb2 100644
 --- a/crates/occt-offset/src/analyse.rs
 +++ b/crates/occt-offset/src/analyse.rs
 @@ -200,7 +200,7 @@ pub fn is_tangent_faces(edge: &Edge, f1: &Face, f2: &Face) -> bool {
@@ -2793,7 +2530,7 @@ index 08045c3..811a988 100644
          build_ancestors(shape, &mut self.ancestors);
  
 diff --git a/crates/occt-offset/src/api/make_offset.rs b/crates/occt-offset/src/api/make_offset.rs
-index 2fe7bb3..93a975a 100644
+index 44c7e55..89ae56d 100644
 --- a/crates/occt-offset/src/api/make_offset.rs
 +++ b/crates/occt-offset/src/api/make_offset.rs
 @@ -148,7 +148,10 @@ impl Prim {
@@ -2873,10 +2610,10 @@ index 6d0dc66..1d919f2 100644
                  let ax1 = Ax1::new(*axis.location(), *axis.direction());
                  axis.rotate(&ax1, std::f64::consts::PI);
 diff --git a/crates/occt-offset/src/make_offset.rs b/crates/occt-offset/src/make_offset.rs
-index 043a8cd..4aa3951 100644
+index 4d94ba4..0f648e3 100644
 --- a/crates/occt-offset/src/make_offset.rs
 +++ b/crates/occt-offset/src/make_offset.rs
-@@ -2955,7 +2955,7 @@ fn offset_bored_box(
+@@ -3073,7 +3073,7 @@ fn offset_bored_box(
          let m = depth.min(t);
          let e = t - m;
          let phi = (e / t).clamp(-1.0, 1.0).acos();
@@ -2885,7 +2622,7 @@ index 043a8cd..4aa3951 100644
          let hole_center = info.bore_center.translated(&n_vec.multiplied(-t));
  
          add_rounded_box_faces_with_hole(
-@@ -3274,10 +3274,11 @@ fn thick_solid_partial_torus(
+@@ -3392,10 +3392,11 @@ fn thick_solid_partial_torus(
      let x_vec = Vec3::from_dir(info.axis.x_direction());
      let y_vec = Vec3::from_dir(info.axis.y_direction());
      for (u, sign) in [(info.u0, -1.0), (info.u1, 1.0)] {
@@ -2900,7 +2637,7 @@ index 043a8cd..4aa3951 100644
          let cap_center = loc.translated(&r_hat.multiplied(info.major));
          let cap_normal = Dir::from_vec(t_hat).map_err(|_| OffsetError::UnknownError)?;
          let cap_x = Dir::from_vec(r_hat).map_err(|_| OffsetError::UnknownError)?;
-@@ -4623,8 +4624,9 @@ fn detect_countersunk_plate(shape: &Shape, tol: f64) -> Option<CountersunkPlateI
+@@ -4755,8 +4756,9 @@ fn detect_countersunk_plate(shape: &Shape, tol: f64) -> Option<CountersunkPlateI
                  let sign = if d.dot(&axis_vec) >= 0.0 { 1.0 } else { -1.0 };
                  let z_ref = pt_to_rz(*cone.location()).1;
                  let r_at = |z: f64| -> f64 {
@@ -2913,7 +2650,7 @@ index 043a8cd..4aa3951 100644
                  segs.push((r_at(z0), z0, r_at(z1), z1));
              }
 diff --git a/crates/occt-offset/src/offset2d.rs b/crates/occt-offset/src/offset2d.rs
-index caa44dc..23dd2db 100644
+index 19fa5c9..16114d5 100644
 --- a/crates/occt-offset/src/offset2d.rs
 +++ b/crates/occt-offset/src/offset2d.rs
 @@ -152,7 +152,10 @@ impl Prim {
@@ -2978,10 +2715,10 @@ index caa44dc..23dd2db 100644
              }
          }
 diff --git a/crates/occt-offset/src/shell_builders.rs b/crates/occt-offset/src/shell_builders.rs
-index 7bb34cb..cc70670 100644
+index 85ad1a8..23c903e 100644
 --- a/crates/occt-offset/src/shell_builders.rs
 +++ b/crates/occt-offset/src/shell_builders.rs
-@@ -1631,8 +1631,9 @@ pub(crate) fn detect_revolved(shape: &Shape, tol: f64) -> Option<RevolvedInfo> {
+@@ -1699,8 +1699,9 @@ pub(crate) fn detect_revolved(shape: &Shape, tol: f64) -> Option<RevolvedInfo> {
                  let sign = if c_dir.dot(&ax_dir) >= 0.0 { 1.0 } else { -1.0 };
                  let z_ref = Vec3::from_points(&ax_loc, cone.location()).dot(&ax_dir);
                  let r_at = |z: f64| -> f64 {
@@ -2993,7 +2730,7 @@ index 7bb34cb..cc70670 100644
                  };
                  let p0 = Pt::new(r_at(z_min), z_min);
                  let p1 = Pt::new(r_at(z_max), z_max);
-@@ -2903,7 +2904,8 @@ pub(crate) fn offset_convex_polyhedron_arc(
+@@ -3006,7 +3007,8 @@ pub(crate) fn offset_convex_polyhedron_arc(
          let mut best_max_dot = f64::INFINITY;
          for step in 0..72 {
              let ang = (step as f64) * PI / 72.0;
@@ -3003,7 +2740,7 @@ index 7bb34cb..cc70670 100644
              let md = ordered
                  .iter()
                  .map(|&fi| polys[fi].0.dot(&cand).abs())
-@@ -3146,10 +3148,11 @@ fn make_enlarged_offset_face(
+@@ -3247,10 +3249,11 @@ fn make_enlarged_offset_face(
          Surface::Cone(cone) => {
              let ax = cone.position();
              let v = Vec3::from_points(ax.location(), &center);
@@ -3018,7 +2755,7 @@ index 7bb34cb..cc70670 100644
                  if v_apex > v0 && v_apex < v1 {
                      if vc >= v_apex {
                          v0 = v_apex + tol * 10.0;
-@@ -3206,7 +3209,8 @@ fn signed_dist_analytic_face(p: Pnt, orig_face: &Face) -> Option<f64> {
+@@ -3307,7 +3310,8 @@ fn signed_dist_analytic_face(p: Pnt, orig_face: &Face) -> Option<f64> {
              let z = v.dot(&ax);
              let r = v.subtracted(&ax.multiplied(z)).magnitude();
              let a = cone.semi_angle();
@@ -3029,7 +2766,7 @@ index 7bb34cb..cc70670 100644
          Surface::Torus(tor) => {
              let v = Vec3::from_points(tor.location(), &p);
 diff --git a/crates/occt-prim/Cargo.toml b/crates/occt-prim/Cargo.toml
-index 50104e3..5a4c5fa 100644
+index a84aaf4..134e1a8 100644
 --- a/crates/occt-prim/Cargo.toml
 +++ b/crates/occt-prim/Cargo.toml
 @@ -7,6 +7,7 @@ license.workspace = true
@@ -3041,7 +2778,7 @@ index 50104e3..5a4c5fa 100644
  occt-geom = { path = "../occt-geom" }
  occt-topo = { path = "../occt-topo" }
 diff --git a/crates/occt-prim/src/one_axis.rs b/crates/occt-prim/src/one_axis.rs
-index 6cc5c4e..e102173 100644
+index d0a8be6..1649999 100644
 --- a/crates/occt-prim/src/one_axis.rs
 +++ b/crates/occt-prim/src/one_axis.rs
 @@ -194,7 +194,7 @@ impl OneAxis {
@@ -3054,7 +2791,7 @@ index 6cc5c4e..e102173 100644
          o.set_meridian_cone();
          Ok(o)
 diff --git a/crates/occt-shadow/Cargo.toml b/crates/occt-shadow/Cargo.toml
-index 9c2821d..d2e7f85 100644
+index 23b7386..f99d8f6 100644
 --- a/crates/occt-shadow/Cargo.toml
 +++ b/crates/occt-shadow/Cargo.toml
 @@ -13,6 +13,7 @@ default = []
@@ -3207,10 +2944,10 @@ index f2ef069..96bce59 100644
  occt-math = { path = "../occt-math" }
  occt-bspl = { path = "../occt-bspl" }
 diff --git a/crates/occt-shapeanalysis/src/shape_analysis/surface.rs b/crates/occt-shapeanalysis/src/shape_analysis/surface.rs
-index dcc3a5c..e7dccd1 100644
+index c20d733..edccfa4 100644
 --- a/crates/occt-shapeanalysis/src/shape_analysis/surface.rs
 +++ b/crates/occt-shapeanalysis/src/shape_analysis/surface.rs
-@@ -189,7 +189,7 @@ impl ShapeAnalysisSurface {
+@@ -190,7 +190,7 @@ impl ShapeAnalysisSurface {
  
          match self.surf.as_ref() {
              Surface::Cone(cone) => {
@@ -3232,10 +2969,10 @@ index 817137a..6b3cb8f 100644
  occt-math = { path = "../occt-math" }
  occt-bspl = { path = "../occt-bspl" }
 diff --git a/crates/occt-shapefix/src/wire.rs b/crates/occt-shapefix/src/wire.rs
-index bab4694..f007a82 100644
+index 1152da1..5fc62cd 100644
 --- a/crates/occt-shapefix/src/wire.rs
 +++ b/crates/occt-shapefix/src/wire.rs
-@@ -233,7 +233,7 @@ impl ShapeFixWire {
+@@ -234,7 +234,7 @@ impl ShapeFixWire {
      }
  
      pub fn set_max_tail_angle(&mut self, angle: f64) {
@@ -3245,5 +2982,5 @@ index bab4694..f007a82 100644
      }
  
 -- 
-2.53.0
+2.43.0
 

@@ -47,7 +47,7 @@ that face, outwards. For an upright shape draw `[x,z]` and use `.on(XZ)`, or `[y
 `.on(YZ)`; `.extrude` then goes towards -y or +x. Points: `grid(nx,ny,dx,dy)` `ring(n,r,start=)`.
 
 **Features** `.fillet(r,sel)` `.chamfer(d,sel)`: without `sel` all edges; both follow edges that
-go on smoothly.
+go on smoothly. `.fillet(r,sel,smooth=True)` lets reflections run across without a break.
 `.hole(d,at=,depth=,on=,cbore=[wide,depth],csink=[wide,angle])` drills from above, or from
 another side with `on=bottom`, starting where it meets the body, and right through without
 `depth`; `wide` is the diameter at the surface; `at` is one point or a list in model coordinates.
