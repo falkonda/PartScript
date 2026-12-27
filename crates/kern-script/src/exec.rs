@@ -133,11 +133,19 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             let t = job.ops.iter().fold(Transform::IDENTITY, |t, op| if let Op::Move(m) = op { t.then(m) } else { t });
             transform(k, cx, body()?, &t, &job.relabel)?
         }
-        Op::Place(sel) => {
-            let topo = topology(&input[1])?;
-            let (center, normal) = one_plane(topo, sel, true)?;
-            let f = face_frame(center, normal).ok_or_else(internal)?;
-            transform(k, cx, body()?, &Transform::from_frame(&f), &job.relabel)?
+        Op::Place { on, by, gap } => {
+            let frame = |p: Vec3, n: Vec3| face_frame(p, n).map(|f| Transform::from_frame(&f)).ok_or_else(internal);
+            let own = match by {
+                None => None,
+                Some(s) => { let (p, n) = one_plane(topology(&input[2])?, s, true).map_err(|f| match f { Fail::Op { step, msg, fix } => Fail::Op { step, msg: msg.replace("{sel}", "by="), fix }, f => f })?; Some(frame(p, n)?.inverse()) }
+            };
+            let mut out = vec![];
+            for (p, n) in seats(topology(&input[1])?, on)? {
+                // Face to face: the own one looks the other way.
+                let t = match &own { None => frame(p + n * *gap, n)?, Some(own) => own.then(&frame(p + n * *gap, -n)?) };
+                out.extend(bodies(&transform(k, cx, body()?, &t, &job.relabel)?)?.iter().cloned());
+            }
+            Val::Body(Arc::new(out))
         }
         Op::Offset(d) => each(body()?, |_, b| Ok(k.offset(cx, b, *d)?))?,
         Op::Section(plane) => {
@@ -365,6 +373,40 @@ pub fn one_plane(topo: &Topo, sel: &Sel<Ids>, single: bool) -> Res<(Vec3, Vec3)>
     let (p, n) = plane.ok_or_else(internal)?;
     if single && hit.iter().any(|i| (topo.faces[*i].mid - p).norm() > 1e-6) { return Err(Fail::op(format!("{{sel}} is ambiguous: it matches {} faces", hit.len()), "add near(x,y,z) or the name of a body, or give at=".to_string())); }
     Ok((p, n))
+}
+
+/// Places for something that is put on the selected faces, each with the way out of the material: the middle
+/// of a flat face, or the mouth of every selected hole, or the free end of a pin.
+pub fn seats(topo: &Topo, sel: &Sel<Ids>) -> Res<Vec<(Vec3, Vec3)>> {
+    let hit = pick(sel, topo, What::Faces)?;
+    if !hit.iter().any(|i| matches!(topo.faces[*i].kind, FaceKind::Cylinder { .. } | FaceKind::Cone { .. })) { return one_plane(topo, sel, true).map(|p| vec![p]); }
+    let mut out: Vec<(Vec3, Vec3)> = vec![];
+    for i in hit {
+        let what = || list(topo, What::Faces, &[i]);
+        let (FaceKind::Cylinder { axis: a, .. } | FaceKind::Cone { axis: a, .. }) = topo.faces[i].kind else { return Err(Fail::op("{sel} matches holes or pins, and other faces too", format!("add round; the other one is {}", what()))) };
+        // Its whole circles: middle, radius, and the way out if the face goes no further there.
+        let ends: Vec<(Vec3, f64, usize)> = topo.edges.iter().filter(|e| e.faces.contains(&i)).filter_map(|e| match e.kind {
+            EdgeKind::Circle { center, axis: x, r } if x.cross(a).norm() < 1e-9 && e.len > 6.28 * r => Some((center, r, e.faces[usize::from(e.faces[0] == i)])),
+            _ => None,
+        }).collect();
+        let far = |c: Vec3| ends.iter().map(|e| (c - e.0).dot(a)).max_by(|x, y| x.abs().total_cmp(&y.abs())).filter(|d| d.abs() > 1e-7).map(|d| a * d.signum());
+        let cone = matches!(topo.faces[i].kind, FaceKind::Cone { .. });
+        let widest = ends.iter().map(|e| e.1).fold(0.0, f64::max);
+        let open = ends.iter().filter_map(|(c, r, other)| {
+            let n = far(*c)?;
+            let free = if cone { *r > widest - 1e-9 } else { match topo.faces[*other].kind { FaceKind::Flat { normal } => normal.dot(n) > 0.0, FaceKind::Cone { .. } => topo.edges.iter().any(|e| e.faces.contains(other) && matches!(e.kind, EdgeKind::Circle { center, r: wide, .. } if (center - *c).dot(n) > 1e-7 && wide > *r)), _ => false } };
+            free.then_some((*c, n))
+        });
+        // Of a hole that is open on both sides the upper end counts.
+        let up = |n: Vec3| [n.z, n.y, n.x].into_iter().find(|v| v.abs() > 1e-9).unwrap_or(0.0);
+        let Some(seat) = open.max_by(|a, b| up(a.1).total_cmp(&up(b.1))) else { return Err(Fail::op(format!("nothing can be put at {}: it has no round end that is open", what()), "select a whole hole or pin, such as round,concave,d=4, or a flat face")) };
+        if let Some(other) = out.iter().find(|o| o.1.cross(seat.1).norm() < 1e-9 && (o.0 - seat.0).cross(seat.1).norm() < 1e-6) {
+            if other.0.dist(seat.0) < 1e-6 { continue; }
+            return Err(Fail::op("{sel} is ambiguous: it matches several faces around the same axis", "add d= for the one that is meant"));
+        }
+        out.push(seat);
+    }
+    Ok(out)
 }
 
 /// Where each hole starts and which way is out.

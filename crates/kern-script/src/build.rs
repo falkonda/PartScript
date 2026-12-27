@@ -3,7 +3,7 @@
 use crate::ast::{BinOp, Name};
 use crate::diag::{Diag, num, point};
 use crate::eval::{Ev, Eval, Halt, err};
-use crate::exec::{Fail, is_length, one_plane};
+use crate::exec::{Fail, is_length, seats};
 use crate::drawing;
 use crate::flat;
 use crate::graph::{Field, HolePoint, HoleSpec, Op};
@@ -79,6 +79,9 @@ fn facets(all: Vec<Sel<Feat>>) -> Sel<Feat> {
     }
     Sel::And(groups.into_iter().map(|(_, mut v)| if v.len() == 1 { v.swap_remove(0) } else { Sel::Or(v) }).collect())
 }
+
+/// Where `on` puts something: the faces, the own face that comes to lie there, and how far off.
+struct Seat { sel: Sel<Ids>, by: Option<Sel<Feat>>, gap: f64, text: Arc<str> }
 
 /// A place named only by a body means the top of it.
 fn upward(s: Sel<Feat>) -> Sel<Feat> {
@@ -1153,10 +1156,13 @@ impl<K: Kernel> Eval<'_, K> {
 
     fn on(&mut self, line: u32, recv: Value, b: &mut Bound, text: Arc<str>) -> Ev<Value> {
         let place = b.take("place").unwrap_or(Value::None);
+        let (by, gap) = (b.take("by"), self.num_or(line, b, "gap", 0.0)?);
+        if !(gap.abs() < tol::MAX_COORD) { return err(line, "the gap is over the limit of 1e6 mm", "use mm"); }
         let (body, extra) = match place {
             Value::Plane(f) => {
                 if !b.rest.is_empty() || !b.filters.is_empty() { return err(line, "a plane takes no selectors", "write .on(XZ) or .on(body, top)"); }
-                return self.moved(line, &recv, &Transform::from_frame(&f));
+                if by.is_some() { return err(line, "by= needs a body to lie against", "write .on(body, top, by=bottom)"); }
+                return self.moved(line, &recv, &Transform::from_frame(&f.with_origin(f.origin() + f.z() * gap)));
             }
             Value::Pick(p) => { if p.what != What::Faces { return err(line, "something can be placed only on a face", "write .on(b, top)"); } (p.body, Some(Value::Pick(p))) }
             v => (self.single(line, v, "the first argument of on")?, None),
@@ -1164,21 +1170,28 @@ impl<K: Kernel> Eval<'_, K> {
         b.rest.extend(extra);
         let (sel, text) = self.selection(line, b)?.map_or_else(|| (Sel::Side(2, true), "top".into()), |s| (upward(s), text));
         let (topo, sel) = self.resolve(line, &sel, body, What::Faces, &text)?;
-        self.place(line, &recv, topo, &sel, &text)
+        let by = by.map(|v| self.selector(line, v)).transpose()?;
+        self.place(line, &recv, topo, &Seat { sel, by, gap, text })
     }
 
-    fn place(&mut self, line: u32, v: &Value, topo: NodeId, sel: &Sel<Ids>, text: &Arc<str>) -> Ev<Value> {
+    fn place(&mut self, line: u32, v: &Value, topo: NodeId, seat: &Seat) -> Ev<Value> {
         match v {
-            Value::Body(n) => Ok(Value::Body(self.push_text(line, Op::Place(sel.clone()), vec![*n, topo], text.clone())?)),
-            Value::List(l) => { let v = l.items.iter().map(|v| self.place(line, v, topo, sel, text)).collect::<Ev<Vec<_>>>()?; self.list(line, v) }
+            Value::Body(n) => {
+                let mut inputs = vec![*n, topo];
+                let by = match &seat.by { None => None, Some(s) => { let (own, s) = self.resolve(line, s, *n, What::Faces, "by=")?; inputs.push(own); Some(s) } };
+                Ok(Value::Body(self.push_text(line, Op::Place { on: seat.sel.clone(), by, gap: seat.gap }, inputs, seat.text.clone())?))
+            }
+            Value::List(l) => { let v = l.items.iter().map(|v| self.place(line, v, topo, seat)).collect::<Ev<Vec<_>>>()?; self.list(line, v) }
             v => {
+                if seat.by.is_some() { return err(line, "by= is for bodies", "extrude the shape first"); }
                 // A 2D shape is plain data, so the face is needed now.
                 let Val::Topo(t) = self.force(line, topo)? else { return Err(Halt::Poison) };
-                let (p, n) = one_plane(&t, sel, true).map_err(|f| match f {
-                    Fail::Op { msg, fix, .. } => { let d = Diag::new(line, format!("on: {}", msg.replace("{sel}", &format!("`{text}`")))); Halt::Diag(Diag { fix, ..d }) }
+                let at = seats(&t, &seat.sel).map_err(|f| match f {
+                    Fail::Op { msg, fix, .. } => { let d = Diag::new(line, format!("on: {}", msg.replace("{sel}", &format!("`{}`", seat.text)))); Halt::Diag(Diag { fix, ..d }) }
                     Fail::Input | Fail::Cancelled => Halt::Poison,
                 })?;
-                let Some(f) = shape::face_frame(p, n) else { return Err(Halt::Poison) };
+                let [(p, n)] = at[..] else { return err(line, format!("a 2D shape goes to one place, and `{}` matches {} holes", seat.text, at.len()), "extrude it first; a body goes to all of them") };
+                let Some(f) = shape::face_frame(p + n * seat.gap, n) else { return Err(Halt::Poison) };
                 self.moved(line, v, &Transform::from_frame(&f))
             }
         }

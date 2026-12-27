@@ -101,7 +101,8 @@ and `text("M8\nmax",h)`, capitals `h` high, centred or `align="left"`, `font="x.
 
 **Moving** `.at(x,y,z)` by that much; `.at(points,z=)` copies, a list. `.rotate(axis,deg,at=)`
 `.mirror(normal,at=)` `.scale(k)` `.around(n,deg=)` copies about z. `.on(b,top)` puts z=0 on
-that face, outwards. For an upright shape draw `[x,z]` and use `.on(XZ)`, or `[y,z]` and
+that face, outwards; `lid.on(case,top,by=bottom,gap=0)` lays its own face there, and
+`screw("M3",9).on(lid,concave,d=3.4)` fills every such hole. For an upright shape draw `[x,z]` and use `.on(XZ)`, or `[y,z]` and
 `.on(YZ)`; `.extrude` then goes towards -y or +x. Points: `grid(nx,ny,dx,dy)` `ring(n,r,start=)`.
 
 **Features** `.fillet(r,sel)` `.chamfer(d,sel)`: without `sel` all edges; both follow edges that

@@ -285,7 +285,7 @@ These work on bodies, 2D shapes, paths, points and lists of them.
 | `.mirror(normal,at=)` | `b.mirror(X)` swaps left and right |
 | `.scale(k,at=)` | |
 | `.around(n,axis=,deg=,at=)` | a list of `n` copies about Z; `deg=` for part of a circle, first to last copy |
-| `.on(body,selectors...)` | puts z=0 on the middle of a face, pointing outwards; the top if no selector is given |
+| `.on(body,selectors...,by=,gap=)` | puts z=0 on the middle of a face, pointing outwards; the top if no selector is given. [More](#putting-parts-together) |
 | `.on(XZ)` | into a plane: XZ faces front (-y), YZ faces right (+x) |
 
 `grid(nx,ny,dx,dy)` gives points centred at the origin with spacing `dx`, `dy` (`dy=dx` if left
@@ -300,6 +300,32 @@ b-=[cylinder(1,50).at(p) for p in ring(3,8,start=90)]
 b+=cylinder(2,9).at(b.center)
 m=b.mirror(X,at=[30,0,0])
 r=b.rotate(Z,45,at=[20,20,0]).scale(2)
+```
+
+### Putting parts together
+
+- `lid.on(case,top,by=bottom)` puts a face of the part itself against the other one, middle to middle:
+  its bottom, whatever its height was. If the two faces look at each other already, the part is only
+  moved, not turned.
+- `gap=` keeps that distance from the face; a negative one goes into it.
+- On holes, a part sits at the mouth of each selected one, pointing outwards. So `screw("M3",12).on(lid,concave,d=3.4)`
+  puts a screw into every hole of 3.4 mm, as one body of several pieces. (A 2D shape goes on one hole only.) For a flat head select the `cone` of the
+  countersunk hole. A hole that is open at both ends counts from its upper end, a pin from its free end.
+- `overlap(a,b)` is the volume that two parts share, to check that nothing collides.
+
+```kern
+case=box(60,40,20)
+case.shell(2,top)
+case+=[cylinder(4,18.5).at(p,z=1) for p in grid(2,2,46,26)]
+lid=box(60,40,3)
+lid.hole(3.4,at=grid(2,2,46,26))
+lid=lid.on(case,top,by=bottom)
+screws=screw("M3",12,plain=True).on(lid,concave,d=3.4)
+knob=cylinder(6,8).rotate(Y,90).on(case,right,by=left,gap=0.5)
+print(lid.box,screws.solids,overlap(lid,screws),knob.box)
+```
+```text
+[[-30,-20,20],[30,20,23]] 4 0 [[30.5,-6,4],[38.5,6,16]]
 ```
 
 `table("holes.csv")` gives the rows of a text file that the host offers, each a list of numbers, so
