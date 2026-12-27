@@ -1,8 +1,8 @@
 //! What a script gets from outside: folders, threads and time. And the process that runs
 //! scripts for the server, so that a crash or an endless operation costs one answer, not the
 //! server.
-use kern_occt::Occt;
-use kern_script::{Cancel, Limits, Options, Runner, Talk};
+use kern_occt::{Body, Occt};
+use kern_script::{Cancel, Limits, Options, Report, Runner, Talk};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -32,10 +32,16 @@ impl Host {
 
     /// What the script reports, and whether it ran without errors.
     pub fn run(&self, runner: &mut Runner<Occt>, talk: &Talk, cancel: &Cancel) -> (String, bool) {
-        let inputs = self.inputs(&talk.parts().concat());
-        let opt = Options { limits: Limits { time: self.limit, ..Limits::default() }, cancel: cancel.clone(), export_dir: Some(Self::folder(&self.out).into()), inputs, ..Options::default() };
-        let r = runner.go_on(talk, &opt);
+        let r = self.go(runner, talk, cancel, Some(Self::folder(&self.out).into()));
         (r.to_string(), r.ok())
+    }
+
+    /// Everything that comes out of a script. Its exports are not written.
+    pub fn report(&self, runner: &mut Runner<Occt>, talk: &Talk, cancel: &Cancel) -> Report<Body> { self.go(runner, talk, cancel, None) }
+
+    fn go(&self, runner: &mut Runner<Occt>, talk: &Talk, cancel: &Cancel, export_dir: Option<PathBuf>) -> Report<Body> {
+        let inputs = self.inputs(&talk.parts().concat());
+        runner.go_on(talk, &Options { limits: Limits { time: self.limit, ..Limits::default() }, cancel: cancel.clone(), export_dir, inputs, ..Options::default() })
     }
 
     /// The files that the script names.

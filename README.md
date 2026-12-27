@@ -49,6 +49,14 @@ Try it:
 kern run --out . examples/plate.kern
 ```
 
+Write a part and watch it: this opens your browser, and each time you save the file, the part is new.
+
+```bash
+kern view examples/plate.kern
+```
+
+![A gearbox in the browser, cut open, with its parts listed at the side](docs/pictures/view.png)
+
 ## Let an AI use it
 
 **Claude Code**: copy the [skill](skill/partscript/SKILL.md) to your own skills:
@@ -92,7 +100,8 @@ You start with boxes, cylinders, cones, balls and rings, or with 2D outlines of 
 that you extrude, turn, sweep or loft. You can join and cut them, add rounds, chamfers, shells and drafts,
 repeat them in patterns, and drill holes with counterbore or countersink. Threads, screws and nuts from
 M1.6 to M24 and gears are ready-made, and text comes in any TrueType font. You pick edges and faces by
-words such as `top`, `outer` or `concave`. A script can also measure parts, check distance and overlap,
+words such as `top`, `outer` or `concave`, and put parts together by their faces: a lid onto its case,
+a screw into every hole. A script can also measure parts, check distance and overlap,
 load STEP, DXF and SVG files and tables of numbers, and write 2D shapes as DXF or SVG for a laser cutter.
 One line, `export(b,"plate.pdf")`, makes a drawing with three views, hidden lines, sizes and hole diameters.
 The whole language is in [docs/LANGUAGE.md](docs/LANGUAGE.md).
@@ -102,7 +111,7 @@ surface isn't closed, you get an error and no file.
 
 ## What it cannot do yet
 
-- There are no sketches with constraints and no assemblies with joints.
+- There are no sketches with constraints and no joints that move.
 - There is no round with a changing radius and no twisted extrusion.
 - Some rounds fail with an error: where two pipes meet, on lofts and at the foot of twisted blades. So does a
   wall inside many lofts. [Which ones](docs/LANGUAGE-MEASURED.md#hard-shapes).

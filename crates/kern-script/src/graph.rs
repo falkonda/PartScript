@@ -56,8 +56,8 @@ pub enum Op {
     Move(Transform),
     Offset(f64),
     Section(Frame),
-    /// Inputs: the body to place, topology of the body it is placed on.
-    Place(Sel<Ids>),
+    /// Inputs: the body to place, topology of the body it is placed on, and its own if one of its faces comes to lie there.
+    Place { on: Sel<Ids>, by: Option<Sel<Ids>>, gap: f64 },
     /// Inputs of these: body, its topology.
     Fillet { sel: Sel<Ids>, r: f64, smooth: bool },
     Chamfer { sel: Sel<Ids>, d1: f64, d2: f64, on: Option<Sel<Ids>> },
@@ -138,7 +138,7 @@ impl Op {
             Op::Move(t) => { h.u64(12).f64(t.scale()); for v in [Vec3::X, Vec3::Y, Vec3::Z] { feed3(h, t.direction(v)); } feed3(h, t.point(Vec3::ZERO)); }
             Op::Offset(d) => { h.u64(13).f64(*d); }
             Op::Section(f) => { h.u64(14); feed_frame(h, f); }
-            Op::Place(s) => { h.u64(15); s.feed(h); }
+            Op::Place { on, by, gap } => { h.u64(15).f64(*gap).u64(u64::from(by.is_some())); on.feed(h); by.iter().for_each(|s| s.feed(h)); }
             Op::Fillet { sel, r, smooth } => { h.u64(if *smooth { 116 } else { 16 }).f64(*r); sel.feed(h); }
             Op::Chamfer { sel, d1, d2, on } => { h.u64(17).f64(*d1).f64(*d2); sel.feed(h); h.u64(u64::from(on.is_some())); on.iter().for_each(|s| s.feed(h)); }
             Op::Shell { open, t } => { h.u64(18).f64(*t).u64(u64::from(open.is_some())); open.iter().for_each(|s| s.feed(h)); }
@@ -192,7 +192,7 @@ impl Op {
             Op::Move(_) => "move",
             Op::Offset(_) => "offset",
             Op::Section(_) => "section",
-            Op::Place(_) => "on",
+            Op::Place { .. } => "on",
             Op::Fillet { .. } => "fillet",
             Op::Chamfer { .. } => "chamfer",
             Op::Shell { .. } => "shell",
@@ -279,7 +279,7 @@ impl Graph {
         if let Some(n) = self.by_sem.get(&sem) { return *n; }
         let feature = if op.is_body() { self.feature_id(sem) } else { 0 };
         let mut relabel = vec![];
-        if matches!(op, Op::Move(_) | Op::Place(_)) {
+        if matches!(op, Op::Move(_) | Op::Place { .. }) {
             for old in self.features(inputs[0], true) {
                 let mut h = Hasher::new("moved");
                 h.u128(sem).u128(self.ids[&old]);
@@ -318,7 +318,7 @@ impl Graph {
             self.work += 1;
             let node = &self.nodes[n as usize];
             match &node.op {
-                Op::Move(_) | Op::Place(_) => {
+                Op::Move(_) | Op::Place { .. } => {
                     self.work += node.relabel.len() as u64;
                     let booleans = |old: &u32| matches!(self.maker(*old), Some(Op::Bool(_)));
                     out.extend(node.relabel.iter().filter(|(old, _)| with_booleans || !booleans(old)).map(|(_, new)| *new));
@@ -345,7 +345,7 @@ impl Graph {
     pub fn newest(&mut self, body: NodeId) -> Vec<u32> {
         let mut moves = vec![];
         let mut n = body;
-        while matches!(self.node(n).op, Op::Move(_) | Op::Place(_)) { moves.push(n); n = self.node(n).inputs[0]; }
+        while matches!(self.node(n).op, Op::Move(_) | Op::Place { .. }) { moves.push(n); n = self.node(n).inputs[0]; }
         let mut ids = if matches!(self.node(n).op, Op::Bool(_)) {
             let tools = self.node(n).inputs[1..].to_vec();
             tools.into_iter().flat_map(|t| self.features(t, false)).collect()

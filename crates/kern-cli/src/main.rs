@@ -2,6 +2,7 @@
 mod host;
 mod json;
 mod serve;
+mod view;
 
 use host::Host;
 use std::io::{IsTerminal, Read, Write};
@@ -13,6 +14,7 @@ const GUIDE: &str = include_str!("../../../docs/LANGUAGE-LLM.md");
 
 const USAGE: &str = "\
 kern run FILE     runs a script; exported files go beside it
+kern view FILE    shows the parts in the browser and follows every change of the file
 kern check FILE   finds mistakes without running
 kern fmt FILE     writes the script in the canonical style
 kern guide        prints the language guide to give to an LLM
@@ -62,6 +64,7 @@ fn main() -> ExitCode {
     let a = match args() { Ok(a) => a, Err(e) => { eprintln!("{e}\n\n{USAGE}"); return ExitCode::from(2); } };
     let done = match (a.command.as_str(), a.files.len()) {
         ("run", 1) => run(a),
+        ("view", 1) => view(a),
         ("check", 1..) => check(&a.files),
         ("fmt", 1..) => format(&a.files),
         ("guide", 0) => { print!("{GUIDE}"); Ok(true) }
@@ -69,7 +72,7 @@ fn main() -> ExitCode {
         ("worker", 0) => { host::work(a.host); Ok(true) }
         ("help", _) => { println!("{USAGE}"); Ok(true) }
         ("", _) => Err(USAGE.into()),
-        ("run", _) => Err("run takes one file".into()),
+        (c @ ("run" | "view"), _) => Err(format!("{c} takes one file")),
         ("check" | "fmt", _) => Err(format!("{} needs a file", a.command)),
         (c @ ("guide" | "serve" | "worker"), _) => Err(format!("{c} takes no file")),
         (c, _) => Err(format!("there is no command {c}\n\n{USAGE}")),
@@ -89,6 +92,11 @@ fn run(mut a: Args) -> Result<bool, String> {
     let _ = std::io::stdout().flush();
     if a.time { eprintln!("{:.1} ms", t.as_secs_f64() * 1e3); }
     Ok(ok)
+}
+
+fn view(mut a: Args) -> Result<bool, String> {
+    a.host.inputs.get_or_insert_with(|| beside(&a.files[0]));
+    view::view(&a.files[0], &a.host)
 }
 
 fn check(files: &[String]) -> Result<bool, String> {

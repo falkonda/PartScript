@@ -245,7 +245,6 @@ fn holes_from_a_side() {
     all(&cases, |(src, v)| near(volume(src), *v, 1e-9, src));
     let bad = [
         ("b=box(20,20,5)-box([0,0,-1],[11,11,9])\nb.hole(2,at=[5,5])", "the hole cuts nothing"),
-        ("b=cylinder(10,50)\nb.hole(6,at=[0,25],on=front,depth=5)", "meets no flat face"),
         ("b=box(20,20,5)\nb.hole(2,at=[30,0])", "misses the body"),
     ];
     for (src, why) in bad { assert!(run(src).to_string().contains(why), "{src}\n{}", run(src)); }

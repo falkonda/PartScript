@@ -183,7 +183,7 @@ body|shape|path|list.at(x:num|list=,y:num=,z:num=) same
 body|shape|path|list.rotate(axis:list,deg:num,at:list=) same
 body|shape|path|list.mirror(normal:list,at:list=) same
 body|shape|path|list.scale(k:num,at:list=) same
-body|shape|list.on(place:body|plane|pick,*sel:sel) same
+body|shape|list.on(place:body|plane|pick,*sel:sel,by:sel=,gap:num=) same
 body|shape|list.around(n:num,axis:list=,deg:num=,at:list=) list
 
 shape|list.extrude(h:num|list,center:bool=) body

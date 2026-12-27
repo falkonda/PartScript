@@ -12,3 +12,4 @@ mod promises;
 mod stock;
 mod sheet;
 mod text;
+mod together;
