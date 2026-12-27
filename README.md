@@ -49,6 +49,14 @@ Try it:
 kern run --out . examples/plate.kern
 ```
 
+Write a part and watch it: this opens your browser, and each time you save the file, the part is new.
+
+```bash
+kern view examples/plate.kern
+```
+
+![A gearbox in the browser, cut open, with its parts listed at the side](docs/pictures/view.png)
+
 ## Let an AI use it
 
 **Claude Code**: copy the [skill](skill/partscript/SKILL.md) to your own skills:

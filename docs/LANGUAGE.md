@@ -589,6 +589,7 @@ because that costs the fewest tokens. Any other spacing is accepted.
 | Command | Does |
 |---|---|
 | `kern run part.kern` | runs a script; exported files go beside it, or into `--out DIR` |
+| `kern view part.kern` | shows the parts in the browser, and again after each change of the file |
 | `kern check part.kern` | finds mistakes without running |
 | `kern fmt part.kern` | writes the script in the canonical style |
 | `kern guide` | prints the short guide to give to an LLM |
@@ -597,6 +598,12 @@ because that costs the fewest tokens. Any other spacing is accepted.
 `-` as the file is standard input. `--in DIR` is the folder for `load`, `--threads N` and
 `--limit SECONDS` bound the work, `--time` shows how long it took. The exit code is 0 if the
 script ran without errors, 1 if not and 2 if the command itself is wrong.
+
+`kern view` stays open until Ctrl+C. Turn, move and zoom the parts with the mouse or your fingers, switch
+them on and off, cut them open, and click a face for its diameter. While the script has an error, the
+page shows it beside the last good version. Exports are not written: the page has them as downloads. Only
+your own computer can open the page. Without a browser it prints the address (`KERN_NO_BROWSER=1` never
+opens one).
 
 `kern serve` offers three tools: `guide`, `run` with a script, and `edit` with pieces of text to
 replace in the last script, or in the latest that has them, so that a small change costs few tokens
