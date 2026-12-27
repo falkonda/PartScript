@@ -130,6 +130,10 @@ ngon(n:num,r:num=,across:num=) shape
 slot(w:num,h:num) shape
 poly(*points:list|elem,r:num=) shape
 hull(*shapes:shape|list) shape
+gear(m:num,z:num,angle:num=,inner:bool=,gap:num=) shape
+thread(size:str|num,h:num,pitch:num=,inner:bool=,gap:num=) body
+screw(size:str,length:num,head:str=,plain:bool=) body
+nut(size:str,plain:bool=,gap:num=) body
 path(*points:list|elem,r:num=) path
 arc(mid:list,end:list=,r:num=) elem
 spline(*points:list) elem

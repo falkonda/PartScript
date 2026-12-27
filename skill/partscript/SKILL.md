@@ -94,6 +94,9 @@ height, `.sweep(path)`, `loft(s,t.at(0,0,9),...,ruled=True)`. Paths: `path([x,y,
 `helix(r,pitch,turns)`. Among the points of `poly` and `path`: `arc([mid],[end])`
 `arc([end],r=5)` `spline([x,y],...)`, and `arc([end])`, which goes on smoothly.
 
+**Ready-made** `thread("M8",h)` (`inner=True,gap=0.1` to cut a hole with, exactly as deep), `screw("M4",16,head="hex")`
+(or `"socket"`, `"flat"`; hangs down from z=0), `nut("M4")`, and in 2D `gear(module,teeth)`.
+
 **Moving** `.at(x,y,z)` by that much; `.at(points,z=)` copies, a list. `.rotate(axis,deg,at=)`
 `.mirror(normal,at=)` `.scale(k)` `.around(n,deg=)` copies about z. `.on(b,top)` puts z=0 on
 that face, outwards. For an upright shape draw `[x,z]` and use `.on(XZ)`, or `[y,z]` and

@@ -9,3 +9,4 @@ mod mirrored;
 mod offset;
 mod parts;
 mod promises;
+mod stock;

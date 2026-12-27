@@ -196,6 +196,44 @@ oval=ellipse(10,5).extrude([0,2,5])
 half=rect(4,4).at(10,0).revolve(180,axis=Y)
 ```
 
+## Threads, screws, nuts and gears
+
+| Call | Result |
+|---|---|
+| `thread(size,h,pitch=,inner=,gap=)` | a rod with a thread, standing on z=0. `size` is `"M8"`, `"M8x1"` for a finer pitch, or a diameter together with `pitch=`. `inner=True` makes what a hole is cut with |
+| `screw(size,length,head=,plain=)` | `head=` is `"socket"` (ISO 4762, if nothing is said), `"hex"` (ISO 4017) or `"flat"` (ISO 10642, countersunk). It hangs down from z=0, where the head rests; the top of a flat head is at z=0 and counts in the length |
+| `nut(size,gap=,plain=)` | ISO 4032, standing on z=0 |
+| `gear(m,z,angle=,inner=,gap=)` | the 2D shape of a spur gear with module `m` and `z` teeth, one of them along x; `angle` is 20 if nothing is said. `inner=True` is what a ring is cut with |
+
+Sizes go from M1.6 to M24. The thread is a right-hand one of the ISO form; the round at its root is flat
+here. `thread` ends flat at both sides; screws have a thinner point and nuts are wider at their ends, so
+that one finds its way into the other. `plain=True` leaves the thread out, which is quicker and enough for most drawings.
+
+Put a thread on top of a body, not into it, and for a hole make it as long as the hole is deep, not
+longer. A flat face that cuts through the flanks of a thread often leaves an invalid body, which is
+reported.
+
+For printing, parts need room: `gap` moves the thread of a nut outwards by that much, 0.1 to 0.2 for most
+printers. The `gap` of two gears is the play between their teeth, so give both the same.
+
+Gears that run together have the same `m` and `angle`; their middles are `m*(z1+z2)/2` apart, or
+`m*(z2-z1)/2` for one inside a ring. Side by side they mesh as drawn if the second one has an odd
+number of teeth; with an even number turn it by half a tooth, `.rotate(Z,180/z)`.
+
+```kern
+lid=box(40,40,6)
+s=screw("M4",16)
+lid.hole(4.5,at=[12,12],cbore=[8,4])
+s.at(12,12,2)
+plug=cylinder(8,3)+thread("M10",12).at(z=3)
+block=box(30,30,15)-thread("M10",15,inner=True,gap=0.1)
+bolt=screw("M8",30,head="hex")
+mother=nut("M8",gap=0.1).at(z=-12)
+sun=(gear(1.5,20,gap=0.1)-circle(4)).extrude(8)
+planet=gear(1.5,31,gap=0.1).extrude(8).at(1.5*51/2)
+ring=(circle(56)-gear(1.5,70,inner=True)).extrude(8)
+```
+
 ## Moving
 
 These work on bodies, 2D shapes, paths, points and lists of them.
@@ -419,7 +457,8 @@ variables (an `.stl` has no names), or one picture with a colour for each. A pic
 from above, from below and behind, from the front and from the top, all in one scale.
 
 Triangles are compared with the exact body before an `.stl`, `.3mf` or `.png` is written: if a wall is
-missing or the surface is not closed, that is an error. The host decides where files go; a folder in
+missing or the surface is not closed, that is an error. A `.step` file with an invalid body gets a
+warning. The host decides where files go; a folder in
 the name is left out, with a warning. Nothing is written if the script has an error. This is the only
 way a script can touch the outside.
 

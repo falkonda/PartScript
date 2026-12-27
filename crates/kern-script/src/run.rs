@@ -256,11 +256,16 @@ fn export<K: Kernel>(report: &mut Report<K::Body>, ev: &Eval<'_, K>, opt: &Optio
         let Some(format) = format_of(&e.file) else { return Err(fail("unknown file type".into(), None)) };
         let cx = Ctx::new(0, eng.cancel.clone());
         let bytes = eng.kernel().write(&cx, format, &parts).map_err(|k| if k.kind == ErrorKind::Cancelled { Diag::new(0, "cancelled") } else { fail(k.message, k.hint) })?;
-        Ok(ExportFile { name: e.file.clone(), bytes, path: None })
+        // The other formats are compared with the exact body and never hold a broken one.
+        let flaw = if format != Format::Step { None } else {
+            parts.iter().flat_map(|p| p.bodies.iter()).collect::<Vec<_>>().par_iter().filter_map(|b| eng.kernel().check(b).ok().filter(|v| !v.is_empty())).find_first(|_| true)
+        };
+        let warn = flaw.map(|v| Diag::new(e.line, format!("export: {} holds an INVALID body: {}", e.file, v.join("; "))).fix("other programs may not read it: show the bodies to find the step that breaks, and build that one another way"));
+        Ok((ExportFile { name: e.file.clone(), bytes, path: None }, warn))
     };
-    let made: Vec<Result<ExportFile, Diag>> = eng.in_pool(|| jobs.par_iter().map(one).collect());
+    let made: Vec<Result<(ExportFile, Option<Diag>), Diag>> = eng.in_pool(|| jobs.par_iter().map(one).collect());
     let mut files = vec![];
-    for m in made { match m { Ok(f) => files.push(f), Err(d) => report.errors.push(d) } }
+    for m in made { match m { Ok((f, w)) => { files.push(f); report.warnings.extend(w); } Err(d) => report.errors.push(d) } }
     if !report.errors.is_empty() { report.errors.dedup(); return; }
     if let Some(dir) = &opt.export_dir {
         for (f, e) in files.iter_mut().zip(&ev.exports) {
