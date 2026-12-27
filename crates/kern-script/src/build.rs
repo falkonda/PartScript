@@ -4,6 +4,7 @@ use crate::ast::{BinOp, Name};
 use crate::diag::{Diag, num, point};
 use crate::eval::{Ev, Eval, Halt, err};
 use crate::exec::{Fail, is_length, one_plane};
+use crate::drawing;
 use crate::flat;
 use crate::graph::{Field, HolePoint, HoleSpec, Op};
 use crate::hash::Hasher;
@@ -402,6 +403,24 @@ impl<K: Kernel> Eval<'_, K> {
         }
     }
 
+    /// Outlines with their holes as a shape, or a list of them.
+    fn regions(&mut self, line: u32, frame: Frame, parts: Vec<(flat::Loop, Vec<flat::Loop>)>) -> Ev<Value> {
+        self.charge(line, parts.iter().map(|(o, i)| o.len() + i.iter().map(Vec::len).sum::<usize>()).sum())?;
+        let mut v: Vec<Value> = parts.into_iter().map(|(outer, holes)| Value::Shape(Arc::new(Profile { frame, outer, holes }))).collect();
+        if v.len() == 1 { Ok(v.swap_remove(0)) } else { self.list(line, v) }
+    }
+
+    /// The outlines of 2D shapes under a name each, all in the plane of the first one.
+    pub(crate) fn flat_parts(&mut self, line: u32, parts: Vec<(String, Value)>) -> Ev<Vec<drawing::Named>> {
+        let mut frame = None;
+        parts.into_iter().map(|(name, v)| {
+            if v.ty().meets(Ty::BODY) { return err(line, "a .dxf or .svg file holds 2D shapes, not bodies", "export the shape that is extruded, or the body as .step"); }
+            let shapes = self.shapes(line, v, "what to export")?;
+            let loops = shapes.iter().map(|p| bad(line, shape::in_frame(p, frame.get_or_insert(p.frame)))).collect::<Ev<_>>()?;
+            Ok((name, loops))
+        }).collect()
+    }
+
     /// The same for 2D shapes in one plane. What falls apart is a list of shapes.
     fn combine_flat(&mut self, line: u32, op: BinOp, a: Value, b: Value) -> Ev<Value> {
         let kind = match op {
@@ -698,9 +717,7 @@ impl<K: Kernel> Eval<'_, K> {
                 let gap = self.num_or(line, b, "gap", 0.0)?;
                 self.charge(line, 100 * t.len())?;
                 let parts = bad(line, text::outlines(&t, h, font.as_deref(), align, gap))?;
-                self.charge(line, parts.iter().map(|(o, i)| o.len() + i.iter().map(Vec::len).sum::<usize>()).sum())?;
-                let mut v: Vec<Value> = parts.into_iter().map(|(outer, holes)| Value::Shape(Arc::new(Profile { frame: Frame::WORLD, outer, holes }))).collect();
-                if v.len() == 1 { Ok(v.swap_remove(0)) } else { self.list(line, v) }
+                self.regions(line, Frame::WORLD, parts)
             }
             "gear" => {
                 let m = self.length(line, b, "m")?;
@@ -848,6 +865,14 @@ impl<K: Kernel> Eval<'_, K> {
                 let Some(Value::Str(n)) = b.take("name") else { return err(line, "load needs a name", "load(\"motor.step\")") };
                 if table::is_name(&n) { return err(line, "load reads bodies", format!("table(\"{n}\") reads numbers")); }
                 let bytes = self.input(line, &n)?;
+                let layer = match b.take("layer") { Some(Value::Str(l)) => Some(l), _ => None };
+                if let Some(kind) = drawing::kind(&n) {
+                    self.charge(line, bytes.len() / 2)?;
+                    let d = bad(line, drawing::read(kind, &bytes, layer.as_deref()).map_err(|(m, f)| (format!("{n}: {m}"), f)))?;
+                    for m in d.notes { self.hint(line, format!("{n}: {m}"), "nothing to do if the part looks right".into()); }
+                    return self.regions(line, Frame::WORLD, d.shapes);
+                }
+                if layer.is_some() { return err(line, "layer= is for .dxf and .svg files", format!("load(\"{n}\")")); }
                 let mut h = Hasher::new("file");
                 h.bytes(&bytes);
                 self.body(line, Op::Load { digest: h.finish(), bytes })

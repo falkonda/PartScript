@@ -89,12 +89,12 @@ and what went wrong in the others.
 ## What it can do
 
 You start with boxes, cylinders, cones, balls and rings, or with 2D outlines of lines, arcs and splines
-that you extrude, turn, sweep or loft. You can join and cut them, add rounds, chamfers, shells and
-drafts, repeat them in patterns, and drill holes with counterbore or countersink. Threads, screws and
-nuts from M1.6 to M24 and gears are ready-made, and text comes in any TrueType font. You pick edges and
-faces by words such as `top`, `outer` or `concave`. A script can also measure parts, check distance
-and overlap, and load STEP files and tables of numbers. The whole language is in
-[docs/LANGUAGE.md](docs/LANGUAGE.md).
+that you extrude, turn, sweep or loft. You can join and cut them, add rounds, chamfers, shells and drafts,
+repeat them in patterns, and drill holes with counterbore or countersink. Threads, screws and nuts from
+M1.6 to M24 and gears are ready-made, and text comes in any TrueType font. You pick edges and faces by
+words such as `top`, `outer` or `concave`. A script can also measure parts, check distance and overlap,
+load STEP, DXF and SVG files and tables of numbers, and write 2D shapes as DXF or SVG for a laser cutter.
+The whole language is in [docs/LANGUAGE.md](docs/LANGUAGE.md).
 
 Before `kern` writes a print file, it compares it with the exact body. If a wall is missing or the
 surface isn't closed, you get an error and no file.
@@ -107,8 +107,9 @@ surface isn't closed, you get an error and no file.
   wall inside many lofts. [Which ones](docs/LANGUAGE-MEASURED.md#hard-shapes).
 - Cutting a chamfer or a flat face into the flanks of a thread often breaks the body. You nearly always get told, but
   we know one case where the body was wrong and counted as valid. Threads, screws and nuts as they come are fine.
+- `overlap` of two bodies that are almost, but not quite, the same can say 0.
 - `hull` works on 2D outlines, not on solids.
-- STEP is the only CAD format it reads. It can't read or write DXF or SVG yet.
+- STEP is the only format that it reads bodies from.
 - There is no program to download yet: you build it yourself.
 - Parts with hundreds of rounded edges take seconds, because rounds and chamfers are slow. `dist`
   between bodies with hundreds of curved faces, such as gears, takes seconds too.

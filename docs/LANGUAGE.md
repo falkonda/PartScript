@@ -105,7 +105,7 @@ b.solids = 1
 | `sphere(r)` or `sphere(d=)` | centred at the origin |
 | `torus(r1,r2)` | ring radius, tube radius; centred at the origin, around z or `axis=` |
 | `loft(shape,shape,...)` | skin through 2D shapes, each where it lies, as in `s.at(0,0,30)`; `ruled=True` for straight sides |
-| `load("name.step")` | the bodies of a file that the host offers |
+| `load("name.step")` | the bodies of a file that the host offers. `.dxf` and `.svg` give [2D shapes](#flat-drawings) |
 
 Combining: `a+b` joins, `a-b` cuts, `a&b` keeps the common part. The right side may be a list
 of bodies, `b-=[c,d]`. `union(a,b,...)`, `union(list)` and `sum(list)` join many. The methods
@@ -212,6 +212,27 @@ of India and South-East Asia don't yet and are an error. The outlines are lines 
 label=box(70,16,3)+text("PartScript",8).at(z=3).extrude(0.8)
 sign=box(50,30,4)-text("Ø 8\nmax",7,gap=0.3).at(z=3).extrude(1)
 tag=box(40,10,2)-text("FILL",6,align="left").at(-18,0).extrude(2)
+```
+
+## Flat drawings
+
+`load("plate.dxf")` and `load("logo.svg")` give the closed outlines of a drawing as 2D shapes: one, or a
+list. An outline inside another one is a hole. `layer="cut"` takes only what is on that layer of a DXF
+file, or in the group with that id or label of an SVG file. Lines that meet within 0.01 mm belong
+together. What isn't an outline, such as text, dimensions or an open line, is left out, and a warning says
+so.
+
+`export(shape,"plate.dxf")` or `.svg` writes 2D shapes, for a laser, a water jet or another program. A
+list gives a layer for each of its parts, named after the variable. Lines, arcs and circles are exact;
+splines and ellipses are followed by arcs.
+
+Files are in mm. A drawing in inches or another unit is converted; an SVG file without a size counts 96
+units to the inch. In an SVG file y runs down, so what is drawn at y=10 there is at y=-10 here.
+
+```kern
+plate=rect(60,40,r=5)-circle(3).at([-22,0])
+mark=text("A7",10)
+export([plate,mark],"cut.dxf")
 ```
 
 ## Threads, screws, nuts and gears
@@ -469,10 +490,11 @@ print(len([1,2]),range(0,1,0.25),zip([1,2],[3,4]),enumerate([7,8],start=1),sorte
 
 ## Export
 
-`export(b,"part.step")`, or `.stl` for one part to print, `.3mf` for several parts to print at their
-places, or `.png` for a picture. A list of bodies becomes one file with several parts, named like the
-variables (an `.stl` has no names), or one picture with a colour for each. A picture shows the part
-from above, from below and behind, from the front and from the top, all in one scale.
+2D shapes go to [`.dxf` or `.svg`](#flat-drawings), bodies to the others: `export(b,"part.step")`, or
+`.stl` for one part to print, `.3mf` for several parts to print at their places, or `.png` for a
+picture. A list of bodies becomes one file with several parts, named like the variables (an `.stl` has
+no names), or one picture with a colour for each. A picture shows the part from above, from below and
+behind, from the front and from the top, all in one scale.
 
 Triangles are compared with the exact body before an `.stl`, `.3mf` or `.png` is written: if a wall is
 missing or the surface is not closed, that is an error. A `.step` file with an invalid body gets a

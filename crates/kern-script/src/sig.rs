@@ -143,7 +143,7 @@ spline(*points:list) elem
 helix(r:num,pitch:num,turns:num) path
 loft(*shapes:shape|list,ruled:bool=) body
 union(*bodies:body|shape|list) body|shape
-load(name:str) body
+load(name:str,layer:str=) body|shape|list
 table(name:str) list
 grid(nx:num,ny:num,dx:num,dy:num=) list
 ring(n:num,r:num,start:num=) list
@@ -152,7 +152,7 @@ facing(dir:list) sel
 along(dir:list) sel
 dist(a:body|list,b:body|list) num
 overlap(a:body|list,b:body|list) num
-export(b:body|list,file:str) none
+export(b:body|shape|list,file:str) none
 print(*values:any) none
 sqrt(x:num) num
 sin(deg:num) num

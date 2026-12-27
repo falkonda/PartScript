@@ -81,7 +81,8 @@ b: volume 49417.3, area 15569.8, box [-40,-30,0]..[40,30,30], 27 faces, 46 edges
 the middle with `center=True`. `axis=X` lays them along x (not boxes), from x=0 or centred.
 `box([x,y,z],[x,y,z])` between corners. `sphere(r)` `torus(ring,tube,axis=)`: centred at the origin.
 `d=` works for `r=`. `a+b` joins, `a-b` cuts, `a&b` keeps the common part; the right side may be a
-list. Bodies may just touch: add no tiny overlaps. `load("x.step")`;
+list. Bodies may just touch: add no tiny overlaps. `load("x.step")`,
+or 2D shapes from `load("x.dxf",layer="cut")` or `.svg`; `export(shape,"x.dxf")` writes them;
 `table("x.csv")` gives rows of numbers for `at=` and loops.
 
 **2D**, around the origin in xy: `rect(w,h,r=)` or between corners `rect([x,y],[x,y])`,

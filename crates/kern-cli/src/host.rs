@@ -45,7 +45,7 @@ impl Host {
         files.filter_map(|f| {
             let name = f.file_name().into_string().ok()?;
             let end = name.rsplit_once('.')?.1.to_ascii_lowercase();
-            if !matches!(end.as_str(), "step" | "stp" | "csv" | "tsv" | "txt" | "ttf") || !src.contains(&name) { return None; }
+            if !matches!(end.as_str(), "step" | "stp" | "csv" | "tsv" | "txt" | "ttf" | "dxf" | "svg") || !src.contains(&name) { return None; }
             Some((name, std::fs::read(f.path()).ok()?.into()))
         }).collect()
     }

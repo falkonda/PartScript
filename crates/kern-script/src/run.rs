@@ -250,6 +250,7 @@ fn export<K: Kernel>(report: &mut Report<K::Body>, ev: &Eval<'_, K>, opt: &Optio
     let (eng, jobs) = (&ev.eng, &ev.exports);
     let one = |e: &ExportJob| {
         let fail = |m: String, fix: Option<String>| Diag { fix, ..Diag::new(e.line, format!("export: {m}")) };
+        if let Some(bytes) = &e.ready { return Ok((ExportFile { name: e.file.clone(), bytes: bytes.clone(), path: None }, None)); }
         let bodies: Vec<Arc<Vec<K::Body>>> = e.parts.iter().filter_map(|(_, n)| match &eng.get(*n)?.val { Ok(Val::Body(b)) => Some(b.clone()), Ok(_) | Err(Fail::Op { .. } | Fail::Input | Fail::Cancelled) => None }).collect();
         if bodies.len() != e.parts.len() { return Err(fail("a body is missing".into(), None)); }
         let parts: Vec<Part<'_, K::Body>> = e.parts.iter().zip(&bodies).map(|((name, _), b)| Part { name, bodies: b }).collect();

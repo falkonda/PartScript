@@ -69,6 +69,8 @@ pub struct ExportJob {
     pub vars: Vec<Name>,
     /// The part of the script that asks for it.
     part: usize,
+    /// The file, if it needs no kernel.
+    pub ready: Option<Vec<u8>>,
 }
 
 /// Lists inside lists; deeper ones could overflow the stack when dropped.
@@ -723,10 +725,27 @@ impl<'a, K: Kernel> Eval<'a, K> {
         let file = given.rsplit(['/', '\\']).next().unwrap_or(&given);
         let plain = file.len() <= 100 && !file.starts_with(['.', ' ', '-']) && file.chars().all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c)) && !file.contains("..");
         if !plain || file.is_empty() { return err(line, format!("`{}` is not a plain file name", given.chars().take(60).collect::<String>()), "use only letters, digits, - and _; the host picks the folder"); }
-        if crate::run::format_of(file).is_none() { return err(line, format!("`{file}` has no known file type"), "end it with .step, .stl, .3mf or .png"); }
+        let flat = crate::drawing::kind(file);
+        if flat.is_none() && crate::run::format_of(file).is_none() { return err(line, format!("`{file}` has no known file type"), "end it with .step, .stl, .3mf or .png, or a 2D shape with .dxf or .svg"); }
         if self.exports.iter().any(|e| e.part == self.part && e.file.eq_ignore_ascii_case(file)) { return err(line, format!("`{file}` is exported twice"), "use another name, or export([a, b], ...) for several bodies"); }
         if file.len() < given.len() { self.hints.push(Diag::new(line, format!("the host picks the folder, so {file} is there and not where the script says"))); }
         let value = b.take("b").unwrap_or(Value::None);
+        if let Some(kind) = flat {
+            // A layer or group for each part.
+            let var = |e: Option<&Expr>, i: usize| e.and_then(|e| e.root_var()).map_or_else(|| format!("part_{}", i + 1), ToString::to_string);
+            let parts = match (what.map(|e| &e.kind), value) {
+                (Some(Kind::List(v)), Value::List(l)) if v.len() == l.items.len() => l.items.iter().cloned().enumerate().map(|(i, x)| (var(Some(&v[i]), i), x)).collect(),
+                (_, value) => vec![(var(what, 0), value)],
+            };
+            let mut named: Vec<crate::drawing::Named> = vec![];
+            for (n, s) in self.flat_parts(line, parts)? { match named.iter_mut().find(|o| o.0 == n) { Some(o) => o.1.extend(s), None => named.push((n, s)) } }
+            if named.iter().all(|n| n.1.is_empty()) { return err(line, "there is nothing to export", "give a 2D shape"); }
+            if self.quiet { return Ok(Value::None); }
+            let ready = Some(crate::drawing::write(kind, &named));
+            self.exports.retain(|e| !e.file.eq_ignore_ascii_case(file));
+            self.exports.push(ExportJob { line, file: file.to_string(), parts: vec![], vars: vec![], part: self.part, ready });
+            return Ok(Value::None);
+        }
         let nodes = self.bodies(line, value, "what to export")?;
         if nodes.is_empty() { return err(line, "there is nothing to export", "give a body"); }
         let var = |e: &Expr| e.root_var().cloned();
@@ -742,7 +761,7 @@ impl<'a, K: Kernel> Eval<'a, K> {
         if self.quiet { return Ok(Value::None); }
         // What was sent later replaces the file of an earlier part.
         self.exports.retain(|e| !e.file.eq_ignore_ascii_case(file));
-        self.exports.push(ExportJob { line, file: file.to_string(), parts: names.into_iter().zip(nodes).collect(), vars, part: self.part });
+        self.exports.push(ExportJob { line, file: file.to_string(), parts: names.into_iter().zip(nodes).collect(), vars, part: self.part, ready: None });
         Ok(Value::None)
     }
 
