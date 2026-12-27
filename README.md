@@ -30,7 +30,7 @@ The script for the gearbox in the picture is [examples/gearbox.kern](examples/ge
 ## Install
 
 You need [Rust](https://rustup.rs), git and bash (on Windows: Git Bash). The first build compiles the
-whole kernel, so it takes about 6 minutes on four cores and 300 MB on the disk. GitHub's computers
+whole kernel, so it takes about 4 minutes on four cores and 300 MB on the disk. GitHub's computers
 build everything, tests included, in 3 minutes on Linux and 6 on Windows.
 
 ```bash
