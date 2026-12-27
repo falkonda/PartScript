@@ -44,7 +44,7 @@ Usual values for a 0.4 mm nozzle; the first print decides.
 
 ## If something is missing
 
-- `kern` is not found: say so, and build it as the README of PartScript describes. Do not switch to
+- `kern` is not found: say so, and install it as the README of PartScript describes. Do not switch to
   another CAD program without saying it.
 - An operation fails although the script is right: build that part in another way, for example
   round the 2D outline before `extrude` instead of the edges after it, and do rounds last.

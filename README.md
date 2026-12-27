@@ -29,19 +29,21 @@ The script for the gearbox in the picture is [examples/gearbox.kern](examples/ge
 
 ## Install
 
-You need [Rust](https://rustup.rs), git and bash (on Windows: Git Bash). The first build compiles the
-whole kernel, so it takes about 4 minutes on four cores and 300 MB on the disk. GitHub's computers
-build everything, tests included, in 3 minutes on Linux and 6 on Windows.
+Download the file for your computer from [Releases](https://github.com/falkonda/PartScript/releases/latest)
+and unpack it. There is nothing to install: the folder holds the program `kern` (`kern.exe` on Windows),
+the examples and the language guide.
 
-```bash
-git clone https://github.com/falkonda/PartScript.git && cd PartScript
-```
-```bash
-./kernel/setup.sh
-```
-```bash
-cargo install --locked --path crates/kern-cli
-```
+| Computer | File |
+|---|---|
+| Linux, since 2022 | `partscript-linux-x64.tar.gz`, or `linux-arm64` for ARM |
+| Windows | `partscript-windows-x64.zip` |
+| Mac with Apple chip | `partscript-macos-arm64.tar.gz` |
+
+The files are not signed, so Windows and macOS warn at the first start. On a Mac, run
+`xattr -d com.apple.quarantine kern` in the folder once. On Windows, choose "More info", then "Run anyway".
+
+Open a terminal in the folder. Write `./kern` instead of `kern`, or put the program into a folder of your
+`PATH`; an AI needs the second.
 
 Try it:
 
@@ -120,10 +122,25 @@ surface isn't closed, you get an error and no file.
 - `overlap` of two bodies that are almost, but not quite, the same can say 0.
 - `hull` works on 2D outlines, not on solids.
 - STEP is the only format that it reads bodies from.
-- There is no program to download yet: you build it yourself.
+- There is no download for Macs with an Intel chip: [build it yourself](#build-it-yourself).
 - Parts with hundreds of rounded edges take seconds, because rounds and chamfers are slow. `dist`
   between bodies with hundreds of curved faces, such as gears, takes seconds too.
 - The language is new, and names may still change before version 1.
+
+## Build it yourself
+
+You need [Rust](https://rustup.rs), git and bash (on Windows: Git Bash). The first build compiles the
+whole kernel, so it takes about 4 minutes on four cores and 300 MB on the disk.
+
+```bash
+git clone https://github.com/falkonda/PartScript.git && cd PartScript
+```
+```bash
+./kernel/setup.sh
+```
+```bash
+cargo install --locked --path crates/kern-cli
+```
 
 ## What is where
 
