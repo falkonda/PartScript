@@ -7,6 +7,7 @@ use crate::engine::{Cache, Engine, Stats};
 use crate::eval::{Around, Eval, ExportJob, Limits, Piece};
 use crate::exec::{Fail, Val};
 use crate::kernel::{Cancel, Ctx, ErrorKind, Format, Kernel, Part};
+use crate::sheet::Paper;
 use crate::rounded;
 use crate::sig::Words;
 use crate::talk::{Talk, Whole};
@@ -75,7 +76,7 @@ impl<B> fmt::Display for Report<B> {
 
 /// `None` for an unknown file type.
 pub fn format_of(file: &str) -> Option<Format> {
-    match file.rsplit_once('.')?.1.to_ascii_lowercase().as_str() { "step" | "stp" => Some(Format::Step), "stl" => Some(Format::Stl), "3mf" => Some(Format::ThreeMf), "png" => Some(Format::Png), _ => None }
+    match file.rsplit_once('.')?.1.to_ascii_lowercase().as_str() { "step" | "stp" => Some(Format::Step), "stl" => Some(Format::Stl), "3mf" => Some(Format::ThreeMf), "png" => Some(Format::Png), "pdf" => Some(Format::Sheet(Paper::Pdf)), "svg" => Some(Format::Sheet(Paper::Svg)), "dxf" => Some(Format::Sheet(Paper::Dxf)), _ => None }
 }
 
 /// Runs scripts on one kernel and remembers results between runs. Scripts
@@ -250,17 +251,23 @@ fn export<K: Kernel>(report: &mut Report<K::Body>, ev: &Eval<'_, K>, opt: &Optio
     let (eng, jobs) = (&ev.eng, &ev.exports);
     let one = |e: &ExportJob| {
         let fail = |m: String, fix: Option<String>| Diag { fix, ..Diag::new(e.line, format!("export: {m}")) };
+        if let Some(bytes) = &e.ready { return Ok((ExportFile { name: e.file.clone(), bytes: bytes.clone(), path: None }, None)); }
         let bodies: Vec<Arc<Vec<K::Body>>> = e.parts.iter().filter_map(|(_, n)| match &eng.get(*n)?.val { Ok(Val::Body(b)) => Some(b.clone()), Ok(_) | Err(Fail::Op { .. } | Fail::Input | Fail::Cancelled) => None }).collect();
         if bodies.len() != e.parts.len() { return Err(fail("a body is missing".into(), None)); }
         let parts: Vec<Part<'_, K::Body>> = e.parts.iter().zip(&bodies).map(|((name, _), b)| Part { name, bodies: b }).collect();
         let Some(format) = format_of(&e.file) else { return Err(fail("unknown file type".into(), None)) };
         let cx = Ctx::new(0, eng.cancel.clone());
         let bytes = eng.kernel().write(&cx, format, &parts).map_err(|k| if k.kind == ErrorKind::Cancelled { Diag::new(0, "cancelled") } else { fail(k.message, k.hint) })?;
-        Ok(ExportFile { name: e.file.clone(), bytes, path: None })
+        // The other formats are compared with the exact body and never hold a broken one.
+        let flaw = if format != Format::Step { None } else {
+            parts.iter().flat_map(|p| p.bodies.iter()).collect::<Vec<_>>().par_iter().filter_map(|b| eng.kernel().check(b).ok().filter(|v| !v.is_empty())).find_first(|_| true)
+        };
+        let warn = flaw.map(|v| Diag::new(e.line, format!("export: {} holds an INVALID body: {}", e.file, v.join("; "))).fix("other programs may not read it: show the bodies to find the step that breaks, and build that one another way"));
+        Ok((ExportFile { name: e.file.clone(), bytes, path: None }, warn))
     };
-    let made: Vec<Result<ExportFile, Diag>> = eng.in_pool(|| jobs.par_iter().map(one).collect());
+    let made: Vec<Result<(ExportFile, Option<Diag>), Diag>> = eng.in_pool(|| jobs.par_iter().map(one).collect());
     let mut files = vec![];
-    for m in made { match m { Ok(f) => files.push(f), Err(d) => report.errors.push(d) } }
+    for m in made { match m { Ok((f, w)) => { files.push(f); report.warnings.extend(w); } Err(d) => report.errors.push(d) } }
     if !report.errors.is_empty() { report.errors.dedup(); return; }
     if let Some(dir) = &opt.export_dir {
         for (f, e) in files.iter_mut().zip(&ev.exports) {

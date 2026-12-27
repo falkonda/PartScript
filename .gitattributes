@@ -2,3 +2,4 @@
 * text=auto eol=lf
 # Applied byte for byte to the kernel.
 *.patch -text
+*.ttf binary

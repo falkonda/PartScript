@@ -40,12 +40,12 @@ impl Host {
 
     /// The files that the script names.
     fn inputs(&self, src: &str) -> BTreeMap<String, Arc<[u8]>> {
-        if !src.contains("load") && !src.contains("table") { return BTreeMap::new(); }
+        if !["load", "table", "font"].iter().any(|w| src.contains(w)) { return BTreeMap::new(); }
         let files = std::fs::read_dir(Self::folder(&self.inputs)).into_iter().flatten().flatten();
         files.filter_map(|f| {
             let name = f.file_name().into_string().ok()?;
             let end = name.rsplit_once('.')?.1.to_ascii_lowercase();
-            if !matches!(end.as_str(), "step" | "stp" | "csv" | "tsv" | "txt") || !src.contains(&name) { return None; }
+            if !matches!(end.as_str(), "step" | "stp" | "csv" | "tsv" | "txt" | "ttf" | "dxf" | "svg") || !src.contains(&name) { return None; }
             Some((name, std::fs::read(f.path()).ok()?.into()))
         }).collect()
     }

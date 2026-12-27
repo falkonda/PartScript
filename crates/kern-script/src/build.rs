@@ -4,6 +4,7 @@ use crate::ast::{BinOp, Name};
 use crate::diag::{Diag, num, point};
 use crate::eval::{Ev, Eval, Halt, err};
 use crate::exec::{Fail, is_length, one_plane};
+use crate::drawing;
 use crate::flat;
 use crate::graph::{Field, HolePoint, HoleSpec, Op};
 use crate::hash::Hasher;
@@ -12,6 +13,8 @@ use crate::kernel::{Bend, BoolOp, EdgeInfo, EdgeKind, Kernel, Origin, Profile};
 use crate::select::{CORNERS, Ids, Sel, Topo, What, Word, axis, pick};
 use crate::shape::{self, Bad, Elem};
 use crate::sig::{Sig, Slot, Ty};
+use crate::stock::{self, Size, Thread};
+use crate::text::{self, Align};
 use crate::table;
 use crate::trim::{self, Corner, Cut};
 use crate::value::*;
@@ -400,6 +403,24 @@ impl<K: Kernel> Eval<'_, K> {
         }
     }
 
+    /// Outlines with their holes as a shape, or a list of them.
+    fn regions(&mut self, line: u32, frame: Frame, parts: Vec<(flat::Loop, Vec<flat::Loop>)>) -> Ev<Value> {
+        self.charge(line, parts.iter().map(|(o, i)| o.len() + i.iter().map(Vec::len).sum::<usize>()).sum())?;
+        let mut v: Vec<Value> = parts.into_iter().map(|(outer, holes)| Value::Shape(Arc::new(Profile { frame, outer, holes }))).collect();
+        if v.len() == 1 { Ok(v.swap_remove(0)) } else { self.list(line, v) }
+    }
+
+    /// The outlines of 2D shapes under a name each, all in the plane of the first one.
+    pub(crate) fn flat_parts(&mut self, line: u32, parts: Vec<(String, Value)>) -> Ev<Vec<drawing::Named>> {
+        let mut frame = None;
+        parts.into_iter().map(|(name, v)| {
+            if v.ty().meets(Ty::BODY) { return err(line, "bodies and 2D shapes don't go into one file", "export them one by one"); }
+            let shapes = self.shapes(line, v, "what to export")?;
+            let loops = shapes.iter().map(|p| bad(line, shape::in_frame(p, frame.get_or_insert(p.frame)))).collect::<Ev<_>>()?;
+            Ok((name, loops))
+        }).collect()
+    }
+
     /// The same for 2D shapes in one plane. What falls apart is a list of shapes.
     fn combine_flat(&mut self, line: u32, op: BinOp, a: Value, b: Value) -> Ev<Value> {
         let kind = match op {
@@ -503,6 +524,48 @@ impl<K: Kernel> Eval<'_, K> {
 
     fn body(&mut self, line: u32, op: Op) -> Ev<Value> { Ok(Value::Body(self.push(line, op, vec![])?)) }
     fn shape(&self, line: u32, p: Result<Profile, Bad>) -> Ev<Value> { Ok(Value::Shape(Arc::new(bad(line, p)?))) }
+
+    /// An argument that is True or False.
+    fn switch(&mut self, line: u32, b: &mut Bound, name: &str) -> Ev<bool> {
+        Ok(match b.take(name) { Some(v) => matches!(self.settle(line, v)?, Value::Bool(true)), None => false })
+    }
+
+    /// `size="M8"`
+    fn size(&mut self, line: u32, b: &mut Bound, how: &str) -> Ev<(&'static Size, f64)> {
+        match b.take("size") { Some(Value::Str(n)) => bad(line, stock::named(&n)), _ => err(line, format!("{} needs a size", b.sig.name), how) }
+    }
+
+    /// A half section `[radius, height]` turned about z.
+    fn lathe(&mut self, line: u32, half: &[[f64; 2]]) -> Ev<NodeId> {
+        self.push(line, Op::Revolve { profile: Arc::new(stock::turned(half)), origin: Vec3::ZERO, axis: Vec3::Z, angle: TAU }, vec![])
+    }
+
+    /// Cuts the groove of a thread into a body.
+    fn threaded(&mut self, line: u32, b: NodeId, t: &Thread, from: f64, to: f64) -> Ev<NodeId> {
+        let (profile, path) = t.groove(from, to);
+        let groove = self.push(line, Op::Sweep { profile: Arc::new(profile), path: Arc::new(path) }, vec![])?;
+        self.boolean(line, BoolOp::Difference, vec![b, groove])
+    }
+
+    /// Pieces of a threaded rod that stand on each other from `from` to `to`, `turns` high each and
+    /// the last one as high as is left. One long groove would take the kernel far longer.
+    fn rods(&mut self, line: u32, t: &Thread, from: f64, to: f64) -> Ev<Vec<NodeId>> {
+        let (n, step) = stock::pieces((to - from) / t.pitch);
+        let step = step * t.pitch;
+        self.charge(line, 10 * n)?;
+        let mut all = vec![];
+        for i in 0..n {
+            let (a, b) = (from + i as f64 * step, if i + 1 == n { to } else { from + (i + 1) as f64 * step });
+            let core = self.lathe(line, &[[0.0, a], [t.r, a], [t.r, b], [0.0, b]])?;
+            all.push(self.threaded(line, core, t, a - t.pitch, b + t.pitch)?);
+        }
+        Ok(all)
+    }
+
+    fn joined(&mut self, line: u32, all: Vec<NodeId>) -> Ev<NodeId> {
+        if let [one] = all[..] { return Ok(one); }
+        self.boolean(line, BoolOp::Union, all)
+    }
 
     fn copies(&mut self, line: u32, v: Value, what: &str) -> Ev<i64> {
         let n = self.whole(line, v, what)?;
@@ -643,6 +706,130 @@ impl<K: Kernel> Eval<'_, K> {
                 let outer = bad(line, hull::hull(&loops, &flat))?;
                 Ok(Value::Shape(Arc::new(Profile { frame, outer, holes: vec![] })))
             }
+            "text" => {
+                let Some(Value::Str(t)) = b.take("text") else { return err(line, "text needs what to write", "text(\"M8\",10)") };
+                let h = self.length(line, b, "h")?;
+                let font = match b.take("font") { Some(Value::Str(n)) => Some(self.input(line, &n)?), _ => None };
+                let align = match b.take("align") {
+                    Some(Value::Str(a)) => match &*a { "left" => Align::Left, "center" => Align::Center, "right" => Align::Right, a => return err(line, format!("there is no align \"{a}\""), "align=\"left\", \"center\" or \"right\"") },
+                    _ => Align::Center,
+                };
+                let gap = self.num_or(line, b, "gap", 0.0)?;
+                self.charge(line, 100 * t.len())?;
+                let parts = bad(line, text::outlines(&t, h, font.as_deref(), align, gap))?;
+                self.regions(line, Frame::WORLD, parts)
+            }
+            "gear" => {
+                let m = self.length(line, b, "m")?;
+                let v = b.take("z").unwrap_or(Value::None);
+                let z = self.whole(line, v, "z")?;
+                let angle = self.num_or(line, b, "angle", 20.0)?;
+                let (inner, gap) = (self.switch(line, b, "inner")?, self.num_or(line, b, "gap", 0.0)?);
+                let teeth = usize::try_from(z).unwrap_or(0);
+                self.charge(line, 30 * teeth.min(1000))?;
+                let p = bad(line, stock::gear(m, teeth, angle, inner, gap))?;
+                if !inner && teeth < stock::fewest(angle) && angle < 25.0 { self.hint(line, format!("gear: with {z} teeth and an angle of {} the feet of the teeth can jam in a large gear", num(angle)), format!("use {} teeth or more, or angle=25 for both gears", stock::fewest(angle))); }
+                Ok(Value::Shape(Arc::new(p)))
+            }
+            "thread" => {
+                let (inner, gap) = (self.switch(line, b, "inner")?, self.num_or(line, b, "gap", 0.0)?);
+                let given = self.opt_num(line, b, "pitch")?;
+                let (d, pitch) = match b.take("size") {
+                    Some(Value::Str(n)) => { let (s, p) = bad(line, stock::named(&n))?; (s.d, given.unwrap_or(p)) }
+                    Some(v) => {
+                        let d = self.number(line, v, "size")?;
+                        let d = self.positive(line, d, "size")?;
+                        let Some(p) = given else { return err(line, "a thread given by its diameter needs a pitch", "thread(30,10,pitch=2), or a size such as thread(\"M8\",20)") };
+                        (d, p)
+                    }
+                    None => return err(line, "thread needs a size", "thread(\"M8\",20)"),
+                };
+                let h = self.length(line, b, "h")?;
+                let t = bad(line, Thread::new(d, pitch, inner, gap))?;
+                let all = self.rods(line, &t, 0.0, h)?;
+                Ok(Value::Body(self.joined(line, all)?))
+            }
+            "screw" => {
+                let (s, pitch) = self.size(line, b, "screw(\"M4\",16)")?;
+                let length = self.length(line, b, "length")?;
+                let head = match b.take("head") { Some(Value::Str(n)) => n.to_string(), _ => "socket".into() };
+                let plain = self.switch(line, b, "plain")?;
+                let t = bad(line, Thread::new(s.d, pitch, false, 0.0))?;
+                let r = s.d / 2.0;
+                // The shaft hangs down from z=0, where the head rests; a flat head ends there. A point
+                // thinner than the core of the thread leads it in. The thread starts on a flat step,
+                // because the kernel can't cut its flanks with a cone reliably.
+                let c = (0.75 * pitch).min(length / 4.0);
+                let point = t.root() - 0.04 * r;
+                let tip = [[0.0, -length], [point - 0.5 * c, -length], [point, 0.5 * c - length], [point, c - length]];
+                // The thread runs out below the head. If it is long, its lower part is put on as rods.
+                let end = if head == "flat" { -(s.flat.map_or(0.0, |f| f[0]) - s.d) / 2.0 } else { 0.0 } - pitch;
+                if !plain && end - pitch <= -length { return err(line, format!("a length of {} leaves no room for the thread", num(length)), "use a longer screw, or plain=True"); }
+                let (n, step) = stock::pieces((end - c + length) / pitch);
+                let low = c - length + if plain { 0.0 } else { (n - 1) as f64 * step * pitch };
+                let long = low > c - length;
+                let mut half = if long { vec![[0.0, low]] } else { tip.to_vec() };
+                half.push([r, low]);
+                let (top, key) = match head.as_str() {
+                    "hex" => (s.hex[1], None),
+                    "socket" => (s.d, Some((s.socket[1], s.socket[2]))),
+                    "flat" => {
+                        let Some([dk, key, deep]) = s.flat else { return err(line, format!("there is no flat head for M{}", num(s.d)), "use head=\"socket\", or M3 to M12, M16 or M20") };
+                        let k = (dk - s.d) / 2.0;
+                        if length <= k + c { return err(line, format!("the head alone is {} long: the length of a flat head screw counts it", num(k)), "use a longer screw"); }
+                        half.extend([[r, -k], [dk / 2.0, 0.0]]);
+                        (0.0, Some((key, deep)))
+                    }
+                    _ => return err(line, format!("there is no head \"{head}\""), "head=\"socket\", \"hex\" or \"flat\""),
+                };
+                match head.as_str() { "socket" => half.extend([[r, 0.0], [s.socket[0] / 2.0, 0.0], [s.socket[0] / 2.0, top]]), "hex" => half.push([r, 0.0]), _ => {} }
+                half.push([0.0, if head == "hex" { 0.0 } else { top }]);
+                let mut body = self.lathe(line, &half)?;
+                if head == "hex" {
+                    let across = bad(line, shape::ngon(6, s.hex[0] / 3f64.sqrt()))?;
+                    let cap = self.push(line, Op::Extrude { profile: Arc::new(across), dir: Vec3::Z * top }, vec![])?;
+                    body = self.boolean(line, BoolOp::Union, vec![body, cap])?;
+                }
+                if let Some((key, deep)) = key {
+                    let p = bad(line, shape::ngon(6, key / 3f64.sqrt()))?;
+                    let p = Profile { frame: at_frame(Vec3::Z * (top - deep)), ..p };
+                    let hole = self.push(line, Op::Extrude { profile: Arc::new(p), dir: Vec3::Z * deep }, vec![])?;
+                    body = self.boolean(line, BoolOp::Difference, vec![body, hole])?;
+                }
+                if !plain {
+                    body = self.threaded(line, body, &t, if long { low - pitch } else { -length - pitch }, end)?;
+                    if long {
+                        let mut all = vec![body];
+                        all.extend(self.rods(line, &t, c - length, low)?);
+                        let mut half = tip.to_vec();
+                        half.push([0.0, c - length]);
+                        all.push(self.lathe(line, &half)?);
+                        body = self.joined(line, all)?;
+                    }
+                }
+                Ok(Value::Body(body))
+            }
+            "nut" => {
+                let (s, pitch) = self.size(line, b, "nut(\"M4\")")?;
+                let (plain, gap) = (self.switch(line, b, "plain")?, self.num_or(line, b, "gap", 0.0)?);
+                let t = bad(line, Thread::new(s.d, pitch, true, gap))?;
+                let across = bad(line, shape::ngon(6, s.hex[0] / 3f64.sqrt()))?;
+                let block = self.push(line, Op::Extrude { profile: Arc::new(across), dir: Vec3::Z * s.nut }, vec![])?;
+                let bore = if plain { t.root() } else { t.r };
+                // Wider than the thread at both ends, so that a screw finds its way in. The thread is
+                // cut only between them: what reaches past its end the kernel can't cut reliably.
+                let (w, c) = (t.r + 0.06 * pitch, 0.4 * pitch);
+                let mut tool = self.lathe(line, &[[0.0, c], [bore, c], [bore, s.nut - c], [0.0, s.nut - c]])?;
+                if !plain { tool = self.threaded(line, tool, &t, c - pitch, s.nut - c + pitch)?; }
+                let mut ends = vec![block];
+                for (z, up) in [(0.0, 1.0), (s.nut, -1.0)] {
+                    let mut half = [[0.0, z], [w + c / 2.0, z], [w, z + up * c], [0.0, z + up * c]];
+                    if up < 0.0 { half.reverse(); }
+                    ends.push(self.lathe(line, &half)?);
+                }
+                let open = self.boolean(line, BoolOp::Difference, ends)?;
+                Ok(Value::Body(self.boolean(line, BoolOp::Difference, vec![open, tool])?))
+            }
             "path" => { let r = self.num_or(line, b, "r", 0.0)?; let e = self.elems(line, std::mem::take(&mut b.rest), "a point")?; Ok(Value::Path(Arc::new(bad(line, shape::path(&e, r))?))) }
             "arc" => {
                 let mid = self.opt_point(line, b, "mid", Vec3::ZERO)?;
@@ -678,6 +865,14 @@ impl<K: Kernel> Eval<'_, K> {
                 let Some(Value::Str(n)) = b.take("name") else { return err(line, "load needs a name", "load(\"motor.step\")") };
                 if table::is_name(&n) { return err(line, "load reads bodies", format!("table(\"{n}\") reads numbers")); }
                 let bytes = self.input(line, &n)?;
+                let layer = match b.take("layer") { Some(Value::Str(l)) => Some(l), _ => None };
+                if let Some(kind) = drawing::kind(&n) {
+                    self.charge(line, bytes.len() / 2)?;
+                    let d = bad(line, drawing::read(kind, &bytes, layer.as_deref()).map_err(|(m, f)| (format!("{n}: {m}"), f)))?;
+                    for m in d.notes { self.hint(line, format!("{n}: {m}"), "nothing to do if the part looks right".into()); }
+                    return self.regions(line, Frame::WORLD, d.shapes);
+                }
+                if layer.is_some() { return err(line, "layer= is for .dxf and .svg files", format!("load(\"{n}\")")); }
                 let mut h = Hasher::new("file");
                 h.bytes(&bytes);
                 self.body(line, Op::Load { digest: h.finish(), bytes })

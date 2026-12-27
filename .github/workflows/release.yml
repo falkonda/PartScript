@@ -1,0 +1,102 @@
+# Builds the program for downloads. A tag such as v0.2.0 puts them in a draft of a release, which a
+# person reads and publishes. Started by hand, or when this file changes, it only builds and tries them.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [.github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST: 1.100.1
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # On an old Ubuntu, so that it runs on every Linux since 2022 (glibc 2.35). With musl it would
+          # run on older ones too, but take 2.5 times as long.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x64 }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, name: linux-arm64 }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, name: windows-x64 }
+          - { os: macos-26, target: aarch64-apple-darwin, name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      # No C library to install first on Windows.
+      RUSTFLAGS: ${{ contains(matrix.target, 'windows') && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Install Rust
+        run: rustup toolchain install $RUST --profile minimal --no-self-update --target ${{ matrix.target }} && rustup default $RUST
+      - name: Get the kernel
+        run: ./kernel/setup.sh
+      - name: Build
+        run: cargo build --release --locked -p kern-cli --target ${{ matrix.target }}
+      # The folder holds the licences, and the skill and the examples that the readme speaks of.
+      - name: Pack
+        run: |
+          d=partscript-${{ matrix.name }}
+          mkdir -p "out/$d/kernel" "out/$d/docs"
+          cp target/${{ matrix.target }}/release/kern* "out/$d/"
+          rm -f "out/$d"/*.d "out/$d"/*.pdb
+          cp -r README.md LICENSE NOTICE examples skill "out/$d/"
+          cp kernel/README.md kernel/LICENSE-LGPL-2.1.txt kernel/OCCT_LGPL_EXCEPTION.txt "out/$d/kernel/"
+          cp crates/kern-script/font/LICENSE-DejaVu.txt "out/$d/"
+          cp docs/LANGUAGE*.md "out/$d/docs/"
+          cd out
+          if [ "$RUNNER_OS" = Windows ]; then 7z a -bso0 "$d.zip" "$d"; else tar czf "$d.tar.gz" "$d"; fi
+      - name: Try what was packed
+        run: |
+          mkdir try && cd try
+          if [ "$RUNNER_OS" = Windows ]; then 7z x -bso0 ../out/*.zip; else tar xzf ../out/*.tar.gz; fi
+          cd partscript-*
+          for f in examples/*.kern; do ./kern run --time --out . "$f"; done
+          ls -l gearbox-assembled.step enclosure.step plate.step
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            out/*.zip
+            out/*.tar.gz
+          if-no-files-found: error
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: files
+          merge-multiple: true
+      - run: |
+          (cd files && sha256sum -- * > ../SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" files/* SHA256SUMS --draft --verify-tag --generate-notes --title "PartScript ${GITHUB_REF_NAME#v}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

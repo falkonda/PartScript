@@ -19,6 +19,7 @@ item.box() list
 item.name(to:str=) str/same
 item.beside(other:item,gap:num=) same
 item.drop() +none
+!nut(name:str) item
 "));
 
 #[derive(Default)]
@@ -37,7 +38,7 @@ impl World for Shelf {
         let bare = c.is_bare();
         let Some(Datum::Thing(Thing { kind: ITEM, id })) = c.on else {
             return Ok(match c.word() {
-                "item" => {
+                "item" | "nut" => {
                     let n = text(c.take("name")).unwrap();
                     item(self.items.iter().position(|i| i.0 == n).ok_or((format!("there is no item {n}"), "look at items()".to_string()))?)
                 }
@@ -138,9 +139,17 @@ fn mistakes_get_the_usual_help() {
 #[test]
 fn without_a_host_the_words_are_unknown() {
     assert_eq!(errors("item(\"jar\")").len(), 1);
-    assert_eq!(WORDS.added(), ["item", "items", "put", "shelf", ".items", ".front", ".at", ".box", ".name", ".beside", ".drop"]);
+    assert_eq!(WORDS.added(), ["item", "items", "put", "shelf", ".items", ".front", ".at", ".box", ".name", ".beside", ".drop", "nut"]);
 }
 
 #[test]
 #[should_panic(expected = "`box` is there twice")]
 fn a_word_of_the_language_cannot_be_replaced() { Words::new(&[], "box(w:num) num"); }
+
+/// So that the language can get new words without breaking a host that has them already.
+#[test]
+fn a_word_can_take_the_place_of_one_of_the_language() {
+    let (w, r) = go("nut(\"jar\").at(3,4)\nb=nut(\"M4\")");
+    assert!(r.to_string().contains("there is no item M4"), "{r}");
+    assert_eq!(w.calls[0], "nut");
+}

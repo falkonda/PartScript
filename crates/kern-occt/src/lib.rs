@@ -16,6 +16,7 @@ mod measure;
 mod miss;
 mod profile;
 pub mod show;
+mod sheet;
 mod spline;
 mod sweep;
 mod tilt;

@@ -28,7 +28,8 @@ b: volume 49417.3, area 15569.8, box [-40,-30,0]..[40,30,30], 27 faces, 46 edges
 the middle with `center=True`. `axis=X` lays them along x (not boxes), from x=0 or centred.
 `box([x,y,z],[x,y,z])` between corners. `sphere(r)` `torus(ring,tube,axis=)`: centred at the origin.
 `d=` works for `r=`. `a+b` joins, `a-b` cuts, `a&b` keeps the common part; the right side may be a
-list. Bodies may just touch: add no tiny overlaps. `load("x.step")`;
+list. Bodies may just touch: add no tiny overlaps. `load("x.step")`,
+or 2D shapes from `load("x.dxf",layer="cut")` or `.svg`; `export(shape,"x.dxf")` writes them;
 `table("x.csv")` gives rows of numbers for `at=` and loops.
 
 **2D**, around the origin in xy: `rect(w,h,r=)` or between corners `rect([x,y],[x,y])`,
@@ -40,6 +41,10 @@ here too, exact and faster than on upright edges of a body; a wall is `s-s.offse
 height, `.sweep(path)`, `loft(s,t.at(0,0,9),...,ruled=True)`. Paths: `path([x,y,z],...,r=)`
 `helix(r,pitch,turns)`. Among the points of `poly` and `path`: `arc([mid],[end])`
 `arc([end],r=5)` `spline([x,y],...)`, and `arc([end])`, which goes on smoothly.
+
+**Ready-made** `thread("M8",h)` (`inner=True,gap=0.1` to cut a hole with, exactly as deep), `screw("M4",16,head="hex")`
+(or `"socket"`, `"flat"`; hangs down from z=0), `nut("M4")`, and in 2D `gear(module,teeth)`
+and `text("M8\nmax",h)`, capitals `h` high, centred or `align="left"`, `font="x.ttf"`: a list of shapes.
 
 **Moving** `.at(x,y,z)` by that much; `.at(points,z=)` copies, a list. `.rotate(axis,deg,at=)`
 `.mirror(normal,at=)` `.scale(k)` `.around(n,deg=)` copies about z. `.on(b,top)` puts z=0 on
@@ -87,6 +92,7 @@ export([case,wheel],"set.step")
 ```
 
 End with the body on a line of its own, which shows size and validity, and the export: `.step`,
-`.stl` for printing, `.3mf` for several parts to print, or `.png`, a picture from four sides. After an
+`.stl` for printing, `.3mf` for several parts to print, `.png`, a picture from four sides, or `.pdf`, a drawing
+with three views, hidden lines, overall sizes and hole diameters (`.svg` and `.dxf` of bodies give it too). After an
 error only the named line needs a change. Later scripts can use the variables of earlier ones that
 had no error.
