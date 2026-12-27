@@ -186,7 +186,7 @@ body|shape|path|list.scale(k:num,at:list=) same
 body|shape|list.on(place:body|plane|pick,*sel:sel,by:sel=,gap:num=) same
 body|shape|list.around(n:num,axis:list=,deg:num=,at:list=) list
 
-shape|list.extrude(h:num|list,center:bool=) body
+shape|list.extrude(h:num|list,center:bool=,twist:num=,at:list=) body
 shape|list.revolve(deg:num=,axis:list=,at:list=) body
 shape|list|path.sweep(path:path|list|shape) body
 

@@ -162,7 +162,7 @@ bodies.
 
 | Method | Result |
 |---|---|
-| `.extrude(h)` | straight up; `-h` goes the other way, `center=True` half each way, `[x,y,z]` slanted |
+| `.extrude(h)` | straight up; `-h` goes the other way, `center=True` half each way, `[x,y,z]` slanted. `twist=deg` turns it on the way up about its middle or `at=[x,y]`, for spiral vases and helical gears |
 | `.revolve(deg=,axis=,at=)` | about z: draw x as the radius and y as the height. With `axis=Y` it turns about an axis in its plane |
 | `.sweep(path)` | the shape, drawn flat around the origin or where the path starts, is put square to that start; `path.sweep(shape)` is the same |
 | `.fillet(r,sel...)` | rounds corners; all of them if no selector is given |
@@ -180,6 +180,7 @@ corner stays sharp, or becomes round if the moved sides would meet only far out 
 p=rect(40,20,r=3)-circle(4)-[circle(1.5).at(x,0) for x in [-15,15]]
 plate=p.extrude(5)
 shaft=(circle(6)&rect(12,9)).extrude(30)
+helical=gear(2,20).extrude(12,twist=15)
 cross=(rect(30,8)+rect(8,30)-circle(2)).extrude(4)
 cup=poly([0,0],[20,0],[25,30],[23,30],[18,2],[0,2]).revolve()
 pipe=(circle(5)-circle(4)).sweep(path([0,0,0],[0,0,40],[50,0,40],r=10))
