@@ -13,10 +13,10 @@ scripts end by writing a file.
 | Part | kern | CadQuery | OpenSCAD |
 |---|---:|---:|---:|
 | bracket | 96 | 168 | 157 |
-| elbow | 91 | 169 | 198 |
+| elbow | 91 | 158 | 198 |
 | enclosure | 106 | 201 | 240 |
-| flange | 64 | 131 | 115 |
-| funnel | 38 | 76 | 104 |
+| flange | 64 | 132 | 115 |
+| funnel | 38 | 99 | 104 |
 | heatsink | 61 | 103 | 111 |
 | knob | 63 | 137 | 141 |
 | nut | 63 | 103 | 146 |
@@ -24,16 +24,19 @@ scripts end by writing a file.
 | pulley | 76 | 157 | 110 |
 | shaft | 88 | 173 | 133 |
 | spacer | 36 | 55 | 83 |
-| **together** | **841** | **1,584** | **1,672** |
+| **together** | **841** | **1,597** | **1,672** |
 
 That is 53 % of CadQuery and 50 % of OpenSCAD.
 
 - Counted with OpenAI's `o200k_base`. Other models split text differently.
-- This compares only the length. We ran the `kern` scripts but not the others, because neither
-  program was installed.
+- All 36 scripts run, checked on 27 December 2026 with CadQuery 2.8.0 and OpenSCAD 2021.01. The volumes from `kern`
+  and CadQuery agree to a millionth, except at the pulley: there `kern` has 42,000.947, CadQuery 42,001.830,
+  and a calculation without either 42,000.949. OpenSCAD makes flat pieces out of round faces, so it is up to 0.2 % off.
+- Until then we had not run the others, and seven of them were wrong: five in CadQuery and two in
+  OpenSCAD. They are mended, which changed the sum for CadQuery from 1,584 to 1,597.
 - A model has to read the guide (`LANGUAGE-LLM.md`, 1,643 tokens) once per conversation, while
-  it knows CadQuery and OpenSCAD from its training. With 62 tokens saved per part, the guide
-  has paid for itself after 27 parts of this size. Longer parts save more.
+  it knows CadQuery and OpenSCAD from its training. With 63 tokens saved per part, the guide
+  has paid for itself after 26 parts of this size. Longer parts save more.
 
 ## Time
 
@@ -44,6 +47,36 @@ Starting it takes 2 to 3 ms of that. While other work keeps all cores busy, all 
 
 A larger part, a link with ribs (99 faces, test `a_link_with_ribs`), takes 1.4 to 2.4 s on the busy
 machine. Nine tenths of that go into its rounds and chamfers, which are slow in the port.
+
+## Hard shapes
+
+On 27 December 2026 we drew fifteen shapes that are hard on a kernel, with `kern` (OCCT-Rust a800f27 and
+the changes in `kernel/patches`) and with build123d 0.15.0, which uses Open CASCADE 7.9. We chose
+them to find weak spots, so this says nothing about usual parts.
+
+| Shape | kern | build123d |
+|---|---|---|
+| Plate with 576 holes | yes | yes |
+| Bolt M8 with a real thread | yes | yes |
+| Twisted vase of nine hexagons, hollowed | yes | yes |
+| Block with holes, its upright edges rounded last | yes | yes |
+| Ball cut flat, bored across | no | yes |
+| Round where a thinner pipe meets a thicker one | no | yes |
+| Round where two equal pipes cross | no | yes |
+| All edges of two boxes and a cylinder, at once | no | yes |
+| All edges of a square bar with a bend | no | yes |
+| Foot of a loft from a rectangle to a circle, rounded | no | yes |
+| Foot of a bottle from four outlines, rounded | no | yes |
+| Fan: round between twisted blades and hub | no | yes |
+| Loft from a rectangle to a circle, hollowed | no | no |
+| The same from a rounded rectangle | no | no |
+| Bottle, hollowed | no | no |
+| **together** | **4** | **12** |
+
+Each "no" is an error that names the line. None of them gave a wrong body without saying so. The twelve small
+parts above went the other way: CadQuery, on the same kernel as build123d, left the elbow full although its
+bore was cut, made the funnel an open skin and could not hollow the enclosure after its lower edge was rounded.
+`kern` gets all three right as they stand there, so the scripts for CadQuery take a way round.
 
 ## A model that has never seen it
 

@@ -1,7 +1,7 @@
 $fn = 64;
 module pipe(r) {
     cylinder(r = r, h = 30.01);
-    translate([30, 0, 30]) rotate([90, 0, 180]) rotate_extrude(angle = 90) translate([-30, 0]) circle(r);
+    translate([30, 0, 30]) rotate([90, -90, 0]) rotate_extrude(angle = 90) translate([30, 0]) circle(r);
     translate([30, 0, 60]) rotate([0, 90, 0]) cylinder(r = r, h = 50);
 }
 module flange() difference() {
