@@ -30,8 +30,8 @@ The script for the gearbox in the picture is [examples/gearbox.kern](examples/ge
 ## Install
 
 You need [Rust](https://rustup.rs), git and bash (on Windows: Git Bash). The first build compiles the
-whole kernel, so it takes a few minutes. GitHub's computers build everything, tests included, in 3
-minutes on Linux and 6 on Windows.
+whole kernel, so it takes about 4 minutes on four cores and 300 MB on the disk. GitHub's computers
+build everything, tests included, in 3 minutes on Linux and 6 on Windows.
 
 ```bash
 git clone https://github.com/falkonda/PartScript.git && cd PartScript
@@ -74,11 +74,11 @@ We wrote the same twelve small parts in three languages, each as short as good s
 | | Tokens | |
 |---|---:|---|
 | PartScript | 841 | |
-| CadQuery | 1,584 | 1.9 times as many |
+| CadQuery | 1,597 | 1.9 times as many |
 | OpenSCAD | 1,672 | 2.0 times as many |
 
 Models already know the other two languages, but they have to read our guide first. That costs about
-1,640 tokens once in each conversation, so PartScript starts to save tokens after about 27 parts of
+1,640 tokens once in each conversation, so PartScript starts to save tokens after about 26 parts of
 this size, or fewer large ones.
 
 Claude Haiku 5.5, a small model that had never seen the language, got 224 of 234 attempts right. An
@@ -100,10 +100,14 @@ surface isn't closed, you get an error and no file.
 
 ## What it cannot do yet
 
-- There are no sketches with constraints, no ready-made command for threads and no assemblies with
-  joints.
+- There are no sketches with constraints and no assemblies with joints.
+- There are no ready-made threads, gears or screws. You can draw a thread with `helix` and `.sweep`.
+- There is no text, no round with a changing radius and no twisted extrusion.
+- Some rounds fail with an error: where two pipes meet, on lofts and at the foot of twisted blades. So does a
+  wall inside many lofts. [Which ones](docs/LANGUAGE-MEASURED.md#hard-shapes).
 - `hull` works on 2D outlines, not on solids.
-- STEP is the only CAD format it reads. It can't read DXF or SVG yet.
+- STEP is the only CAD format it reads. It can't read or write DXF or SVG yet.
+- There is no program to download yet: you build it yourself.
 - Parts with hundreds of rounded edges take seconds, because rounds and chamfers are slow. `dist`
   between bodies with hundreds of curved faces, such as gears, takes seconds too.
 - The language is new, and names may still change before version 1.
