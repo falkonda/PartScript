@@ -80,6 +80,9 @@ fn facets(all: Vec<Sel<Feat>>) -> Sel<Feat> {
     Sel::And(groups.into_iter().map(|(_, mut v)| if v.len() == 1 { v.swap_remove(0) } else { Sel::Or(v) }).collect())
 }
 
+/// Ten turns.
+const MAX_TWIST: f64 = 3600.0;
+
 /// Where `on` puts something: the faces, the own face that comes to lie there, and how far off.
 struct Seat { sel: Sel<Ids>, by: Option<Sel<Feat>>, gap: f64, text: Arc<str> }
 
@@ -1210,7 +1213,24 @@ impl<K: Kernel> Eval<'_, K> {
                 if dir.dot(p.frame.z()).abs() < tol::LINEAR { return err(line, "the extrusion has no height", "give a height, or a direction that leaves the shape's plane"); }
                 if !is_length(dir.norm()) { return err(line, "the extrusion is over the limit of 1e6 mm", "use mm"); }
                 let profile = if center { Arc::new(Profile { frame: p.frame.with_origin(p.frame.origin() - dir * 0.5), ..(**p).clone() }) } else { p.clone() };
-                self.body(line, Op::Extrude { profile, dir })
+                let twist = self.num_or(line, b, "twist", 0.0)?;
+                if twist == 0.0 { return self.body(line, Op::Extrude { profile, dir }); }
+                if !(twist.abs() <= MAX_TWIST) { return err(line, format!("a twist of {} degrees is too much", num(twist)), format!("use at most {MAX_TWIST}")); }
+                if dir.cross(p.frame.z()).norm() > 1e-9 * dir.norm() { return err(line, "a twisted extrusion goes straight up from the shape", "give the height as one number"); }
+                // The shape at every few degrees, and a smooth skin through all of them.
+                let n = (twist.abs() / 10.0).ceil().max(6.0) as usize;
+                self.charge(line, n)?;
+                let f = &profile.frame;
+                let axis = match b.take("at") { Some(v) => { let p = self.point(line, v, "at=")? - f.origin(); Vec2::new(p.dot(f.x()), p.dot(f.y())) } None => shape::middle(&profile.outer) };
+                let (outer, holes) = (shape::quartered(&profile.outer), profile.holes.iter().map(|h| shape::quartered(h)).collect::<Vec<_>>());
+                let profiles = (0..=n).map(|i| {
+                    let k = i as f64 / n as f64;
+                    let (s, c) = (twist * k).to_radians().sin_cos();
+                    let (x, y) = (f.x() * c + f.y() * s, f.y() * c - f.x() * s);
+                    let frame = Frame::new(f.origin() + (f.x() - x) * axis.x + (f.y() - y) * axis.y + dir * k, f.z(), x)?;
+                    Some(Arc::new(Profile { frame, outer: outer.clone(), holes: holes.clone() }))
+                }).collect::<Option<Vec<_>>>().ok_or(Halt::Poison)?;
+                self.body(line, Op::Loft { profiles, ruled: false })
             }
             "revolve" => {
                 let deg = self.num_or(line, b, "deg", 360.0)?;

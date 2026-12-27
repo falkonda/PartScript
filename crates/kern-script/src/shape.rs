@@ -382,6 +382,33 @@ pub fn transform_path(p: &Path, t: &Transform) -> Option<Path> {
     Some(Path { segs })
 }
 
+/// Centroid of what a loop encloses.
+pub fn middle(l: &[Seg2]) -> Point2 {
+    let p: Vec<Point2> = l.iter().flat_map(|s| if matches!(s, Seg2::Arc { .. } | Seg2::Circle { .. }) { (0..64).map(|i| crate::flat::point(s, f64::from(i) / 64.0)).collect() } else { crate::flat::rough(s) }).collect();
+    let (mut area, mut sum) = (0.0, Point2::ZERO);
+    for i in 0..p.len() {
+        let (a, b) = (p[i] - p[0], p[(i + 1) % p.len()] - p[0]);
+        area += a.cross(b);
+        sum = sum + (a + b) * a.cross(b);
+    }
+    if area.abs() < 1e-12 { return p.first().copied().unwrap_or_default(); }
+    let c = p[0] + sum * (1.0 / (3.0 * area));
+    // What is meant to be zero is zero.
+    let near = |x: f64| if x.abs() < 1e-9 { 0.0 } else { x };
+    Point2::new(near(c.x), near(c.y))
+}
+
+/// Full circles as four arcs. A turned copy then still shows where it begins.
+pub fn quartered(l: &[Seg2]) -> Vec<Seg2> {
+    l.iter().flat_map(|s| match s {
+        Seg2::Circle { center, r, ccw } => {
+            let d = [Vec2::new(*r, 0.0), Vec2::new(0.0, if *ccw { *r } else { -r }), Vec2::new(-r, 0.0), Vec2::new(0.0, if *ccw { -r } else { *r })];
+            (0..4).map(|i| Seg2::Arc { a: *center + d[i], b: *center + d[(i + 1) % 4], center: *center, ccw: *ccw }).collect()
+        }
+        s => vec![s.clone()],
+    }).collect()
+}
+
 /// The frame of a side of a part as you look at it: x to the right and y up, or for the
 /// top and bottom, x as in the model.
 pub fn face_frame(origin: Point3, normal: Vec3) -> Option<Frame> {

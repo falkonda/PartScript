@@ -594,12 +594,14 @@ pub fn loft(cx: &Ctx, p: &[Profile], ruled: bool) -> Res<Body> {
         turned.push(k < 0.0);
     }
     let straight = ruled || o.len() == 2;
+    // The same shape again and again, each time turned a little: they fit as they are.
+    let alike = p.windows(2).all(|w| w[0].outer == w[1].outer && w[0].holes == w[1].holes && w[0].frame.x().dot(w[1].frame.x()) > 0.96 && w[0].frame.z().dot(w[1].frame.z()) > 0.96);
     let s = guard(what, || {
         let mut sides = vec![];
         for l in 0..=holes {
             let mut m = ThruSections::new(false, straight, 1e-6);
-            let same = aligned(&o, l, &turned)?;
-            m.check_compatibility(same.is_none());
+            let same = if alike { None } else { aligned(&o, l, &turned)? };
+            m.check_compatibility(same.is_none() && !alike);
             let wires = match same { Some(w) => w, None => o.iter().zip(&turned).map(|(o, t)| { let w = o.wire(l)?; Ok(if *t { w.oriented(Orientation::Reversed) } else { w }) }).collect::<Res<_>>()? };
             for w in &wires { m.add_wire(w); }
             m.build().because(what)?;

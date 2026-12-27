@@ -63,3 +63,13 @@ fn holes_start_on_round_places_too() {
         assert!(r.ok() && r.output[0].1.starts_with("True True"), "{hole}: {r}");
     });
 }
+
+/// A twist keeps every level, so the volume stays that of the straight one.
+#[test]
+fn a_twisted_shape_keeps_its_volume() {
+    let cases = [("rect(20,20,r=3)", "30,twist=90"), ("rect(20,8)-circle(2)", "30,twist=-200"), ("rect(20,20)-circle(3).at(5,0)", "20,twist=45,center=True"), ("gear(2,20)", "12,twist=15"), ("circle(4).at(6,0)", "40,twist=720,at=[0,0]"), ("circle(4).at(6,0)", "10,twist=90"), ("circle(5)-ellipse(2,1)", "10,twist=90"), ("poly([0,0],[9,0],[0,9])", "20,twist=120"), ("circle(5)", "10,twist=30"), ("rect(20,20).on(YZ)", "10,twist=30")];
+    all(&cases, |(s, how)| {
+        let r = run(&format!("a={s}\nb=a.extrude({how})\nc=a.extrude({})\nprint(b.valid,abs(b.volume/c.volume-1)<2e-5,b.volume/c.volume-1)", how.split(',').next().unwrap()));
+        assert!(r.ok() && r.output[0].1.starts_with("True True"), "{s} {how}: {r}");
+    });
+}
