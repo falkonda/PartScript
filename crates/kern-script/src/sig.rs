@@ -24,6 +24,9 @@ impl Ty {
     pub const PICK: Ty = Ty(512);
     pub const PLANE: Ty = Ty(1024);
     pub const NONE: Ty = Ty(2048);
+    pub const SKETCH: Ty = Ty(4096);
+    /// A point, line, circle or arc of a sketch.
+    pub const MARK: Ty = Ty(8192);
     /// Also the kinds of things of a host, which have the bits from [`HOST`] on.
     pub const ANY: Ty = Ty(u32::MAX);
     pub const NEVER: Ty = Ty(0);
@@ -47,6 +50,8 @@ impl Ty {
                 "pick" => Ty::PICK,
                 "plane" => Ty::PLANE,
                 "none" => Ty::NONE,
+                "sketch" => Ty::SKETCH,
+                "mark" => Ty::MARK,
                 "any" => Ty::ANY,
                 // Everything that can stand for a set of faces or edges.
                 "sel" => ANY_SEL,
@@ -61,7 +66,7 @@ impl Ty {
         if self == ANY_SEL { return "a selector such as top, Z or a body's name".into(); }
         let names = [
             (Ty::NUM, "a number"), (Ty::BOOL, "True or False"), (Ty::STR, "text"), (Ty::BODY, "a body"), (Ty::SHAPE, "a 2D shape"), (Ty::PATH, "a path"),
-            (Ty::ELEM, "an arc or spline"), (Ty::SEL, "a selector"), (Ty::PICK, "a set of faces or edges"), (Ty::PLANE, "a plane"), (Ty::LIST, "a list"), (Ty::NONE, "nothing"),
+            (Ty::ELEM, "an arc or spline"), (Ty::SEL, "a selector"), (Ty::PICK, "a set of faces or edges"), (Ty::PLANE, "a plane"), (Ty::LIST, "a list"), (Ty::SKETCH, "a sketch"), (Ty::MARK, "a part of a sketch"), (Ty::NONE, "nothing"),
         ];
         let things = kinds.iter().enumerate().filter(|(i, _)| self.meets(Ty::thing(*i as u8))).map(|(_, k)| k.1);
         names.iter().filter(|(t, _)| self.meets(*t)).map(|(_, n)| *n).chain(things).collect::<Vec<_>>().join(" or ")
@@ -69,7 +74,7 @@ impl Ty {
 }
 
 /// The first bit for the kinds of things of a host.
-const HOST: u32 = 12;
+const HOST: u32 = 14;
 pub(crate) const ANY_SEL: Ty = Ty(Ty::SEL.0 | Ty::PICK.0 | Ty::STR.0 | Ty::LIST.0 | Ty::BODY.0);
 
 /// A kind of thing: its name in the table, and what to call one, such as `a part`.
@@ -133,6 +138,7 @@ ngon(n:num,r:num=,across:num=) shape
 slot(w:num,h:num) shape
 poly(*points:list|elem,r:num=) shape
 hull(*shapes:shape|list) shape
+sketch() sketch
 text(text:str,h:num,font:str=,align:str=,gap:num=) shape|list
 gear(m:num,z:num,angle:num=,inner:bool=,gap:num=,x:num=) shape
 gear_dist(m:num,z1:num,z2:num,x1:num=,x2:num=,angle:num=,inner:bool=) num
@@ -219,6 +225,39 @@ body.inside(x:num|list,y:num=,z:num=) bool
 body.dist(b:body|list) num
 body.overlap(b:body|list) num
 list.append(x:any) list
+
+sketch.point(p:list) mark
+sketch.line(a:mark|list,b:mark|list,help:bool=) mark
+sketch.arc(a:mark|list,mid:list,b:mark|list,help:bool=) mark
+sketch.circle(c:mark|list,r:num=,d:num=,help:bool=) mark
+sketch.rect(a:list,b:list,help:bool=) list
+sketch.poly(*points:mark|list,help:bool=) list
+sketch.level(*marks:mark|list) none
+sketch.upright(*marks:mark|list) none
+sketch.together(p:mark|list,q:mark|list) none
+sketch.fix(*marks:mark|list) none
+sketch.on(p:mark|list,e:mark|list) none
+sketch.middle(p:mark|list,e:mark|list) none
+sketch.parallel(a:mark|list,b:mark|list) none
+sketch.square(a:mark|list,b:mark|list) none
+sketch.inline(a:mark|list,b:mark|list) none
+sketch.tangent(a:mark|list,b:mark|list) none
+sketch.equal(*marks:mark|list) none
+sketch.concentric(a:mark,b:mark) none
+sketch.alike(p:mark|list,q:mark|list,about:mark|list) none
+sketch.len(e:mark,v:num) none
+sketch.dist(a:mark|list,b:mark|list,v:num,along:list=) none
+sketch.dia(e:mark,v:num) none
+sketch.rad(e:mark,v:num) none
+sketch.angle(a:mark|list,b:mark|list,deg:num) none
+sketch.shape() shape|list
+sketch.free() num
+mark.start() mark
+mark.end() mark
+mark.center() mark
+mark.xy() list
+mark.len() num
+mark.r() num
 ";
 
 static CORE: LazyLock<Words> = LazyLock::new(|| Words::table(&[], ""));
@@ -363,6 +402,8 @@ impl Sig {
         if self.selects { p.push("r=, len=, z=, ...".into()); }
         format!("{}({})", self.name, p.join(", "))
     }
+    /// A word of a sketch or of something in one.
+    pub(crate) fn drawn(&self) -> bool { self.recv == Ty::SKETCH || self.recv == Ty::MARK }
     /// Bodies can be given a name for later selection.
     pub fn takes_name(&self) -> bool { !self.host && self.ret == Ty::BODY || matches!(self.name, "fillet" | "chamfer" | "offset") }
     /// A function by its name, a method with a leading dot.
@@ -533,7 +574,8 @@ mod tests {
     #[test]
     fn table_parses_and_names_are_unique() {
         let mut seen = std::collections::HashSet::new();
-        for s in &CORE.sigs { assert!(seen.insert((s.recv == Ty::NEVER, s.name)), "{} twice", s.name); }
+        // Only sketches and what is in them may use a name again.
+        for s in &CORE.sigs { assert!(seen.insert((s.recv == Ty::NEVER, if s.drawn() { s.recv.0 } else { 0 }, s.name)), "{} twice", s.name); }
         assert!(CORE.sigs.len() > 80);
         assert_eq!(CORE.core_method("fillet").unwrap().usage(), "fillet(r, sel..., smooth=, to=, r=, len=, z=, ...)");
     }

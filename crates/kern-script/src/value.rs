@@ -3,6 +3,7 @@ use crate::kernel::{Path, Profile};
 use crate::select::{Sel, What};
 use crate::shape::Elem;
 use crate::sig::Ty;
+use crate::sketch::Mark;
 use crate::world::Thing;
 use kern_math::{Frame, Vec3};
 use std::sync::Arc;
@@ -54,6 +55,9 @@ pub enum Value {
     Lazy(NodeId, Ty),
     /// With the file it is from, whose variables it uses.
     Def(Arc<Def>, usize),
+    /// The number of a sketch, and something in it.
+    Sketch(usize),
+    Mark(usize, Mark),
     /// Something of the host's.
     Thing(Thing),
     /// Stands for a result that an earlier, reported error made impossible.
@@ -77,6 +81,8 @@ impl Value {
             Value::Plane(_) => Ty::PLANE,
             Value::Lazy(_, t) => *t,
             Value::Def(..) => Ty::NEVER,
+            Value::Sketch(_) => Ty::SKETCH,
+            Value::Mark(..) => Ty::MARK,
             Value::Thing(t) => Ty::thing(t.kind),
             Value::Poison => Ty::ANY,
         }

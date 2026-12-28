@@ -42,6 +42,13 @@ height, `.sweep(path)`, `loft(s,t.at(0,0,9),...,ruled=True)`. Paths: `path([x,y,
 `helix(r,pitch,turns)`. Among the points of `poly` and `path`: `arc([mid],[end])`
 `arc([end],r=5)` `spline([x,y],...)`, and `arc([end])`, which goes on smoothly.
 
+**Sketch**, when corners would need solving: draw roughly, then give rules and sizes.
+`s=sketch()`; `a=s.line([x,y],[x,y])` `s.arc(a.end,[mid],[end])` `s.circle(c,r)` `s.rect([x,y],[x,y])`
+`s.poly([x,y],...)` (lists of lines) `s.point([x,y])`; places drawn alike are one point; `help=True` draws guides. Rules:
+`level` `upright` `fix` `together(p,q)` `on(p,line)` `middle(p,line)` `parallel` `square` `inline` `tangent` `equal` `concentric`
+`alike(p,q,Y)`. Sizes: `len(a,20)` `dist(p,q,20,along=X)` `dia` `rad` `angle(a,b,30)`. `.start` `.end`
+`.center` are points; in rules `X` `Y` are the axes and `[0,0]` a fixed place. `s.free` must be 0; `s.shape` is the exact 2D shape.
+
 **Ready-made** `thread("M8",h)` (`inner=True,gap=0.1` to cut a hole with, exactly as deep), `screw("M4",16,head="hex")`
 (or `"socket"`, `"flat"`; hangs down from z=0), `nut("M4")`, and in 2D `gear(module,teeth)`
 (`x=0.3` shifts the profile; `gear_dist(m,z1,z2,x1=,x2=,inner=)` is how far apart two sit) and

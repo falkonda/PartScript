@@ -356,7 +356,7 @@ impl Checker<'_> {
         let bare = args_of.is_empty();
         // More than one only for something of unknown type. Then any that fits will do.
         let fit = |s: &&&Sig| if args.is_none() { s.params.iter().all(|p| p.need != Need::Required) } else { sig::assign(words, s, &given).is_ok() };
-        let Some(s) = all.iter().find(fit).or(all.last()).copied() else {
+        let Some(s) = all.iter().find(fit).or(all.iter().rfind(|s| s.host)).or(all.first()).copied() else {
             // On something of unknown type, only a name that no type has is surely wrong.
             let name = sig::method_alias(name);
             self.err(line, if r == Ty::ANY { format!("there is no method `.{name}`") } else { format!("{} has no `.{name}`", words.text(r)) }, unknown_method(words, name, r));
@@ -365,7 +365,8 @@ impl Checker<'_> {
         if args.is_none() {
             if s.params.iter().any(|p| p.need == Need::Required) { self.err(line, format!("`.{name}` needs arguments"), format!("write .{}", s.usage())); }
         } else { self.fits(line, s, args_of, &given); }
-        self.hosted = all.iter().any(|s| s.host);
+        // Sketches change by themselves too.
+        self.hosted = all.iter().any(|s| s.host) || all.iter().all(|s| s.drawn());
         if all.len() > 1 { return Ty::ANY; }
         let out = s.result(r, bare);
         // `at` with a list of points gives a list of copies, and a shape that is pulled in may fall apart.

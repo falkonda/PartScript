@@ -69,8 +69,12 @@ fn literals(w: &Whole, known: usize) -> impl Iterator<Item = Literal<'_>> {
             open > 1 && matches!(all[open - 1].tok, Tok::Op("(")) && &text[all[open - 2].start..all[open - 2].end] == "offset"
         };
         let mut depth = 0;
+        // What is drawn in a sketch is only roughly there.
+        let draws = |i: usize| i > 1 && matches!(all[i - 2].tok, Tok::Op(".")) && ["point", "line", "arc", "circle", "rect", "poly"].contains(&&text[all[i - 1].start..all[i - 1].end]);
+        let (mut open, mut rough) = (0, None);
         let found: Vec<Literal<'_>> = all.iter().enumerate().filter_map(|(i, t)| {
-            match t.tok { Tok::Op("[") => depth += 1, Tok::Op("]") => depth -= 1, _ => {} }
+            match t.tok { Tok::Op("[") => depth += 1, Tok::Op("]") => depth -= 1, Tok::Op("(") => { open += 1; if rough.is_none() && draws(i) { rough = Some(open); } } Tok::Op(")") => { if rough == Some(open) { rough = None; } open -= 1; } _ => {} }
+            if rough.is_some() { return None; }
             let Tok::Num(x) = t.tok else { return None };
             Some(Literal { text: &text[t.start..t.end], x, line: t.line, factor: factor(i + 1) || i > 0 && factor(i - 1), play: play(i), listed: depth > 0 })
         }).collect();
