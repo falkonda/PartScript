@@ -5,7 +5,7 @@ mod picture;
 mod print;
 mod scene;
 
-use crate::body::{Body, Parts, all, children, compound};
+use crate::body::{Body, all, children, compound};
 use crate::fail::{Explain, Res, guard, note};
 use crate::geom::pnt;
 use kern_math::{Vec2, Vec3};
@@ -220,18 +220,5 @@ fn numbers(s: &str) -> impl Iterator<Item = (usize, usize, u64)> {
             i += 1;
         }
         None
-    })
-}
-
-pub fn read(cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> {
-    let what = "the STEP file cannot be read";
-    guard(what, || {
-        let r = occt_io::read_step(bytes).because(what)?;
-        for w in &r.warnings { note("step", w); }
-        r.solids.iter().map(|s: &Shape| {
-            // A solid that is inside out is turned, not refused.
-            let b = Body::made(s.clone(), cx.feature);
-            Ok(if b.mass()?.volume < 0.0 && Parts::of(s).open_edges() == 0 { Body::made(s.reversed(), cx.feature) } else { b })
-        }).collect()
     })
 }

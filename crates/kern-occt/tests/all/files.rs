@@ -164,3 +164,49 @@ fn slicers_get_named_parts() {
     for f in &r.exports { assert!(f.bytes.starts_with(b"PK\x03\x04") && f.bytes.len() > 1000, "{}", f.name); }
     assert!(r.exports[0].bytes.len() > r.exports[1].bytes.len());
 }
+
+/// Two boxes and a ball of another program, the way it would write them.
+fn three() -> String {
+    let r = Runner::new(Occt).run("export([box(1,2,3),box(5,5,5).at(20),sphere(4).at(40)],\"b.step\")", &Options::default());
+    assert!(r.ok(), "{r}");
+    String::from_utf8(r.exports[0].bytes.clone()).unwrap()
+}
+
+#[test]
+fn what_cannot_be_read_is_told_and_the_rest_comes() {
+    use kern_occt::file::{Lost, read, solids};
+    use kern_script::Kernel;
+    let cx = || kern_script::kernel::Ctx::new(0, Default::default());
+    let text = three();
+    let all = read(&cx(), text.as_bytes(), &|_, _| {}).unwrap();
+    assert_eq!((all.pieces.iter().map(|p| p.nth).collect::<Vec<_>>(), all.lost.len()), (vec![0, 1, 2], 0));
+    // one plane of the first box is gone
+    let holed = text.replacen("PLANE(", "NOTHING(", 1);
+    let r = read(&cx(), holed.as_bytes(), &|_, _| {}).unwrap();
+    assert_eq!(r.lost, [Lost { nth: 0, solid: true, faces: Some(1) }]);
+    let whole: Vec<f64> = r.pieces.iter().filter(|p| p.nth > 0).map(|p| Occt.mass(&p.body).unwrap().volume).collect();
+    assert_eq!(whole.len(), 2);
+    near(whole[0], 125.0, 1e-9, "the second box");
+    let c = cx();
+    solids(&c, holed.as_bytes()).unwrap();
+    assert!(c.remarks().iter().any(|r| r.0.contains("1 solid of the STEP file is without some faces")), "{:?}", c.remarks());
+    // all of the ball is gone
+    let gone = text.replace("SPHERICAL_SURFACE(", "NOTHING(");
+    eprintln!("{} {}", text.matches("SPHERICAL_SURFACE(").count(), text.matches("ADVANCED_FACE(").count());
+    let r = read(&cx(), gone.as_bytes(), &|_, _| {}).unwrap();
+    assert_eq!((r.pieces.iter().map(|p| p.nth).collect::<Vec<_>>(), &r.lost[..]), (vec![0, 1], &[Lost { nth: 2, solid: true, faces: None }][..]));
+}
+
+#[test]
+fn reading_tells_how_far_it_is_and_can_be_stopped() {
+    use kern_script::kernel::{Cancel, Ctx, ErrorKind};
+    let text = three();
+    let last = std::sync::Mutex::new((0, 0));
+    kern_occt::file::read(&Ctx::new(0, Cancel::default()), text.as_bytes(), &|done, of| { let mut l = last.lock().unwrap(); if done >= l.0 { *l = (done, of); } }).unwrap();
+    let last = *last.lock().unwrap();
+    assert!(last.0 == last.1 && last.1 >= 3, "{last:?}");
+    let stop = Cancel::default();
+    stop.cancel();
+    let e = kern_occt::file::read(&Ctx::new(0, stop), text.as_bytes(), &|_, _| {}).err().unwrap();
+    assert_eq!(e.kind, ErrorKind::Cancelled);
+}
