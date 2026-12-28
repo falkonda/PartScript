@@ -203,18 +203,18 @@ fn no_fit(cx: &Ctx, b: &Body, v: &[usize], top: f64, spare: &Spare, w: &Words, s
 /// Two digits, rounded down.
 fn below(x: f64) -> f64 { if x <= 0.0 { return 0.0; } let p = 10f64.powf(x.log10().floor() - 1.0); let y = ((x / p).floor() * p * 1e9).round() / 1e9; y.min(x) }
 
-/// How many corners have three or more of these edges. A round ends in a piece of a ball there, smooth
-/// ones meet in lines.
-fn crowded(b: &Body, edges: &[usize]) -> Res<usize> {
+/// How many corners where three or more of these edges meet did not become a piece of their own. A round
+/// ends in a piece of a ball there; smooth ones have a piece too, but not where outside and inside edges meet.
+fn lined(b: &Body, edges: &[usize], m: &MakeFillet) -> Res<usize> {
     let mut at: Vec<(Vertex, usize)> = vec![];
     for i in edges {
         let (p, q) = top_exp::vertices(b.edge(*i)?, false);
         for v in [p, q] { match at.iter_mut().find(|x| x.0.as_shape().is_same(v.as_shape())) { Some(x) => x.1 += 1, None => at.push((v, 1)) } }
     }
-    Ok(at.iter().filter(|x| x.1 > 2).count())
+    Ok(at.iter().filter(|x| x.1 > 2 && m.generated(x.0.as_shape()).is_empty()).count())
 }
 
-fn try_fillet(cx: &Ctx, b: &Body, edges: &[usize], r: impl Fn(usize) -> f64, grows: Grows, smooth: bool) -> Result<Body, String> {
+fn try_fillet(cx: &Ctx, b: &Body, edges: &[usize], r: impl Fn(usize) -> f64, grows: Grows, smooth: bool, lines: &Cell<usize>) -> Result<Body, String> {
     guard("fillet", || {
         let mut m = MakeFillet::new(b.shape.clone());
         // One call per run of smoothly joined edges.
@@ -225,6 +225,7 @@ fn try_fillet(cx: &Ctx, b: &Body, edges: &[usize], r: impl Fn(usize) -> f64, gro
         }
         m.build();
         if !m.is_done() { note("fillet", &m.last_error()); return Err(KernelError::failed("not done")); }
+        lines.set(if smooth { lined(b, edges, &m)? } else { 0 });
         let s = one(m.shape().because("no shape")?, "fillet")?;
         sound(b, trace(s, &[b], &mut m, cx.feature), grows, 1e-6).map_err(KernelError::failed)
     }).map_err(|e| { note("fillet", &e.message); e.message })
@@ -245,20 +246,22 @@ pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<B
     let edges = followed(b, &v, |i| edges.iter().find(|e| e.0 == i).map(|e| e.1), |r, _| r)?;
     let r = |i: usize| edges.iter().find(|e| e.0 == i).map_or(0.0, |e| e.1);
     let run: Vec<usize> = edges.iter().map(|e| e.0).collect();
-    if smooth {
-        let n = crowded(b, &v)?;
-        if n > 0 { cx.remark(format!("{} three smooth rounds meet in fine lines. Without lines: make the upright edges plain rounds first, in a step of their own", if n == 1 { "at one corner".into() } else { format!("at {n} corners") }), "b.fillet(5,Z), then b.fillet(2,top,smooth=True)"); }
-    }
-    let (first, mut spare) = Spare::after(|| try_fillet(cx, b, &run, r, grows, smooth));
-    if let Ok(b) = first { return Ok(b); }
+    let lines = Cell::new(0);
+    let told = |b: Body| {
+        let n = lines.get();
+        if n > 0 { cx.remark(format!("{} smooth rounds meet in fine lines. Without lines: make the upright edges plain rounds first, in a step of their own", if n == 1 { "at one corner".into() } else { format!("at {n} corners") }), "b.fillet(5,Z), then b.fillet(2,top,smooth=True)"); }
+        Ok(b)
+    };
+    let (first, mut spare) = Spare::after(|| try_fillet(cx, b, &run, r, grows, smooth, &lines));
+    if let Ok(b) = first { return told(b); }
     if run.len() > v.len() {
         // Where the edges that go on from them cannot be rounded, the chosen ones alone.
-        let (second, s) = Spare::after(|| try_fillet(cx, b, &v, r, grows, smooth));
-        if let Ok(b) = second { return Ok(b); }
+        let (second, s) = Spare::after(|| try_fillet(cx, b, &v, r, grows, smooth, &lines));
+        if let Ok(b) = second { return told(b); }
         spare = s;
     }
     let top = v.iter().map(|i| r(*i)).fold(0.0, f64::max);
-    Err(no_fit(cx, b, &v, top, &spare, if smooth { &SMOOTH } else { &ROUND }, |k| try_fillet(cx, b, &v, |i| r(i) * k, grows, smooth).is_ok(), |i| try_fillet(cx, b, &[i], |i| 0.1 * r(i), Grows::Unsure, smooth).is_ok())?)
+    Err(no_fit(cx, b, &v, top, &spare, if smooth { &SMOOTH } else { &ROUND }, |k| try_fillet(cx, b, &v, |i| r(i) * k, grows, smooth, &lines).is_ok(), |i| try_fillet(cx, b, &[i], |i| 0.1 * r(i), Grows::Unsure, smooth, &lines).is_ok())?)
 }
 
 /// Which end of an edge comes first: the lower one, else the left one, else the front one.

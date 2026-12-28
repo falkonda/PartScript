@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Roskuttan <roskuttan@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 10:14:12 +0000
-Subject: [PATCH 13/23] Round and bevel the edges of bosses and balls that are
+Subject: [PATCH 13/26] Round and bevel the edges of bosses and balls that are
  not plain
 
 The builders for the foot of a boss and for balls make the neighbouring faces
@@ -26,10 +26,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 crates/occt-fillet/tests/bosses_and_balls.rs
 
 diff --git a/crates/occt-fillet/src/chfi3d/solid_builder.rs b/crates/occt-fillet/src/chfi3d/solid_builder.rs
-index 2e9e690..83da512 100644
+index f12ffe0..edd2d2b 100644
 --- a/crates/occt-fillet/src/chfi3d/solid_builder.rs
 +++ b/crates/occt-fillet/src/chfi3d/solid_builder.rs
-@@ -3366,6 +3366,35 @@ fn build_cylinder_rim(
+@@ -3368,6 +3368,35 @@ fn build_cylinder_rim(
      Ok((solid.as_shape().clone(), hist))
  }
  
@@ -65,7 +65,7 @@ index 2e9e690..83da512 100644
  /// Build an exact concave quarter-torus fillet on a circular edge between a planar face
  /// and a perpendicular cylindrical boss (e.g., box + cylinder fused corner).
  fn try_build_concave_plane_cyl_fillet(
-@@ -3384,7 +3413,6 @@ fn try_build_concave_plane_cyl_fillet(
+@@ -3386,7 +3415,6 @@ fn try_build_concave_plane_cyl_fillet(
      let center = *gp_circ.location();
      let zdir = *gp_circ.axis().direction();
      let xdir = *gp_circ.x_axis().direction();
@@ -73,7 +73,7 @@ index 2e9e690..83da512 100644
  
      // Find adjacent faces (expect 1 plane + 1 cylinder).
      let mut ef = IndexedDataMapOfShapeListOfShape::new();
-@@ -3412,6 +3440,10 @@ fn try_build_concave_plane_cyl_fillet(
+@@ -3414,6 +3442,10 @@ fn try_build_concave_plane_cyl_fillet(
          return Ok(None);
      };
  
@@ -84,7 +84,7 @@ index 2e9e690..83da512 100644
      // Determine boss direction along zdir from the cylinder face vertices.
      let mut z_max = 0.0_f64;
      let mut z_min = 0.0_f64;
-@@ -3423,6 +3455,7 @@ fn try_build_concave_plane_cyl_fillet(
+@@ -3425,6 +3457,7 @@ fn try_build_concave_plane_cyl_fillet(
      let boss_up = if z_max.abs() >= z_min.abs() { 1.0 } else { -1.0 };
      let boss_h = z_max.abs().max(z_min.abs());
      let bdir = if boss_up > 0.0 { zdir } else { zdir.reversed() };
@@ -92,7 +92,7 @@ index 2e9e690..83da512 100644
  
      // Fast path applies ONLY to a concave cylindrical boss protruding from the outward side of `pf`
      // (NOT to a convex hole rim or a blind-hole bottom).
-@@ -3551,8 +3584,7 @@ fn try_build_concave_plane_cyl_fillet(
+@@ -3553,8 +3586,7 @@ fn try_build_concave_plane_cyl_fillet(
      };
      let pf_ori = pf.as_shape().orientation();
      let mut pf_wires = Vec::new();
@@ -102,7 +102,7 @@ index 2e9e690..83da512 100644
      let mut replaced_hole = false;
      for i in 1..=wmap.extent() {
          let w = occt_topo::topods::wire(wmap.find_key(i))?;
-@@ -3563,8 +3595,9 @@ fn try_build_concave_plane_cyl_fillet(
+@@ -3565,8 +3597,9 @@ fn try_build_concave_plane_cyl_fillet(
              ew.as_shape().is_same(spec.edge.as_shape())
          };
          if is_hole {
@@ -113,7 +113,7 @@ index 2e9e690..83da512 100644
              pf_wires.push(mw_h.wire()?.clone());
              replaced_hole = true;
          } else {
-@@ -3725,6 +3758,9 @@ fn try_build_concave_sphere_cyl_fillet(
+@@ -3727,6 +3760,9 @@ fn try_build_concave_sphere_cyl_fillet(
      let (Some(sf), Some(cf)) = (sph_face, cyl_face) else {
          return Ok(None);
      };
@@ -123,7 +123,7 @@ index 2e9e690..83da512 100644
  
      // Extract world-space sphere and cylinder geometry and verify coaxiality.
      let (Some(sf_hs), sf_loc) = brep_tool::surface(&sf) else {
-@@ -4358,8 +4394,7 @@ fn try_build_sphere_plane_fillet(
+@@ -4360,8 +4396,7 @@ fn try_build_sphere_plane_fillet(
      // 3. Rebuild planar face `pf_new` replacing the wire formed by `specs` with `e_c_pln`.
      let spec_keys: HashSet<ShapeKey> = specs.iter().map(|s| FilletHistory::key(s.edge.as_shape())).collect();
      let mut pf_wires = Vec::new();

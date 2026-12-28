@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Roskuttan <roskuttan@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 16:22:04 +0530
-Subject: [PATCH 03/23] Compute sin, cos, sinh, cosh and tanh in Rust, the same
+Subject: [PATCH 03/26] Compute sin, cos, sinh, cosh and tanh in Rust, the same
  on every machine
 
 glibc picks its code for these functions by processor and version, and the variants differ in the last bit. On a machine whose choice is not the one the reference values were made with, 98 tests failed. occt-libm follows glibc's algorithms with the rounding of the variants OCCT's values need: sin and cos fused, sincos and the hyperbolic functions not. It is as fast as glibc, and replaces the foreign call to sincos.
@@ -698,7 +698,7 @@ index 5b6ec27..98d2cb6 100644
      }
      pub fn set_torus(&mut self, t: &Torus) {
 diff --git a/crates/occt-fillet/Cargo.toml b/crates/occt-fillet/Cargo.toml
-index e843873..2561e96 100644
+index f9092f8..950ecb4 100644
 --- a/crates/occt-fillet/Cargo.toml
 +++ b/crates/occt-fillet/Cargo.toml
 @@ -7,6 +7,7 @@ publish.workspace = true
@@ -783,10 +783,10 @@ index 3a59ff8..26470c8 100644
                      start,
                      end,
 diff --git a/crates/occt-fillet/src/chfi3d/general_builder.rs b/crates/occt-fillet/src/chfi3d/general_builder.rs
-index a1d962f..20a3449 100644
+index 56bb9a2..06be7ab 100644
 --- a/crates/occt-fillet/src/chfi3d/general_builder.rs
 +++ b/crates/occt-fillet/src/chfi3d/general_builder.rs
-@@ -623,7 +623,8 @@ fn make_arc_edge_on_plane(
+@@ -624,7 +624,8 @@ fn make_arc_edge_on_plane(
      let z_dir = *pos.direction();
  
      let center_3d = from_2d(&origin, &x_vec, &y_vec, center_uv);
@@ -796,7 +796,7 @@ index a1d962f..20a3449 100644
      let ax2 = Ax2::new(center_3d, z_dir, rad_x_3d)?;
      let circ = Circ::new(ax2, r)?;
      let c3d = Arc::new(Curve::Circle(Circle::from_circ(&circ)));
-@@ -637,7 +638,7 @@ fn make_arc_edge_on_plane(
+@@ -638,7 +639,7 @@ fn make_arc_edge_on_plane(
      bb.update_vertex_on_edge(&vr, sweep, &e, TOL)?;
      bb.range(&e, 0.0, sweep, false)?;
  
@@ -805,7 +805,7 @@ index a1d962f..20a3449 100644
      let c2d = Arc::new(Curve2d::Circle(Circle2d::new(&ax2d, r, true)?));
      bb.update_edge_pcurve_face(&e, Some(c2d), face, TOL)?;
      bb.range(&e, 0.0, sweep, false)?;
-@@ -3134,7 +3135,7 @@ fn build_profile_face(
+@@ -3137,7 +3138,7 @@ fn build_profile_face(
      let ndot = dot2(n1, n2).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
      let theta = PI - ndot.acos();
      let half = 0.5 * theta;
@@ -814,7 +814,7 @@ index a1d962f..20a3449 100644
      let tan_h = half.tan();
      if sin_h < 1e-6 || tan_h < 1e-6 {
          return Err(Error::Construction("degenerate dihedral angle"));
-@@ -3452,7 +3453,7 @@ fn resolve_chamfer_dists(
+@@ -3455,7 +3456,7 @@ fn resolve_chamfer_dists(
              if !angle.is_finite() || angle <= 1e-6 || theta + angle >= PI - 1e-6 {
                  return Err(Error::Domain("chamfer angle out of range for dihedral angle"));
              }
@@ -823,7 +823,7 @@ index a1d962f..20a3449 100644
          }
      };
      if let Some(rf) = ref_face_fp {
-@@ -3776,7 +3777,8 @@ fn prepare_specs(
+@@ -3779,7 +3780,8 @@ fn prepare_specs(
                              let s_nappe = if r_signed >= 0.0 { 1.0 } else { -1.0 };
                              // Tangent in (r_hat, z_dir): (s_nappe * sin(alpha), s_z * cos(alpha))
                              // Unit normal in (r_hat, z_dir): (cos(alpha), -s_nappe * s_z * sin(alpha))
@@ -833,7 +833,7 @@ index a1d962f..20a3449 100644
                          }
                          _ => None,
                      }
-@@ -5802,7 +5804,7 @@ fn build_step_tool(
+@@ -5818,7 +5820,7 @@ fn build_step_tool(
              let ndot = n1.dot(n2).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
              let theta = PI - ndot.acos();
              let half = 0.5 * theta;
@@ -842,7 +842,7 @@ index a1d962f..20a3449 100644
              let tan_h = half.tan();
  
              // Handle variable-radius planar-planar fillet (`r1 != r2`).
-@@ -6976,7 +6978,7 @@ fn build_step_tool(
+@@ -6994,7 +6996,7 @@ fn build_step_tool(
              let ndot = dot2(*n1_rz, *n2_rz).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
              let theta = PI - ndot.acos();
              let half = 0.5 * theta;
@@ -851,7 +851,7 @@ index a1d962f..20a3449 100644
              let tan_h = half.tan();
  
              let (is_fillet, d1, d2) = match &spec.op {
-@@ -7026,7 +7028,8 @@ fn build_step_tool(
+@@ -7044,7 +7046,8 @@ fn build_step_tool(
              let z_v = Vec3::from_dir(z_dir);
  
              let r_hat_at = |ang: f64| -> Vec3 {
@@ -861,7 +861,7 @@ index a1d962f..20a3449 100644
              };
              let pnt_rz = |rh: &Vec3, rz: (f64, f64)| -> Pnt {
                  center.translated(&rh.scaled(rz.0)).translated(&z_v.scaled(rz.1))
-@@ -8177,8 +8180,14 @@ fn extract_planar_chain_candidate(
+@@ -8196,8 +8199,14 @@ fn extract_planar_chain_candidate(
  
              let a0 = u0.min(*u1);
              let a1 = u0.max(*u1);
@@ -878,7 +878,7 @@ index a1d962f..20a3449 100644
              let n_w_at = |a: f64| r_hat(a).scaled(n2_rz.0).added(&z_v.scaled(n2_rz.1));
              let p_start = center.translated(&r_hat(a0).scaled(*radius));
              let p_end = center.translated(&r_hat(a1).scaled(*radius));
-@@ -8999,7 +9008,7 @@ fn build_tangent_chain_tool(
+@@ -9018,7 +9027,7 @@ fn build_tangent_chain_tool(
  
      // Validate radial clearance & compute ONE common safe `(margin, chord_ext)` across ALL segments.
      let theta = PI - wall_dot_plane.clamp(-1.0 + 1e-9, 1.0 - 1e-9).acos();
@@ -887,7 +887,7 @@ index a1d962f..20a3449 100644
      let tan_h = (0.5 * theta).tan();
      let t_plane = if is_fillet { d_plane / tan_h } else { d_plane };
      let t_wall = if is_fillet { d_wall / tan_h } else { d_wall };
-@@ -9379,9 +9388,10 @@ fn build_tangent_chain_tool(
+@@ -9398,9 +9407,10 @@ fn build_tangent_chain_tool(
                          ..
                      } => {
                          let am = 0.5 * (a0 + a1);
@@ -900,7 +900,7 @@ index a1d962f..20a3449 100644
                          let zv = Vec3::from_dir(z_dir);
                          (
                              center.translated(&rh.scaled(*radius)),
-@@ -9882,7 +9892,10 @@ fn build_tangent_chain_tool(
+@@ -9901,7 +9911,10 @@ fn build_tangent_chain_tool(
                  let y_v = Vec3::from_dir(y_dir);
                  let z_v = Vec3::from_dir(z_dir);
                  let n_r_sign = if n2_rz.0 >= 0.0 { 1.0 } else { -1.0 };
@@ -913,10 +913,10 @@ index a1d962f..20a3449 100644
                  let mut ang0 = *a0;
                  let mut ang1 = *a1;
 diff --git a/crates/occt-fillet/src/chfi3d/rolling_ball.rs b/crates/occt-fillet/src/chfi3d/rolling_ball.rs
-index 8acdba9..19024f0 100644
+index 8ecb8fa..426a805 100644
 --- a/crates/occt-fillet/src/chfi3d/rolling_ball.rs
 +++ b/crates/occt-fillet/src/chfi3d/rolling_ball.rs
-@@ -1641,7 +1641,7 @@ pub(crate) fn sample_var_rad_plane_cyl_sections(
+@@ -1654,7 +1654,7 @@ pub(crate) fn sample_var_rad_plane_cyl_sections(
          let ang = u0 + frac * (u1 - u0);
          let r_cur = if is_full {
              // Smooth periodic cosine blend between r1 (at u=0) and r2 (at u=PI) if full circle.
@@ -925,7 +925,7 @@ index 8acdba9..19024f0 100644
          } else {
              r1 + (r2 - r1) * frac
          };
-@@ -1651,8 +1651,9 @@ pub(crate) fn sample_var_rad_plane_cyl_sections(
+@@ -1664,8 +1664,9 @@ pub(crate) fn sample_var_rad_plane_cyl_sections(
          if radius_cyl + wp_r * r_cur <= 1e-4 {
              return Err(Error::RadiusTooBig("variable fillet radius exceeds cylinder radius"));
          }
@@ -937,7 +937,7 @@ index 8acdba9..19024f0 100644
          let e_pt = center.translated(&r_hat.scaled(radius_cyl));
          let n1_perp = z_v.scaled(n_p_sign); // Plane normal
          let n2_perp = r_hat.scaled(n_r_sign); // Cylinder normal
-@@ -1995,7 +1996,7 @@ fn compute_backing_points(sec: &CrossSection, is_convex: bool, m: f64) -> (Pnt,
+@@ -2008,7 +2009,7 @@ fn compute_backing_points(sec: &CrossSection, is_convex: bool, m: f64) -> (Pnt,
  
      let ndot = sec.n1_perp.dot(&sec.n2_perp).clamp(-0.9999, 0.9999);
      let theta = PI - ndot.acos();
@@ -946,7 +946,7 @@ index 8acdba9..19024f0 100644
      let b_out = sec
          .n1_perp
          .added(&sec.n2_perp)
-@@ -2499,7 +2500,7 @@ pub(crate) fn build_var_rad_planar_tool(
+@@ -2512,7 +2513,7 @@ pub(crate) fn build_var_rad_planar_tool(
      let ndot = n1.dot(n2).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
      let theta = PI - ndot.acos();
      let half = 0.5 * theta;
@@ -955,7 +955,7 @@ index 8acdba9..19024f0 100644
      let tan_h = half.tan();
      if sin_h < 1e-6 || tan_h < 1e-6 {
          return Err(Error::Construction("degenerate dihedral angle for variable fillet"));
-@@ -3671,7 +3672,7 @@ pub(crate) fn apply_var_rad_planar_direct(
+@@ -3749,7 +3750,7 @@ pub(crate) fn apply_var_rad_planar_direct(
      let ndot = n1.dot(n2).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
      let theta = PI - ndot.acos();
      let half = 0.5 * theta;

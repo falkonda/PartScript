@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: setup <setup@localhost>
 Date: Sun, 27 Dec 2026 09:57:43 +0000
-Subject: [PATCH 07/23] Use occt-libm in the code of 26 December too
+Subject: [PATCH 07/26] Use occt-libm in the code of 26 December too
 
 Left out: occt-envelope, whose proved bounds have number types of their own.
 
@@ -38,7 +38,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  28 files changed, 95 insertions(+), 64 deletions(-)
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 033bda2..148531e 100644
+index c76ce0c..9bb97b7 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -38,6 +38,7 @@ dependencies = [
@@ -113,7 +113,7 @@ index 033bda2..148531e 100644
   "occt-math",
   "occt-prim",
   "occt-projapprox",
-@@ -427,6 +436,7 @@ dependencies = [
+@@ -428,6 +437,7 @@ dependencies = [
   "occt-extrema2",
   "occt-geom",
   "occt-gp",
@@ -121,7 +121,7 @@ index 033bda2..148531e 100644
   "occt-math",
   "occt-projapprox",
   "occt-testkit",
-@@ -459,6 +469,7 @@ dependencies = [
+@@ -460,6 +470,7 @@ dependencies = [
  name = "occt-gp"
  version = "0.1.0"
  dependencies = [
@@ -129,7 +129,7 @@ index 033bda2..148531e 100644
   "occt-testkit",
   "serde_json",
  ]
-@@ -494,6 +505,7 @@ dependencies = [
+@@ -495,6 +506,7 @@ dependencies = [
   "occt-int2d",
   "occt-intana",
   "occt-intss",
@@ -137,7 +137,7 @@ index 033bda2..148531e 100644
   "occt-math",
   "occt-mesh",
   "occt-prim",
-@@ -511,6 +523,7 @@ dependencies = [
+@@ -512,6 +524,7 @@ dependencies = [
   "occt-geom",
   "occt-gp",
   "occt-intana",
@@ -145,7 +145,7 @@ index 033bda2..148531e 100644
   "occt-math",
   "occt-testkit",
   "serde_json",
-@@ -521,6 +534,7 @@ name = "occt-intana"
+@@ -522,6 +535,7 @@ name = "occt-intana"
  version = "0.1.0"
  dependencies = [
   "occt-gp",
@@ -153,7 +153,7 @@ index 033bda2..148531e 100644
   "occt-math",
   "occt-testkit",
   "serde_json",
-@@ -539,6 +553,7 @@ dependencies = [
+@@ -540,6 +554,7 @@ dependencies = [
   "occt-gp",
   "occt-int2d",
   "occt-intana",
@@ -161,7 +161,7 @@ index 033bda2..148531e 100644
   "occt-math",
   "occt-parallel",
   "occt-testkit",
-@@ -567,6 +582,7 @@ dependencies = [
+@@ -568,6 +583,7 @@ dependencies = [
   "occt-int2d",
   "occt-intana",
   "occt-intss",
@@ -169,7 +169,7 @@ index 033bda2..148531e 100644
   "occt-math",
   "occt-projapprox",
   "occt-testkit",
-@@ -596,10 +612,15 @@ dependencies = [
+@@ -597,10 +613,15 @@ dependencies = [
   "occt-topo",
  ]
  
@@ -185,7 +185,7 @@ index 033bda2..148531e 100644
   "occt-testkit",
   "serde_json",
  ]
-@@ -618,6 +639,7 @@ dependencies = [
+@@ -619,6 +640,7 @@ dependencies = [
   "occt-extrema2",
   "occt-geom",
   "occt-gp",
@@ -193,7 +193,7 @@ index 033bda2..148531e 100644
   "occt-math",
   "occt-parallel",
   "occt-prim",
-@@ -634,6 +656,7 @@ version = "0.1.0"
+@@ -635,6 +657,7 @@ version = "0.1.0"
  dependencies = [
   "occt-geom",
   "occt-gp",
@@ -201,7 +201,7 @@ index 033bda2..148531e 100644
  ]
  
  [[package]]
-@@ -664,6 +687,7 @@ dependencies = [
+@@ -665,6 +688,7 @@ dependencies = [
   "occt-intana",
   "occt-intss",
   "occt-inttools",
@@ -209,7 +209,7 @@ index 033bda2..148531e 100644
   "occt-math",
   "occt-prim",
   "occt-projapprox",
-@@ -693,6 +717,7 @@ dependencies = [
+@@ -694,6 +718,7 @@ dependencies = [
   "occt-geom",
   "occt-gp",
   "occt-gprop",
@@ -217,7 +217,7 @@ index 033bda2..148531e 100644
   "occt-projapprox",
   "occt-sewing",
   "occt-shapediff",
-@@ -760,6 +785,7 @@ dependencies = [
+@@ -761,6 +786,7 @@ dependencies = [
   "occt-gp",
   "occt-gprop",
   "occt-io",
@@ -225,7 +225,7 @@ index 033bda2..148531e 100644
   "occt-mesh",
   "occt-offset",
   "occt-prim",
-@@ -788,6 +814,7 @@ dependencies = [
+@@ -789,6 +815,7 @@ dependencies = [
   "occt-gp",
   "occt-gprop",
   "occt-int2d",
@@ -233,7 +233,7 @@ index 033bda2..148531e 100644
   "occt-math",
   "occt-shapediff",
   "occt-testkit",
-@@ -830,6 +857,7 @@ dependencies = [
+@@ -831,6 +858,7 @@ dependencies = [
   "occt-gp",
   "occt-gprop",
   "occt-int2d",
@@ -241,7 +241,7 @@ index 033bda2..148531e 100644
   "occt-math",
   "occt-projapprox",
   "occt-sewing",
-@@ -886,6 +914,7 @@ dependencies = [
+@@ -887,6 +915,7 @@ dependencies = [
   "occt-gp",
   "occt-gprop",
   "occt-io",
@@ -391,7 +391,7 @@ index 26470c8..554fe19 100644
          }
      }
 diff --git a/crates/occt-fillet/src/chfi3d/blend_section.rs b/crates/occt-fillet/src/chfi3d/blend_section.rs
-index 327f4e2..fef6114 100644
+index 7c4d1e4..f8288db 100644
 --- a/crates/occt-fillet/src/chfi3d/blend_section.rs
 +++ b/crates/occt-fillet/src/chfi3d/blend_section.rs
 @@ -120,7 +120,7 @@ impl BlendSection {
@@ -404,10 +404,10 @@ index 327f4e2..fef6114 100644
              BlendSection::Curvature => SectionNet {
                  poles: vec![(1.0, 0.0), (0.5, 0.0), (0.0, 0.0), (0.0, 0.5), (0.0, 1.0)],
 diff --git a/crates/occt-fillet/src/chfi3d/chain.rs b/crates/occt-fillet/src/chfi3d/chain.rs
-index 48b8cd3..f5286d9 100644
+index d740158..c45fe35 100644
 --- a/crates/occt-fillet/src/chfi3d/chain.rs
 +++ b/crates/occt-fillet/src/chfi3d/chain.rs
-@@ -241,7 +241,7 @@ impl ChainTopology {
+@@ -260,7 +260,7 @@ impl ChainTopology {
          let Some(conv0) = edge_convexity(seed, &faces) else {
              return (vec![seed.clone()], false);
          };
@@ -430,10 +430,10 @@ index 7f185ab..83ed450 100644
          assert!(e <= 1e-9);
          let c = s.curve3(0).unwrap();
 diff --git a/crates/occt-fillet/src/chfi3d/general_builder.rs b/crates/occt-fillet/src/chfi3d/general_builder.rs
-index affe654..070b2c4 100644
+index 5e34e6b..1f4a8b9 100644
 --- a/crates/occt-fillet/src/chfi3d/general_builder.rs
 +++ b/crates/occt-fillet/src/chfi3d/general_builder.rs
-@@ -718,7 +718,7 @@ fn build_rim_riding_profile_face(
+@@ -719,7 +719,7 @@ fn build_rim_riding_profile_face(
      let n2 = normalize2(n2_uv)?;
      let ndot = dot2(n1, n2).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
      let theta = PI - ndot.acos();
@@ -442,7 +442,7 @@ index affe654..070b2c4 100644
      if sin_h < 1e-6 {
          return Err(Error::Construction("degenerate dihedral angle"));
      }
-@@ -3342,7 +3342,7 @@ fn build_section_profile_face(
+@@ -3345,7 +3345,7 @@ fn build_section_profile_face(
      let n1 = normalize2(n1_uv)?;
      let n2 = normalize2(n2_uv)?;
      let ndot = dot2(n1, n2).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
@@ -451,7 +451,7 @@ index affe654..070b2c4 100644
      if sin_h < 1e-6 {
          return Err(Error::Construction("degenerate dihedral angle"));
      }
-@@ -7445,8 +7445,8 @@ fn build_step_tool(
+@@ -7463,8 +7463,8 @@ fn build_step_tool(
                          let s_vol_cur = if shape_volume(current_solid) >= 0.0 { 1.0 } else { -1.0 };
                          let n_r_sign = if n2_rz.0 >= 0.0 { 1.0 } else { -1.0 };
                          let ends_info = [
@@ -462,7 +462,7 @@ index affe654..070b2c4 100644
                          ];
                          for (ang_e, is_hi, r_hat_e, t_out_e) in ends_info {
                              let p_end = center.translated(&r_hat_e.scaled(*radius));
-@@ -9052,7 +9052,7 @@ fn build_tangent_chain_tool(
+@@ -9071,7 +9071,7 @@ fn build_tangent_chain_tool(
                      let span = (a1 - a0).abs();
                      let half_alpha =
                          (0.5 * (PI - span)).clamp(1e-2, std::f64::consts::FRAC_PI_2 - 1e-4);
@@ -471,7 +471,7 @@ index affe654..070b2c4 100644
                      let d_max = (reach * reach - 2.0 * seg_r * seg_r).max(0.0).sqrt();
                      let mut l_trans = (seg_t_plane - radius) / half_alpha.tan() + 0.55 * d_max;
  
-@@ -9575,7 +9575,7 @@ fn build_tangent_chain_tool(
+@@ -9594,7 +9594,7 @@ fn build_tangent_chain_tool(
                      let y_v = Vec3::from_dir(y_dir);
                      let z_v = Vec3::from_dir(z_dir);
                      let n_r_sign = if n2_rz.0 >= 0.0 { 1.0 } else { -1.0 };
@@ -494,10 +494,10 @@ index ca9b151..d3dfcfe 100644
      };
      // `d1` is on the reference face, the edge's first face when none is named.
 diff --git a/crates/occt-fillet/src/chfi3d/rolling_ball.rs b/crates/occt-fillet/src/chfi3d/rolling_ball.rs
-index 21da853..0ae035d 100644
+index 49513ae..4476d29 100644
 --- a/crates/occt-fillet/src/chfi3d/rolling_ball.rs
 +++ b/crates/occt-fillet/src/chfi3d/rolling_ball.rs
-@@ -532,11 +532,11 @@ fn sample_slerp_arc(p2: &Pnt, p1: &Pnt, center: &Pnt, radius: f64, k_pts: usize)
+@@ -533,11 +533,11 @@ fn sample_slerp_arc(p2: &Pnt, p1: &Pnt, center: &Pnt, radius: f64, k_pts: usize)
              }
          }
      } else {
@@ -512,7 +512,7 @@ index 21da853..0ae035d 100644
              let dir = e0.scaled(w0).added(&e1.scaled(w1));
              pts.push(center.translated(&dir.scaled(radius)));
          }
-@@ -2432,7 +2432,7 @@ pub(crate) fn build_rolling_ball_tool_to_end_planes(
+@@ -2445,7 +2445,7 @@ pub(crate) fn build_rolling_ball_tool_to_end_planes(
  pub(crate) fn envelope_section_weight(n1: &Vec3, n2: &Vec3, is_convex: bool, slope: f64) -> Result<f64> {
      let ndot = n1.dot(n2).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
      let half = 0.5 * (PI - ndot.acos());
@@ -521,7 +521,7 @@ index 21da853..0ae035d 100644
      if slope.abs() < 1e-12 {
          return Ok(sin_h);
      }
-@@ -2694,7 +2694,7 @@ pub(crate) fn build_smooth_var_rad_planar_tool(
+@@ -2707,7 +2707,7 @@ pub(crate) fn build_smooth_var_rad_planar_tool(
      let ndot = n1.dot(n2).clamp(-1.0 + 1e-9, 1.0 - 1e-9);
      let theta = PI - ndot.acos();
      let half = 0.5 * theta;
@@ -531,10 +531,10 @@ index 21da853..0ae035d 100644
      if sin_h < 1e-6 || tan_h < 1e-6 {
          return Err(Error::Construction("degenerate dihedral angle for smooth variable fillet"));
 diff --git a/crates/occt-fillet/src/chfi3d/solid_builder.rs b/crates/occt-fillet/src/chfi3d/solid_builder.rs
-index 0f76b4a..08918af 100644
+index 269b15c..6ff597c 100644
 --- a/crates/occt-fillet/src/chfi3d/solid_builder.rs
 +++ b/crates/occt-fillet/src/chfi3d/solid_builder.rs
-@@ -1997,7 +1997,7 @@ fn build_uneven_fillet_corner(
+@@ -1999,7 +1999,7 @@ fn build_uneven_fillet_corner(
      // of the exact quarter-circle of radius `r(phi)` in meridian plane `phi`.
      let eval_station = |phi: f64| -> ([f64; 4], [f64; 4], [f64; 4]) {
          let r = eval_r(phi);
@@ -543,7 +543,7 @@ index 0f76b4a..08918af 100644
          let p0 = to_world(0.0, r_dom - (r_dom - r) * sp, r_dom - (r_dom - r) * cp);
          let pm = to_world(0.0, r_dom - r_dom * sp, r_dom - r_dom * cp);
          let p2 = to_world(r, r_dom - r_dom * sp, r_dom - r_dom * cp);
-@@ -2171,7 +2171,7 @@ fn build_uneven_fillet_corner(
+@@ -2173,7 +2173,7 @@ fn build_uneven_fillet_corner(
          // Wait: (x(u), y(u)) = ((1-u)^2 + sqrt(2)u(1-u), u^2 + sqrt(2)u(1-u)) / denom ->
          // y / x = tan(t) => let s = u / (1 - u): (s^2 + sqrt(2) s) / (1 + sqrt(2) s) = tan(t)
          // => exact formula: u = tan(t/2) / (tan(t/2) + ...) — let's solve directly via exact formula!
@@ -552,7 +552,7 @@ index 0f76b4a..08918af 100644
          // On the quarter circle from (1,0) to (0,1):
          // x(u) = ((1-u)^2 + sqrt(2)*u*(1-u)) / denom = ct => ... wait:
          // For arc with P0=(1,0), P1=(1,1), w1=1/sqrt(2), P2=(0,1):
-@@ -3170,7 +3170,7 @@ fn build_cylinder_rim(
+@@ -3172,7 +3172,7 @@ fn build_cylinder_rim(
                  // Exact pointed cone chamfer from `r = cyl.radius` at `z_edge` to apex at `z_disk`.
                  // Always keep axis along `+zdir` so u ∈ [0, 2π] runs CCW matching `e_outer`!
                  let semi_ang = (cyl.radius / d_h).atan();
@@ -561,7 +561,7 @@ index 0f76b4a..08918af 100644
                  let (cone_ax3, cone_ang, r_ref, v_out, v_in) = if is_top {
                      let c_cone = orig.translated(&Vec3::from_dir(&zdir).scaled(z_edge));
                      (Ax3::new(c_cone, zdir, xdir)?, -semi_ang, cyl.radius, 0.0, slant)
-@@ -3274,7 +3274,7 @@ fn build_cylinder_rim(
+@@ -3276,7 +3276,7 @@ fn build_cylinder_rim(
          } else {
              // Exact frustum cone chamfer! Always keep axis along `+zdir` so u ∈ [0, 2π] runs CCW!
              let semi_ang = (d_rad / d_h).atan();
@@ -570,7 +570,7 @@ index 0f76b4a..08918af 100644
              let (cone_ax3, cone_ang, r_ref, v_out, v_in) = if is_top {
                  let c_cone = orig.translated(&Vec3::from_dir(&zdir).scaled(z_edge));
                  (Ax3::new(c_cone, zdir, xdir)?, -semi_ang, cyl.radius, 0.0, slant)
-@@ -3455,8 +3455,8 @@ fn try_build_concave_plane_cyl_fillet(
+@@ -3457,8 +3457,8 @@ fn try_build_concave_plane_cyl_fillet(
          for k in 0..8 {
              let ang = k as f64 * (PI * 0.25);
              let radial = Vec3::from_dir(&xdir)
@@ -604,10 +604,10 @@ index d2fcff2..9c81a50 100644
              trimmed(Curve2d::Line(l), v1, v2)
          }
 diff --git a/crates/occt-inttools/src/face_face.rs b/crates/occt-inttools/src/face_face.rs
-index 144c65c..380413c 100644
+index c9203e0..c3ea2c6 100644
 --- a/crates/occt-inttools/src/face_face.rs
 +++ b/crates/occt-inttools/src/face_face.rs
-@@ -4096,8 +4096,8 @@ fn intersect_shared_apex_obtuse_cones(
+@@ -4120,8 +4120,8 @@ fn intersect_shared_apex_obtuse_cones(
  
      let sa1 = c1.semi_angle();
      let sa2 = c2.semi_angle();
