@@ -399,6 +399,7 @@ dependencies = [
  "occt-sewing",
  "occt-shapeanalysis",
  "occt-shapefix",
+ "occt-shapeupgrade",
  "occt-topo",
 ]
 
@@ -739,6 +740,28 @@ dependencies = [
  "occt-sewing",
  "occt-shapeanalysis",
  "occt-shapediff",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-shapeupgrade"
+version = "0.1.0"
+dependencies = [
+ "occt-bnd",
+ "occt-bop",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-bspl",
+ "occt-check",
+ "occt-convert",
+ "occt-geom",
+ "occt-gp",
+ "occt-gprop",
+ "occt-libm",
+ "occt-math",
+ "occt-shapeanalysis",
+ "occt-shapefix",
  "occt-topo",
 ]
 

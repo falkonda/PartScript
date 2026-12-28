@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Roskuttan <roskuttan@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 16:22:04 +0530
-Subject: [PATCH 02/23] tests: check the tighter freeform boxes by what they
+Subject: [PATCH 02/26] tests: check the tighter freeform boxes by what they
  must do
 
 Since 54ea3d8 the boxes of freeform surfaces differ from OCCT 8.0.2 on purpose, but two tests still asked for OCCT's values. They now check that the sampled surface is inside its box, that the box is close to it, and that no tolerance derived from it is larger than OCCT's.
@@ -92,7 +92,7 @@ index 444072e..c702fa8 100644
 +    })
 +}
 diff --git a/crates/occt-extrema2/tests/extrema2_dss.rs b/crates/occt-extrema2/tests/extrema2_dss.rs
-index 082d690..eb1c3ec 100644
+index cd39386..d567719 100644
 --- a/crates/occt-extrema2/tests/extrema2_dss.rs
 +++ b/crates/occt-extrema2/tests/extrema2_dss.rs
 @@ -7,6 +7,7 @@ use occt_bnd::BndBox;
@@ -103,7 +103,7 @@ index 082d690..eb1c3ec 100644
  use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
  
  const TYPES: [ShapeEnum; 3] = [ShapeEnum::Vertex, ShapeEnum::Edge, ShapeEnum::Face];
-@@ -341,23 +342,24 @@ fn extrema2_dss() {
+@@ -342,23 +343,24 @@ fn extrema2_dss() {
                  let (side, t, i) = (id[0] as usize, id[1] as usize, id[2] as usize);
                  let m = if side == 0 { &m1 } else { &m2 };
                  let sh = m.0[t].find_key(i);
@@ -145,8 +145,8 @@ index 082d690..eb1c3ec 100644
                      continue;
                  }
              }
-@@ -373,3 +375,35 @@ fn extrema2_dss() {
-     eprintln!("  DistShapeShape: done/inner/count equal in {} of {} runs", agree_sets.1, agree_sets.0);
+@@ -384,3 +386,35 @@ fn extrema2_dss() {
+     }
      tl.finish("extrema2_dss");
  }
 +

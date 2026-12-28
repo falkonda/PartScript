@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Roskuttan <roskuttan@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 18:00:49 +0530
-Subject: [PATCH 05/23] Use occt-libm in the newest code too
+Subject: [PATCH 05/26] Use occt-libm in the newest code too
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
@@ -20,7 +20,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  12 files changed, 92 insertions(+), 88 deletions(-)
 
 diff --git a/Cargo.lock b/Cargo.lock
-index d7bcdb8..033bda2 100644
+index 52b948f..c76ce0c 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -134,6 +134,7 @@ dependencies = [
@@ -31,7 +31,7 @@ index d7bcdb8..033bda2 100644
   "occt-math",
   "occt-parallel",
   "occt-prim",
-@@ -854,6 +855,7 @@ dependencies = [
+@@ -855,6 +856,7 @@ dependencies = [
   "occt-geom",
   "occt-gp",
   "occt-gprop",
@@ -109,10 +109,10 @@ index 56271a3..576c0b3 100644
              t1
          } else if k == N_SAMPLES - 1 {
 diff --git a/crates/occt-fillet/src/chfi3d/general_builder.rs b/crates/occt-fillet/src/chfi3d/general_builder.rs
-index 20a3449..affe654 100644
+index 06be7ab..5e34e6b 100644
 --- a/crates/occt-fillet/src/chfi3d/general_builder.rs
 +++ b/crates/occt-fillet/src/chfi3d/general_builder.rs
-@@ -6699,7 +6699,7 @@ fn build_step_tool(
+@@ -6717,7 +6717,7 @@ fn build_step_tool(
                      } else {
                          // Concave fuse: verify all backing points stay strictly State::In!
                          let b_out = normalize2(add2(np_uv, nc_e_uv)).unwrap_or(np_uv);
@@ -121,7 +121,7 @@ index 20a3449..affe654 100644
                          let anc = p0.translated(&ue_v.scaled(0.5 * len));
                          let mut d = base_m.min(*r_cyl * 0.4);
                          for _ in 0..10 {
-@@ -6730,7 +6730,7 @@ fn build_step_tool(
+@@ -6748,7 +6748,7 @@ fn build_step_tool(
  
                      let poly_pts: Vec<(f64, f64)> = if !*is_convex {
                          let b_out = normalize2(add2(np_uv, nc_e_uv)).unwrap_or(np_uv);
@@ -130,7 +130,7 @@ index 20a3449..affe654 100644
                          let bp = sub2(tp_uv, scale2(np_uv, margin));
                          let be = scale2(b_out, -margin / sin_h);
                          let btc = sub2(tc_uv, scale2(nc_tc_uv, margin));
-@@ -6743,7 +6743,7 @@ fn build_step_tool(
+@@ -6761,7 +6761,7 @@ fn build_step_tool(
                          vec![tp_uv, bp, be1, be2, btc, tc_uv]
                      } else {
                          let b_out = normalize2(add2(np_uv, nc_e_uv)).unwrap_or(np_uv);
@@ -139,7 +139,7 @@ index 20a3449..affe654 100644
                          let bp = add2(tp_uv, scale2(np_uv, margin));
                          let be = scale2(b_out, margin / sin_h);
                          let btc = add2(tc_uv, scale2(nc_tc_uv, margin));
-@@ -6827,7 +6827,7 @@ fn build_step_tool(
+@@ -6845,7 +6845,7 @@ fn build_step_tool(
                      let gamma = 2.0 * (d_c / (2.0 * *r_cyl)).asin();
                      let rad_e = normalize2(sub2((0.0, 0.0), c_uv))?;
                      let tang_e = wc_uv;
@@ -148,7 +148,7 @@ index 20a3449..affe654 100644
                      let tc_uv = add2(c_uv, scale2(dir_tc, *r_cyl));
                      let s_rad = if *cyl_is_outer { 1.0 } else { -1.0 };
                      let nc_tc_uv = scale2(dir_tc, s_rad);
-@@ -6857,7 +6857,7 @@ fn build_step_tool(
+@@ -6875,7 +6875,7 @@ fn build_step_tool(
  
                      let poly_pts: Vec<(f64, f64)> = if !*is_convex {
                          let b_out = normalize2(add2(np_uv, nc_e_uv)).unwrap_or(np_uv);
@@ -157,7 +157,7 @@ index 20a3449..affe654 100644
                          let anc = p0.translated(&ue_v.scaled(0.5 * len));
                          let mut d = base_m.min(*r_cyl * 0.4);
                          for _ in 0..10 {
-@@ -6891,7 +6891,7 @@ fn build_step_tool(
+@@ -6909,7 +6909,7 @@ fn build_step_tool(
                          vec![qp, be1, be2, qc]
                      } else {
                          let b_out = normalize2(add2(np_uv, nc_e_uv)).unwrap_or(np_uv);
@@ -166,7 +166,7 @@ index 20a3449..affe654 100644
                          let qp = add2(tp_uv, scale2(chord_dir, chord_ext));
                          let qc = sub2(tc_uv, scale2(chord_dir, chord_ext));
                          let be = scale2(b_out, base_m / sin_h);
-@@ -10393,7 +10393,7 @@ fn merge_swallowed_tiny_face_specs(prepared: &mut Vec<PreparedSpec>) {
+@@ -10412,7 +10412,7 @@ fn merge_swallowed_tiny_face_specs(prepared: &mut Vec<PreparedSpec>) {
                  // lies strictly on the solid side of `F_mid` at distance > r (meaning the ball passes
                  // completely clear of `F_mid` and swallows it!).
                  let theta_lr = PI - ndot_lr.acos();
@@ -176,10 +176,10 @@ index 20a3449..affe654 100644
                  let center = v0.translated(&b_out.scaled(-r / sin_h));
                  let dist_to_mid = Vec3::from_points(pa0, &center).dot(n_mid);
 diff --git a/crates/occt-fillet/src/chfi3d/polyhedron_fillet.rs b/crates/occt-fillet/src/chfi3d/polyhedron_fillet.rs
-index f38fc81..a19a943 100644
+index f6defac..a2873d7 100644
 --- a/crates/occt-fillet/src/chfi3d/polyhedron_fillet.rs
 +++ b/crates/occt-fillet/src/chfi3d/polyhedron_fillet.rs
-@@ -727,7 +727,7 @@ fn build_convex_polyhedron_from_planes(
+@@ -728,7 +728,7 @@ fn build_convex_polyhedron_from_planes(
          let mut best_max_lat = f64::INFINITY;
          for step in 0..16 {
              let ang = PI * (step as f64 / 16.0);
@@ -188,7 +188,7 @@ index f38fc81..a19a943 100644
              let max_lat = ring_faces
                  .iter()
                  .map(|&fi| k_faces[fi].normal.dot(&cand).abs())
-@@ -833,7 +833,7 @@ fn build_spherical_corner_patch(
+@@ -834,7 +834,7 @@ fn build_spherical_corner_patch(
      let mut best_max_lat = f64::INFINITY;
      for step in 0..16 {
          let ang = PI * (step as f64 / 16.0);
@@ -316,10 +316,10 @@ index f38fc81..a19a943 100644
                  if ml < best_lat {
                      best_lat = ml;
 diff --git a/crates/occt-fillet/src/chfi3d/rolling_ball.rs b/crates/occt-fillet/src/chfi3d/rolling_ball.rs
-index 19024f0..21da853 100644
+index 426a805..49513ae 100644
 --- a/crates/occt-fillet/src/chfi3d/rolling_ball.rs
 +++ b/crates/occt-fillet/src/chfi3d/rolling_ball.rs
-@@ -4904,7 +4904,7 @@ fn apply_closed_extruded_wall_on_surface_direct(
+@@ -5050,7 +5050,7 @@ fn apply_closed_extruded_wall_on_surface_direct(
                  for i in 0..=n_spans {
                      let s = i as f64 / n_spans as f64;
                      let phi = phi_a + s * (phi_b - phi_a);
@@ -328,7 +328,7 @@ index 19024f0..21da853 100644
                      let q2 = (c2.0 + r_cyl * cp, c2.1 + r_cyl * sp);
                      let n2_2d = (rad_sign * cp, rad_sign * sp);
                      let tan_2d = (-dir_sign * sp, dir_sign * cp);
-@@ -5795,7 +5795,7 @@ pub(crate) fn apply_concave_crease_into_rounds_direct(
+@@ -5941,7 +5941,7 @@ pub(crate) fn apply_concave_crease_into_rounds_direct(
          for i in 0..=n_spans {
              let lam = i as f64 / n_spans as f64;
              let phi = 0.5 * PI + lam * (alpha_hi - 0.5 * PI);
@@ -337,7 +337,7 @@ index 19024f0..21da853 100644
              let z_c = r_sum * sp;
              let s_h = r_sum * cp;
              let coeff = s_h * (1.0 - h12) / h_denom;
-@@ -5814,11 +5814,11 @@ pub(crate) fn apply_concave_crease_into_rounds_direct(
+@@ -5960,11 +5960,11 @@ pub(crate) fn apply_concave_crease_into_rounds_direct(
              let wall1_first = alpha1 > alpha2;
              let n_tr = 16usize;
              let mut tr = Vec::with_capacity(n_tr + 1);
@@ -351,7 +351,7 @@ index 19024f0..21da853 100644
                  let z_c = r_sum * sp;
                  let s_cyl = r_sum * cp;
                  let s_wall = (r_sum - z_c * sa_hi) / ca_hi;
-@@ -6789,7 +6789,7 @@ pub(crate) fn apply_var_rad_plane_cyl_open_direct(
+@@ -6927,7 +6927,7 @@ pub(crate) fn apply_var_rad_plane_cyl_open_direct(
                  "variable blend setback exceeds cylinder radius",
              ));
          }
@@ -360,7 +360,7 @@ index 19024f0..21da853 100644
          let e_pt = c_loc.translated(&r_hat.scaled(radius_cyl));
          let p1 = e_pt.translated(&r_hat.scaled(wp_r * d_plane));
          let p2 = e_pt.translated(&z_v.scaled(wc_z * d_cyl));
-@@ -8994,8 +8994,8 @@ fn apply_open_planar_wall_chain_direct(
+@@ -9140,8 +9140,8 @@ fn apply_open_planar_wall_chain_direct(
          let u_perp = u1.subtracted(&u2.scaled(cos_phi)).normalized()?;
          let ang = v * phi;
          Ok(c.translated(
@@ -371,7 +371,7 @@ index 19024f0..21da853 100644
          ))
      };
  
-@@ -9116,7 +9116,7 @@ fn apply_open_planar_wall_chain_direct(
+@@ -9262,7 +9262,7 @@ fn apply_open_planar_wall_chain_direct(
          else {
              unreachable!();
          };

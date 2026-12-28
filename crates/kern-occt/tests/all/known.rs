@@ -341,6 +341,9 @@ fn rounds_that_change_their_radius() {
     assert_eq!(run("b=box(20,10,10)\nb.fillet(1,Z,to=1)\nb").to_string(), run("b=box(20,10,10)\nb.fillet(1,Z)\nb").to_string());
 }
 
+/// What the piece where three smooth rounds of size 1 meet at a square corner takes of the cube there.
+const CORNER: f64 = 44.0 / 175.0;
+
 /// A smooth round of size 1 on a square edge takes 1/10 of its length away, with the centroid 10/63 from
 /// either face.
 #[test]
@@ -357,11 +360,50 @@ fn smooth_rounds() {
     // It is a round like any other for what comes after.
     let r = run("b=box(70,140,8)\nb.fillet(10,Z)\nb.fillet(2.5,top,smooth=True)\nprint(b.edges(top,convex).count)\nb.shell(1.2,bottom)");
     assert!(r.ok() && r.warnings.is_empty() && r.output[0].1 == "0", "{r}");
-    // Where three meet there are lines, and it says so.
-    let r = run("b=box(20,10,10)\nb.fillet(1,smooth=True)");
-    assert!(r.ok() && r.warnings.len() == 1 && r.warnings[0].to_string().contains("at 8 corners three smooth rounds meet in fine lines"), "{r}");
+    // Three of them end on one smooth piece at a corner, which no other round has to know about.
+    let taken = |n: f64, a: f64, b: f64, c: f64, d: f64| 0.1 * d * d * 4.0 * (a + b + c - 6.0 * d) + n * CORNER * d * d * d;
+    for d in [0.5, 1.0, 2.0, 4.0] { near(volume(&format!("b=box(20,10,10)\nb.fillet({d},smooth=True)")), 2000.0 - taken(8.0, 20.0, 10.0, 10.0, d), 1e-8, "all around"); }
+    let r = run("b=box(20,10,10)\nb.fillet(1,smooth=True)\nprint(b.faces.count)\nb.shell(0.8,front)");
+    assert!(r.warnings.is_empty() && r.output[0].1 == "26", "{r}");
+    // At other angles too, on and on around the axis; what the corners take does not depend on the height.
+    for n in [3, 5, 6, 7] {
+        let at = |h: f64| volume(&format!("b=ngon({n},10).extrude({h})\nb.fillet(1,smooth=True)"));
+        let (one, two) = (at(8.0), at(9.0));
+        let (area, turn) = (0.5 * n as f64 * 100.0 * (2.0 * PI / n as f64).sin(), 2.0 * PI / n as f64);
+        near(two - one, area - n as f64 * 0.1 * turn.sin(), 1e-7, "a slice of a prism");
+        for a in [0, 7, 30] { let r = run(&format!("b=ngon({n},10).extrude(8).rotate(Z,{a})\nb.fillet(1,Z or top,smooth=True)\nprint(b.faces.count)")); assert!(r.ok() && r.warnings.is_empty() && r.output[0].1 == format!("{}", 2 + 4 * n), "{r}"); }
+    }
+    // Where outside and inside edges meet there are lines, and it says so.
+    let r = run("b=box(20,20,5)+box(10,10,10)\nb.fillet(1,smooth=True)");
+    assert!(r.ok() && r.warnings.len() == 1 && r.warnings[0].to_string().contains("at 4 corners smooth rounds meet in fine lines"), "{r}");
     let r = run("b=box(20,10,10)\nb.fillet(5.5,Z,smooth=True)");
     assert_eq!(r.errors[0].to_string().lines().skip(1).collect::<Vec<_>>(), ["  fix: use r of at most 4.9"], "{r}");
     near(volume("b=box(20,10,10)\nb.fillet(5,Z,smooth=True)"), 1900.0, 1e-9, "as large as fits");
     assert!(run("b=rect(9,9).fillet(1,smooth=True).extrude(2)").to_string().contains("corners of a 2D shape cannot be smooth ones"));
+}
+
+/// Smooth rounds go on around free-form walls: the ones that smooth upright edges leave, and an ellipse.
+#[test]
+fn smooth_rounds_along_smooth_walls() {
+    let length = |at: &dyn Fn(f64) -> (f64, f64)| (0..20000).map(|i| { let (p, q) = (at(i as f64 / 2e4), at((i + 1) as f64 / 2e4)); (p.0 - q.0).hypot(p.1 - q.1) }).sum::<f64>();
+    // A quarter of such an outline's corner for an edge of size 1.
+    let corner = length(&|t| { let s = 1.0 - t; (s.powi(4) + 2.0 * t * s.powi(3), t.powi(4) + 2.0 * s * t.powi(3)) });
+    let outline = |a: f64, b: f64, d: f64| 2.0 * (a + b) - 8.0 * d + 4.0 * d * corner;
+    // By Pappus, inside the outline or outside.
+    let blend = |len: f64, way: f64, d: f64| 0.1 * d * d * (len + way * 2.0 * PI * d * 10.0 / 63.0);
+    let case = (60.0 * 40.0 - 0.4 * 25.0) * 12.0;
+    for (sel, n) in [("top", 1.0), ("bottom", 1.0), ("top and front", 1.0), ("top or bottom", 2.0)] {
+        near(volume(&format!("b=box(60,40,12)\nb.fillet(5,Z,smooth=True)\nb.fillet(2,{sel},smooth=True)")), case - n * blend(outline(60.0, 40.0, 5.0), -1.0, 2.0), 1e-7, sel);
+    }
+    let tool = "t=box(40,30,9).at(0,0,4)\nt.fillet(5,Z,smooth=True)\n";
+    let (area, len) = (1200.0 - 10.0, outline(40.0, 30.0, 5.0));
+    near(volume(&format!("{tool}b=box(60,50,12)-t\nb.fillet(2,concave and not Z,smooth=True)")), 36000.0 - area * 8.0 + blend(len, -1.0, 2.0), 1e-7, "pocket floor");
+    near(volume(&format!("{tool}b=box(60,50,5)+t\nb.fillet(2,concave and not Z,smooth=True)")), 15000.0 + area * 8.0 + blend(len, 1.0, 2.0), 1e-7, "boss");
+    let len = length(&|t| (15.0 * (2.0 * PI * t).cos(), 8.0 * (2.0 * PI * t).sin()));
+    near(volume("b=ellipse(15,8).extrude(10)\nb.fillet(2,top,smooth=True)"), PI * 1200.0 - blend(len, -1.0, 2.0), 1e-7, "ellipse");
+    // It goes on to a hollow case, and says how much fits where the outline bends too tightly.
+    let r = run("b=box(60,40,12)\nb.fillet(8,Z,smooth=True)\nb.fillet(2,bottom,smooth=True)\nb.shell(0.8,top)");
+    assert!(r.ok() && r.warnings.is_empty(), "{r}");
+    let r = run("b=box(60,40,12)\nb.fillet(5,Z,smooth=True)\nb.fillet(4,top,smooth=True)");
+    assert!(r.errors[0].to_string().contains("fix: use r of at most 2."), "{r}");
 }

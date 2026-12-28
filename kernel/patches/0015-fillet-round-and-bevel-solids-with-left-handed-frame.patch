@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Roskuttan <roskuttan@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 10:18:27 +0000
-Subject: [PATCH 15/23] fillet: round and bevel solids with left-handed frames
+Subject: [PATCH 15/26] fillet: round and bevel solids with left-handed frames
 
 The wall of a disc that was extruded along its normal has a left-handed frame, and so have the faces of a mirrored
 solid. The normal dS/du x dS/dv of such a plane runs against its axis, and that of such a cylinder, cone, sphere or
@@ -42,10 +42,10 @@ index 16ffaba..f882a10 100644
          let at = ring.center.translated(&r.scaled(ring.circle_radius));
          let (convex, a, b) = classify_4_sectors(&mut clf, &[at], to_3d(n1), to_3d(n2), eps)?;
 diff --git a/crates/occt-fillet/src/chfi3d/chain.rs b/crates/occt-fillet/src/chfi3d/chain.rs
-index f5286d9..0c2e0ec 100644
+index c45fe35..fff539f 100644
 --- a/crates/occt-fillet/src/chfi3d/chain.rs
 +++ b/crates/occt-fillet/src/chfi3d/chain.rs
-@@ -34,7 +34,7 @@ fn face_outward_normal_at_edge(face: &Face, edge: &Edge, t: f64) -> Option<Vec3>
+@@ -53,7 +53,7 @@ fn face_outward_normal_at_edge(face: &Face, edge: &Edge, t: f64) -> Option<Vec3>
      let flip = (face.orientation() == Orientation::Reversed) ^ tr.is_negative();
      let mut n = match surf.as_ref() {
          Surface::Plane(pln) => {
@@ -55,18 +55,18 @@ index f5286d9..0c2e0ec 100644
              Vec3::from_dir(&d)
          }
 diff --git a/crates/occt-fillet/src/chfi3d/general_builder.rs b/crates/occt-fillet/src/chfi3d/general_builder.rs
-index 167f959..0067dab 100644
+index 0e44fb6..5a63807 100644
 --- a/crates/occt-fillet/src/chfi3d/general_builder.rs
 +++ b/crates/occt-fillet/src/chfi3d/general_builder.rs
 @@ -71,6 +71,7 @@ use crate::chfi3d::solid_builder::{
  // `SectionShape` is the public non-circular section of `MakeFillet::add_section`; `BlendSection`
  // (from rolling_ball) is the straight-or-arc section of the variable-radius tools.
- use crate::chfi3d::blend_section::{BlendSection as SectionShape, SectionNet, VariableSection};
+ use crate::chfi3d::blend_section::{BlendSection as SectionShape, SectionNet, CornerStyle, VariableSection};
 +use crate::chfi3d::plane_normal;
  use crate::error::{Error, Result};
  
  const TOL: f64 = precision::confusion();
-@@ -3610,7 +3611,7 @@ fn prepare_specs(
+@@ -3613,7 +3614,7 @@ fn prepare_specs(
                      }
  
                      let pln = bas_p.plane()?;
@@ -76,12 +76,12 @@ index 167f959..0067dab 100644
                      );
                      n_p = n_p.subtracted(&ue_v.scaled(n_p.dot(&ue_v))).normalized()?;
 diff --git a/crates/occt-fillet/src/chfi3d/mod.rs b/crates/occt-fillet/src/chfi3d/mod.rs
-index b6af20f..c846170 100644
+index 80ab338..42d3e1d 100644
 --- a/crates/occt-fillet/src/chfi3d/mod.rs
 +++ b/crates/occt-fillet/src/chfi3d/mod.rs
-@@ -29,6 +29,18 @@ pub(crate) mod rolling_ball;
- pub mod solid_builder;
+@@ -34,6 +34,18 @@ pub(crate) mod sphere_grid;
  pub(crate) mod spline_blends;
+ pub(crate) mod turned_edge;
  
 +use occt_gp::{Ax3, Dir};
 +
@@ -95,14 +95,14 @@ index b6af20f..c846170 100644
 +    }
 +}
 +
- pub use blend_section::{BlendSection, SectionBlend, VariableSection};
+ pub use blend_section::{BlendSection, SectionBlend, CornerStyle, VariableSection};
  pub use builder::{search_sing, ChFi3dBuilder, FilletShape};
  pub use ch_builder::ChFi3dChBuilder;
 diff --git a/crates/occt-fillet/src/chfi3d/polyhedron_fillet.rs b/crates/occt-fillet/src/chfi3d/polyhedron_fillet.rs
-index a19a943..6be45b2 100644
+index a2873d7..f4fb9a9 100644
 --- a/crates/occt-fillet/src/chfi3d/polyhedron_fillet.rs
 +++ b/crates/occt-fillet/src/chfi3d/polyhedron_fillet.rs
-@@ -40,6 +40,7 @@ use crate::chfi3d::solid_builder::{
+@@ -41,6 +41,7 @@ use crate::chfi3d::solid_builder::{
      attach_exact_pcurve, attach_line_pcurve, faces_to_solid, make_planar_face_from_edges, rev_edge,
      FilletEdgeSpec, FilletHistory, MeshBRep,
  };
@@ -110,7 +110,7 @@ index a19a943..6be45b2 100644
  use crate::error::{Error, Result};
  
  const TOL: f64 = 1e-7;
-@@ -234,7 +235,7 @@ fn extract_face_plane(face: &Face, s_vol: f64) -> Option<(Pnt, Vec3)> {
+@@ -235,7 +236,7 @@ fn extract_face_plane(face: &Face, s_vol: f64) -> Option<(Pnt, Vec3)> {
      match hs.as_ref() {
          Surface::Plane(pln) => {
              let mut p = *pln.location();
@@ -120,18 +120,18 @@ index a19a943..6be45b2 100644
              n_dir.transform(trsf);
              Some((p, Vec3::from_dir(&n_dir).scaled(sign)))
 diff --git a/crates/occt-fillet/src/chfi3d/rolling_ball.rs b/crates/occt-fillet/src/chfi3d/rolling_ball.rs
-index 0ae035d..80aadcb 100644
+index 4476d29..3bab004 100644
 --- a/crates/occt-fillet/src/chfi3d/rolling_ball.rs
 +++ b/crates/occt-fillet/src/chfi3d/rolling_ball.rs
-@@ -45,6 +45,7 @@ use occt_topo::{
- };
+@@ -46,6 +46,7 @@ use occt_topo::{
  
+ use crate::chfi3d::closed_skin::{closed_skin, Run, Section, Skin};
  use crate::chfi3d::solid_builder::{eval_radius_law, RadiusLaw};
 +use crate::chfi3d::plane_normal;
  use crate::error::{Error, Result};
  
  const TOL: f64 = precision::confusion();
-@@ -3746,7 +3747,7 @@ pub(crate) fn apply_var_rad_planar_direct(
+@@ -3824,7 +3825,7 @@ pub(crate) fn apply_var_rad_planar_direct(
      let face_plane_normal = |f: &Face| -> Option<Vec3> {
          let (Some(s), _) = brep_tool::surface(f) else { return None };
          let Surface::Plane(pln) = s.as_ref() else { return None };
@@ -140,7 +140,7 @@ index 0ae035d..80aadcb 100644
          if f.as_shape().orientation() == Orientation::Reversed {
              n = n.reversed();
          }
-@@ -4832,7 +4833,7 @@ fn apply_closed_extruded_wall_on_surface_direct(
+@@ -4978,7 +4979,7 @@ fn apply_closed_extruded_wall_on_surface_direct(
          let mut seg_secs: Vec<CrossSection> = Vec::new();
          match s2_arc.as_ref() {
              Surface::Plane(pln) => {
@@ -149,7 +149,7 @@ index 0ae035d..80aadcb 100644
                  let n2_2d_raw = (n_raw.dot(&x_ax), n_raw.dot(&y_ax));
                  let nl = n2_2d_raw.0.hypot(n2_2d_raw.1);
                  if nl < 1e-6 {
-@@ -5498,7 +5499,7 @@ pub(crate) fn apply_concave_crease_into_rounds_direct(
+@@ -5644,7 +5645,7 @@ pub(crate) fn apply_concave_crease_into_rounds_direct(
      let plane_out_normal = |f: &Face| -> Option<Vec3> {
          let (Some(s), _) = brep_tool::surface(f) else { return None };
          let Surface::Plane(pln) = s.as_ref() else { return None };
@@ -159,18 +159,18 @@ index 0ae035d..80aadcb 100644
              n.reversed()
          } else {
 diff --git a/crates/occt-fillet/src/chfi3d/solid_builder.rs b/crates/occt-fillet/src/chfi3d/solid_builder.rs
-index 83da512..9560603 100644
+index edd2d2b..dfb8862 100644
 --- a/crates/occt-fillet/src/chfi3d/solid_builder.rs
 +++ b/crates/occt-fillet/src/chfi3d/solid_builder.rs
 @@ -35,6 +35,7 @@ use occt_topo::{
  };
  
- use crate::chfi3d::blend_section::{SectionBlend, VariableSection};
+ use crate::chfi3d::blend_section::{SectionBlend, CornerStyle, VariableSection};
 +use crate::chfi3d::plane_normal;
  use crate::error::{Error, Result};
  
  const TOL: f64 = 1e-7;
-@@ -272,7 +273,7 @@ fn face_outward_normal(f: &Face) -> Option<(Pnt, Dir)> {
+@@ -274,7 +275,7 @@ fn face_outward_normal(f: &Face) -> Option<(Pnt, Dir)> {
      let loc = f.as_shape().location().transformation();
      if let Surface::Plane(pln) = hs.as_ref() {
          let mut p = *pln.location();
@@ -179,7 +179,7 @@ index 83da512..9560603 100644
          p.transform(loc);
          n.transform(loc);
          if f.as_shape().orientation() == Orientation::Reversed {
-@@ -2943,6 +2944,11 @@ fn detect_cylinder(s: &Shape) -> Option<CylGeom> {
+@@ -2945,6 +2946,11 @@ fn detect_cylinder(s: &Shape) -> Option<CylGeom> {
              Surface::Cylinder(c) => {
                  let mut ax = *c.position();
                  ax.transform(loc);
@@ -191,7 +191,7 @@ index 83da512..9560603 100644
                  cyl = Some((ax, c.radius()));
              }
              Surface::Plane(p) => {
-@@ -4612,7 +4618,7 @@ fn try_build_odd_first_mixed_fillet(
+@@ -4614,7 +4620,7 @@ fn try_build_odd_first_mixed_fillet(
              let flip = (f.orientation() == Orientation::Reversed) ^ tr.is_negative();
              let mut n = match surf.as_ref() {
                  Surface::Plane(pln) => {
