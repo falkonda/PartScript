@@ -461,6 +461,7 @@ b.faces(all).count>5 = True
 | `.draft(deg,sel...,pull=,at=)` | tilts faces, without `sel` all flat and round ones that stand along `pull`, z by default; the size stays at the level `at`, z=0 by default, and gets smaller above |
 | `.offset(d)` | grows by `d`, shrinks if negative |
 | `.section(normal,pos)` | the flat cut at that position along the normal |
+| `.split(normal,pos)` | cuts the body in two there and gives both pieces, first the one below the plane: `low,high=b.split(Z,5)`. For parts that are printed in halves |
 
 All of them take `name="..."` for later selection. `fillet`, `chamfer` and `offset` also work on
 2D shapes, see above.
@@ -500,6 +501,8 @@ c.hole(3,at=[10,10],cbore=[6,3])
 d=c.offset(-0.2)
 f=c.section(Z,5)
 f.area
+low,high=c.split(Z,5)
+low.hole(2,at=[8,8],depth=3)
 ```
 
 ## Questions

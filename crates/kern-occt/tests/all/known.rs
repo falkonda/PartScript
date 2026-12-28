@@ -250,6 +250,29 @@ fn holes_from_a_side() {
     for (src, why) in bad { assert!(run(src).to_string().contains(why), "{src}\n{}", run(src)); }
 }
 
+/// The two sides of a plane: together they are the whole part again. Script, volume below, solids below and above.
+#[test]
+fn halves() {
+    let cases = [
+        ("p=(box(40,20,10)-cylinder(3,30)).split(X,5)", 25.0 * 200.0 - 90.0 * PI, 1, 1),
+        ("p=sphere(10).split(Z,0)", 2000.0 / 3.0 * PI, 1, 1),
+        ("p=sphere(10).split([1,1,1])", 2000.0 / 3.0 * PI, 1, 1),
+        ("p=(cylinder(10,20)-cylinder(8,20)).split(X)", 360.0 * PI, 1, 1),
+        // the plane lies in a face of the step
+        ("p=(box(20,20,5)+box(10,10,10)).split(Z,5)", 2000.0, 1, 1),
+        ("p=(box(60,20,5)+box(10,20,10).at([[-20,0],[20,0]])).split(Z,7)", 60.0 * 100.0 + 2.0 * 400.0, 1, 2),
+        // the plane goes between two solids
+        ("p=(box(5,5,5)+box(5,5,5).at(20,0)).split(X,10)", 125.0, 1, 1),
+    ];
+    all(&cases, |(src, below, low, high)| {
+        let piece = |i: usize| format!("{src}\nb=p[{i}]");
+        let (a, c) = (mass_of_pieces(&piece(0)).volume, mass_of_pieces(&piece(1)).volume);
+        near(a, *below, 1e-9, src);
+        near(a + c, mass_of_pieces(&format!("b={}", &src[2..src.find(".split").unwrap()])).volume, 1e-9, src);
+        assert_eq!((bodies(&piece(0), "b").len(), bodies(&piece(1), "b").len()), (*low, *high), "{src}");
+    });
+}
+
 /// Script, number of sheets, faces in all, area.
 #[test]
 fn sections() {

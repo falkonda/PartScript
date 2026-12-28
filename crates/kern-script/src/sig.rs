@@ -197,6 +197,7 @@ body|pick.shell(t:num,*sel:sel) body
 body|pick.draft(deg:num,*sel:sel,pull:list=,at:list=) body
 body|shape|list.offset(d:num) same
 body.section(normal:list,pos:num=) body
+body.split(normal:list,pos:num=) list
 body|shape.cut(*tools:body|shape|list) same
 body|shape.union(*bodies:body|shape|list) same
 body|shape.intersect(b:body|shape|list) same

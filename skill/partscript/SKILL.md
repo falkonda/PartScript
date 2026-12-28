@@ -111,7 +111,8 @@ and `.fillet(1,Z,to=4)` goes evenly from 1 at the lower (left, front) end of a s
 `.hole(d,at=,depth=,on=,cbore=[wide,depth],csink=[wide,angle])` drills from above, or from
 another side with `on=bottom`, starting where it meets the body, and right through without
 `depth`; `wide` is the diameter at the surface; `at` is one point or a list in model coordinates.
-`.shell(t,open faces)` `.offset(d)` `.section(normal,pos)`. `.draft(deg,faces)`, without faces all
+`.shell(t,open faces)` `.offset(d)` `.section(normal,pos)`,
+`low,high=b.split(normal,pos)` cuts in two. `.draft(deg,faces)`, without faces all
 upright ones, keeps the size at z=0 and narrows upwards; holes widen.
 
 **Selectors** choose edges and faces; different kinds narrow, equal kinds add, and `and` `or`

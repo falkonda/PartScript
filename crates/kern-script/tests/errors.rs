@@ -141,6 +141,7 @@ const CASES: &[(&str, &[&str])] = &[
     ("b=cylinder(9,9)\nb.hole(3,on=round)", &["2: hole: `round` is a curved face; this needs a flat one | add flat; the match is 1 round r 9"]),
     ("b=box(9,9,9)\nb.chamfer(1,top,d2=2)", &["2: a chamfer with two sizes needs on= | on= names the face where d is measured, such as on=top"]),
     ("b=box(9,9,9)\nb.section(Z,20)", &["2: section: the plane does not meet the body | move the plane; see the body's box"]),
+    ("b=box(9,9,9)\na,c=b.split(Z,9)\na.volume", &["2: split: the plane does not cut the body in two | move the plane; see the body's box"]),
     ("a=circle(3).extrude(5,6)", &["1: extrude takes at most 1 argument | usage: extrude(h, center=, twist=, at=)"]),
     ("a=1=2", &["1: only one `=` per line | assign on two lines"]),
     ("a=b,c=1,2", &["1: only one `=` per line | assign on two lines"]),
