@@ -734,9 +734,22 @@ impl<K: Kernel> Eval<'_, K> {
                 let (inner, gap) = (self.switch(line, b, "inner")?, self.num_or(line, b, "gap", 0.0)?);
                 let teeth = usize::try_from(z).unwrap_or(0);
                 self.charge(line, 30 * teeth.min(1000))?;
-                let p = bad(line, stock::gear(m, teeth, angle, inner, gap))?;
-                if !inner && teeth < stock::fewest(angle) && angle < 25.0 { self.hint(line, format!("gear: with {z} teeth and an angle of {} the feet of the teeth can jam in a large gear", num(angle)), format!("use {} teeth or more, or angle=25 for both gears", stock::fewest(angle))); }
+                let x = self.num_or(line, b, "x", 0.0)?;
+                let p = bad(line, stock::gear(m, teeth, angle, inner, gap, x))?;
+                if !inner && teeth < stock::fewest(angle, x) && angle < 25.0 {
+                    // Rounded up, so that following the advice is enough.
+                    let more = ((1.0 - teeth as f64 * angle.to_radians().sin().powi(2) / 2.0) * 100.0 - 1e-9).ceil() / 100.0;
+                    self.hint(line, format!("gear: with {z} teeth and an angle of {} the feet of the teeth can jam in a large gear", num(angle)), format!("use {} teeth or more, x={} here and gear_dist for the distance, or angle=25 for both gears", stock::fewest(angle, x), num(more)));
+                }
                 Ok(Value::Shape(Arc::new(p)))
+            }
+            "gear_dist" => {
+                let m = self.length(line, b, "m")?;
+                let mut z = [0; 2];
+                for (z, n) in z.iter_mut().zip(["z1", "z2"]) { let v = b.take(n).unwrap_or(Value::None); *z = usize::try_from(self.whole(line, v, n)?).unwrap_or(0); }
+                let x = [self.num_or(line, b, "x1", 0.0)?, self.num_or(line, b, "x2", 0.0)?];
+                let (angle, inner) = (self.num_or(line, b, "angle", 20.0)?, self.switch(line, b, "inner")?);
+                Ok(Value::Num(bad(line, stock::gear_dist(m, z, x, angle, inner))?))
             }
             "thread" => {
                 let (inner, gap) = (self.switch(line, b, "inner")?, self.num_or(line, b, "gap", 0.0)?);
@@ -781,7 +794,7 @@ impl<K: Kernel> Eval<'_, K> {
                     "hex" => (s.hex[1], None),
                     "socket" => (s.d, Some((s.socket[1], s.socket[2]))),
                     "flat" => {
-                        let Some([dk, key, deep]) = s.flat else { return err(line, format!("there is no flat head for M{}", num(s.d)), "use head=\"socket\", or M3 to M12, M16 or M20") };
+                        let Some([dk, key, deep]) = s.flat else { return err(line, format!("there is no flat head for M{}", num(s.d)), "use head=\"socket\", or M2 to M12, M16 or M20") };
                         let k = (dk - s.d) / 2.0;
                         if length <= k + c { return err(line, format!("the head alone is {} long: the length of a flat head screw counts it", num(k)), "use a longer screw"); }
                         half.extend([[r, -k], [dk / 2.0, 0.0]]);

@@ -34,7 +34,7 @@ fn all_sizes_of_screws_and_nuts_are_sound() {
         cases.push(format!("b=thread(\"{s}\",{long})"));
         cases.push(format!("b=nut(\"{s}\",gap=0.05)"));
         for h in ["socket", "hex", "flat"] {
-            if h != "flat" || !["M1.6", "M2", "M2.5", "M14", "M24"].contains(&s) { cases.push(format!("b=screw(\"{s}\",{long},head=\"{h}\")")); }
+            if h != "flat" || !["M1.6", "M14", "M24"].contains(&s) { cases.push(format!("b=screw(\"{s}\",{long},head=\"{h}\")")); }
         }
     }
     all(&cases, |src| {
@@ -67,6 +67,21 @@ e=gear(2,20).extrude(5).at(40)
 print(overlap(a,b)<1e-6,overlap(c,d)<1e-3,overlap(ring,e)<1e-3)");
     assert!(r.ok(), "{r}");
     assert_eq!(r.output.iter().map(|o| o.1.as_str()).collect::<Vec<_>>(), ["True True True"], "{r}");
+}
+
+/// Shifted gears at the distance that `gear_dist` gives touch, but share nothing; a little closer they do. The last pair is a ring.
+#[test]
+fn shifted_gears_mesh() {
+    let cases = [(12, 24, 0.6, 0.36, 20, false), (9, 31, 0.5, 0.0, 20, false), (12, 40, 0.3, -0.3, 20, false), (20, 21, -0.2, 0.7, 25, false), (12, 42, 0.3, 0.5, 20, true), (18, 60, 0.4, 0.0, 20, true)];
+    all(&cases, |(z1, z2, x1, x2, angle, ring)| {
+        let word = if *ring { "True" } else { "False" };
+        // A gap of the second one has to look at the first one.
+        let other = if *ring { format!("(circle({z2}+9)-gear(2,{z2},angle={angle},x={x2},inner=True)).extrude(5)") } else { format!("gear(2,{z2},angle={angle},x={x2}).rotate(Z,{}).extrude(5)", if z2 % 2 == 0 { 180.0 / f64::from(*z2) } else { 0.0 }) };
+        let away = if *ring { -1.0 } else { 1.0 };
+        let r = run(&format!("d=gear_dist(2,{z1},{z2},x1={x1},x2={x2},angle={angle},inner={word})\na=gear(2,{z1},angle={angle},x={x1}).extrude(5)\nb={other}\nprint(overlap(a,b.at({away}*d))<5e-3,overlap(a,b.at({away}*d-0.05))>0.05)"));
+        assert!(r.ok(), "{r}");
+        assert_eq!(r.output[0].1, "True True", "{z1} {z2} {ring}\n{r}");
+    });
 }
 
 /// A flat face through the flanks of a thread still breaks the body. Once the kernel can do it, this

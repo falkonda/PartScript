@@ -216,7 +216,7 @@ mod tests {
             p.holes = vec![reversed(&shape::circle(4.0).unwrap().outer), reversed(&shape::slot(3.0, 20.0).unwrap().outer.iter().map(|s| match s { Seg2::Line { a, b } => Seg2::Line { a: *a + Vec2::new(12.0, 0.0), b: *b + Vec2::new(12.0, 0.0) }, Seg2::Arc { a, b, center, ccw } => Seg2::Arc { a: *a + Vec2::new(12.0, 0.0), b: *b + Vec2::new(12.0, 0.0), center: *center + Vec2::new(12.0, 0.0), ccw: *ccw }, s => s.clone() }).collect::<Vec<_>>())];
             p
         };
-        let gear = crate::stock::gear(2.0, 20, 20.0, false, 0.1).unwrap();
+        let gear = crate::stock::gear(2.0, 20, 20.0, false, 0.1, 0.0).unwrap();
         let oval = shape::ellipse(30.0, 10.0).unwrap();
         for (p, off) in [(&plate, 1e-7), (&gear, 1e-6), (&oval, 1e-6)] {
             let loops: Vec<Loop> = std::iter::once(&p.outer).chain(&p.holes).cloned().collect();

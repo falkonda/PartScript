@@ -97,7 +97,8 @@ height, `.sweep(path)`, `loft(s,t.at(0,0,9),...,ruled=True)`. Paths: `path([x,y,
 
 **Ready-made** `thread("M8",h)` (`inner=True,gap=0.1` to cut a hole with, exactly as deep), `screw("M4",16,head="hex")`
 (or `"socket"`, `"flat"`; hangs down from z=0), `nut("M4")`, and in 2D `gear(module,teeth)`
-and `text("M8\nmax",h)`, capitals `h` high, centred or `align="left"`, `font="x.ttf"`: a list of shapes.
+(`x=0.3` shifts the profile; `gear_dist(m,z1,z2,x1=,x2=,inner=)` is how far apart two sit) and
+`text("M8\nmax",h)`, capitals `h` high, centred or `align="left"`, `font="x.ttf"`: a list of shapes.
 
 **Moving** `.at(x,y,z)` by that much; `.at(points,z=)` copies, a list. `.rotate(axis,deg,at=)`
 `.mirror(normal,at=)` `.scale(k)` `.around(n,deg=)` copies about z. `.on(b,top)` puts z=0 on

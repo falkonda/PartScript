@@ -279,9 +279,10 @@ export([plate,mark],"cut.dxf")
 | `thread(size,h,pitch=,inner=,gap=)` | a rod with a thread, standing on z=0. `size` is `"M8"`, `"M8x1"` for a finer pitch, or a diameter together with `pitch=`. `inner=True` makes what a hole is cut with |
 | `screw(size,length,head=,plain=)` | `head=` is `"socket"` (ISO 4762, if nothing is said), `"hex"` (ISO 4017) or `"flat"` (ISO 10642, countersunk). It hangs down from z=0, where the head rests; the top of a flat head is at z=0 and counts in the length |
 | `nut(size,gap=,plain=)` | ISO 4032, standing on z=0 |
-| `gear(m,z,angle=,inner=,gap=)` | the 2D shape of a spur gear with module `m` and `z` teeth, one of them along x; `angle` is 20 if nothing is said. `inner=True` is what a ring is cut with |
+| `gear(m,z,angle=,inner=,gap=,x=)` | the 2D shape of a spur gear with module `m` and `z` teeth, one of them along x; `angle` is 20 if nothing is said. `inner=True` is what a ring is cut with. `x` is the profile shift in modules: `x=0.3` puts the teeth further out by 0.3 `m`, which makes small gears stronger |
+| `gear_dist(m,z1,z2,x1=,x2=,angle=,inner=)` | how far apart the middles of two gears are, also with profile shift. With `inner=True` the second is a ring |
 
-Sizes go from M1.6 to M24. The thread is a right-hand one of the ISO form; the round at its root is flat
+Sizes go from M1.6 to M24, flat heads from M2 to M20. The thread is a right-hand one of the ISO form; the round at its root is flat
 here. `thread` ends flat at both sides; screws have a thinner point and nuts are wider at their ends, so
 that one finds its way into the other. `plain=True` leaves the thread out, which is quicker and enough for most drawings.
 
@@ -292,8 +293,8 @@ reported.
 For printing, parts need room: `gap` moves the thread of a nut outwards by that much, 0.1 to 0.2 for most
 printers. The `gap` of two gears is the play between their teeth, so give both the same.
 
-Gears that run together have the same `m` and `angle`; their middles are `m*(z1+z2)/2` apart, or
-`m*(z2-z1)/2` for one inside a ring. Side by side they mesh as drawn if the second one has an odd
+Gears that run together have the same `m` and `angle`, and `gear_dist` gives their distance. A gear with
+fewer than 18 teeth gets a hint with the `x` it needs. `x1=0.3,x2=-0.3` keeps the distance as it was. Side by side they mesh as drawn if the second one has an odd
 number of teeth; with an even number turn it by half a tooth, `.rotate(Z,180/z)`.
 
 ```kern
@@ -306,7 +307,9 @@ block=box(30,30,15)-thread("M10",15,inner=True,gap=0.1)
 bolt=screw("M8",30,head="hex")
 mother=nut("M8",gap=0.1).at(z=-12)
 sun=(gear(1.5,20,gap=0.1)-circle(4)).extrude(8)
-planet=gear(1.5,31,gap=0.1).extrude(8).at(1.5*51/2)
+planet=gear(1.5,31,gap=0.1).extrude(8).at(gear_dist(1.5,20,31))
+pinion=gear(1.5,10,x=0.45).extrude(8).at(-gear_dist(1.5,20,10,x2=0.45))
+countersunk=screw("M2.5",6,head="flat")
 ring=(circle(56)-gear(1.5,70,inner=True)).extrude(8)
 ```
 
