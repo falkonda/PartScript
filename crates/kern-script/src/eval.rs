@@ -1011,7 +1011,11 @@ pub fn unknown_method(w: &Words, name: &str, ty: Ty) -> String {
 
 pub fn bind(w: &Words, line: u32, sig: &'static Sig, vals: Vec<(Option<Name>, Value)>) -> Ev<Bound> {
     let types: Vec<(Option<&str>, Ty)> = vals.iter().map(|(n, v)| (n.as_deref(), v.ty())).collect();
-    let slots = sig::assign(w, sig, &types).map_err(|(m, f)| Halt::Diag(Diag::new(line, m).fix(f)))?;
+    let slots = sig::assign(w, sig, &types).map_err(|e| {
+        let own = vals.iter().find_map(|(_, v)| match v { Value::Def(d, _) if sig::is_word(&d.name) => Some(&d.name), _ => None });
+        let (m, f) = own.filter(|_| sig.takes_selectors()).map_or(e, |n| sig::hidden(n, "function"));
+        Halt::Diag(Diag::new(line, m).fix(f))
+    })?;
     let mut b = Bound { sig, vals: vec![None; sig.params.len()], rest: vec![], filters: vec![], label: None, slots, on_text: "on=".into() };
     for (i, (_, v)) in vals.into_iter().enumerate() {
         match b.slots[i] {

@@ -88,6 +88,7 @@ const CASES: &[(&str, &[&str])] = &[
     ("a=rect(9,9)/circle(3)", &["1: `/` does not work on 2D shapes | use +, - or &"]),
     ("a=rect(9,9)-circle(9)", &["1: nothing is left of the 2D shape | check the positions"]),
     ("a=rect(9,9)-circle(1).at(9,0)", &["1: 1 of the cut shapes misses the outline and cut nothing | check the positions"]),
+    ("a=rect(60,40)-circle(10)\nb=a-rect(19,6)", &["2: 1 of the cut shapes lies completely in a hole and cut nothing | the hole is 20 x 20 and the cut 19 x 6; circle(r) takes the radius, circle(d=) the diameter"]),
     ("a=rect(9,9)-circle(1).at([[0,0],[9,0],[0,9]])", &["1: 2 of the cut shapes miss the outline and cut nothing | check the positions"]),
     ("a=rect(9,9)&circle(1).at(9,0)", &["1: the 2D shapes have no common part | check the positions"]),
     ("a=rect(9,9)-circle(1).at(0,0,2)", &["1: the two shapes are in different planes | place both the same way, or extrude first and combine the bodies"]),
@@ -152,6 +153,10 @@ const CASES: &[(&str, &[&str])] = &[
     ("a=box([0,0,0],[1,1,1],center=True)", &["1: box got two corners and `center` | write box([x,y,z],[x,y,z]) or box(w,d,h,center=True)"]),
     ("a=circle(9).sweep(circle(1))", &["1: sweep got two shapes and no path | shape.sweep(path([0,0,0],[0,0,50]))"]),
     ("a=helix(9,4,2).sweep(path([0,0,0],[0,0,9]))", &["1: .sweep needs a 2D shape | start from rect, circle, poly"]),
+    // Names of one's own that hide a selector.
+    ("def front(x): return x\nb=box(9,9,9)\nb.chamfer(1,front)", &["3: `front` is a function of this script and no longer the selector | give the function another name, such as `my_front`"]),
+    ("top=5\nb=box(9,9,9)\nb.chamfer(1,top)", &["3: `top` is a variable of this script and no longer the selector | give the variable another name, such as `my_top`"]),
+    ("def f(x): return x\nb=box(9,9,9)\nb.chamfer(1,f)", &["3: chamfer takes a selector such as top, Z or a body's name here, not a function | usage: chamfer(d, sel..., d2=, on=, r=, len=, z=, ...)"]),
     // In a loop, a failing line is reported once.
     ("for i in range(5):\n b=box(1,1,1)\n b.fillet(3)", &["3: fillet: radius 3 is too large for an edge 1 long | use r of at most 0.5"]),
 ];

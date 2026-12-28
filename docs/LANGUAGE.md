@@ -577,8 +577,9 @@ behind, from the front and from the top, all in one scale.
 Triangles are compared with the exact body before an `.stl`, `.3mf`, `.glb` or `.png` is written: if a wall is
 missing or the surface is not closed, that is an error. A `.step` file with an invalid body gets a
 warning. The host decides where files go; a folder in
-the name is left out, with a warning. Nothing is written if the script has an error. This is the only
-way a script can touch the outside.
+the name is left out, with a warning. Nothing is written if the script has an error. If only one of the files
+cannot be made, the others are still written, and the error names it. This is the only way a script can touch
+the outside.
 
 If a later script in the same session changes the part and exports nothing, the answer says that
 the file `still holds the earlier` one.
@@ -591,6 +592,15 @@ export(base,"base.stl")
 export([base,lid.at(30)],"print.3mf")
 export([base,lid],"scene.glb")
 export([base,lid],"look.png")
+```
+
+To save every part of an assembly under its own name, keep the names beside the parts:
+
+```kern
+parts=[["base",box(20,20,5)],["lid",box(20,20,2).at(z=10)]]
+for name,part in parts:
+ export(part,f"{name}.stl")
+export([p[1] for p in parts],"all.step")
 ```
 
 ## Drawings with sizes

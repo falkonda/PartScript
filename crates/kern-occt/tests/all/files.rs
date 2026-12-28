@@ -121,6 +121,15 @@ fn a_picture_shows_every_part() {
     assert_ne!(both.bytes, one.bytes);
 }
 
+/// A print file has 24 bits for each number, so far from the origin a thin part gets other sizes in it.
+#[test]
+fn small_parts_far_from_the_origin_can_be_printed() {
+    all(&["b=box([197.75,-27.2,-330.3],[198.02,-24.6,-329.7])", "b=box(0.2,3,0.5).at(900,-700,400)", "b=box(4,4,0.2).at(500,0,500)-cylinder(0.4,1).at(500,0,499.6)"], |src| {
+        let r = Runner::new(Occt).run(&format!("{src}\nexport(b,\"b.stl\")"), &Options::default());
+        assert!(r.ok(), "{src}\n{r}");
+    });
+}
+
 #[test]
 fn blender_gets_named_parts() {
     let r = Runner::new(Occt).run("base=circle(20).extrude(5)\nlid=[box(20,20,2).at(0,0,10),sphere(4).at(40)]\nexport([base,lid],\"set.glb\")", &Options::default());

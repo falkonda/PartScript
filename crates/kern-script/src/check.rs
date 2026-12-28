@@ -6,7 +6,7 @@ use crate::deep::{SOURCE_LEVELS, deep, no_thread};
 use crate::diag::Diag;
 use crate::eval::{constant, no_file, not_in_file, rebound, unknown_function, unknown_method, unknown_name};
 use crate::parse::{self, Parsed};
-use crate::sig::{self, Need, Sig, Slot, Ty, Words};
+use crate::sig::{self, ANY_SEL, Need, Sig, Slot, Ty, Words};
 use crate::talk::Whole;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -273,7 +273,12 @@ impl Checker<'_> {
         let slots = sig::assign(self.words, s, given);
         let selects = |i: usize| slots.as_ref().is_ok_and(|v| match v[i] { Slot::Rest => s.selects, Slot::Param(k) => s.params[k].ty.meets(Ty::SEL) && s.params[k].ty != Ty::ANY, Slot::Filter(_) | Slot::Label => false });
         for (i, a) in args.iter().enumerate() { if !selects(i) { self.value(&a.value); } }
-        if let Err((m, f)) = slots { self.err(line, m, f); }
+        if let Err((m, f)) = slots {
+            // After `top=5` the word is gone, which the types alone would not tell.
+            let hidden = args.iter().zip(given).find_map(|(a, g)| match &a.value.kind { Kind::Name(n) if sig::is_word(n) && !g.1.meets(ANY_SEL) => Some(n), _ => None });
+            let (m, f) = hidden.filter(|_| s.takes_selectors()).map_or((m, f), |n| sig::hidden(n, "variable"));
+            self.err(line, m, f);
+        }
     }
 
     fn expr(&mut self, e: &Expr) -> Ty {

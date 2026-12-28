@@ -88,7 +88,12 @@ impl Mesh {
         // A small hole that is gone hardly changes the volume of a large body, but its wall is missing.
         let area = self.triangles.iter().map(|t| self.normal(*t).norm()).sum::<f64>() / 2.0;
         let round: f64 = b.faces()?.iter().filter(|f| !matches!(f.kind, FaceKind::Flat { .. })).map(|f| f.area).sum();
-        if (area - mass.area).abs() > 0.02 * round + 1e-5 * mass.area + 1e-6 { return Ok(Some(format!("area {area:.6} instead of {:.6}", mass.area))); }
+        // The numbers of the file have 24 bits. Far from the origin that moves the outline of every face, by up to
+        // half a step in each direction. Between two triangles of one flat face it cancels out.
+        let far = self.points.iter().fold(0.0, |m: f64, p| m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs()));
+        let rim: f64 = b.edges()?.iter().map(|e| e.len).sum();
+        let short = 2.0 * 3f64.sqrt() * far * 2f64.powi(-24) * rim;
+        if (area - mass.area).abs() > 0.02 * round + 1e-5 * mass.area + 1e-6 + short { return Ok(Some(format!("area {area:.6} instead of {:.6}", mass.area))); }
         Ok(None)
     }
 }
@@ -106,4 +111,22 @@ pub fn stl(all: &[Mesh]) -> Vec<u8> {
         out.extend([0, 0]);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Occt;
+    use kern_script::{Options, Runner};
+
+    /// Allowing for short numbers must not let a lost hole through.
+    #[test]
+    fn a_missing_hole_is_seen_far_from_the_origin() {
+        let r = Runner::new(Occt).run("a=box(100,100,5).at(900,900,900)\nb=a-cylinder(0.5,9).at(900,900,898)", &Options::default());
+        assert!(r.ok(), "{r}");
+        let body = |n: &str| &r.bodies.iter().find(|b| b.0 == n).unwrap().1[0];
+        let of = |n: &str| Mesh::raw(body(n), 0.05, 0.3).unwrap();
+        assert!(of("b").fault(body("b"), 0.05).unwrap().is_none());
+        assert!(of("a").fault(body("b"), 0.05).unwrap().is_some_and(|f| f.starts_with("area")));
+    }
 }

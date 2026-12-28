@@ -57,6 +57,7 @@ impl Ty {
 
     fn text(self, kinds: &[Kind]) -> String {
         if self == Ty::ANY { return "a value".into(); }
+        if self == Ty::NEVER { return "a function".into(); }
         if self == ANY_SEL { return "a selector such as top, Z or a body's name".into(); }
         let names = [
             (Ty::NUM, "a number"), (Ty::BOOL, "True or False"), (Ty::STR, "text"), (Ty::BODY, "a body"), (Ty::SHAPE, "a 2D shape"), (Ty::PATH, "a path"),
@@ -69,7 +70,7 @@ impl Ty {
 
 /// The first bit for the kinds of things of a host.
 const HOST: u32 = 12;
-const ANY_SEL: Ty = Ty(Ty::SEL.0 | Ty::PICK.0 | Ty::STR.0 | Ty::LIST.0 | Ty::BODY.0);
+pub(crate) const ANY_SEL: Ty = Ty(Ty::SEL.0 | Ty::PICK.0 | Ty::STR.0 | Ty::LIST.0 | Ty::BODY.0);
 
 /// A kind of thing: its name in the table, and what to call one, such as `a part`.
 type Kind = (&'static str, &'static str);
@@ -365,6 +366,8 @@ impl Sig {
     /// Bodies can be given a name for later selection.
     pub fn takes_name(&self) -> bool { !self.host && self.ret == Ty::BODY || matches!(self.name, "fillet" | "chamfer" | "offset") }
     /// A function by its name, a method with a leading dot.
+    pub(crate) fn takes_selectors(&self) -> bool { self.selects || self.params.iter().any(|p| p.ty.meets(Ty::SEL) && p.ty != Ty::ANY) }
+
     pub fn word(&self) -> String { if self.recv == Ty::NEVER { self.name.into() } else { format!(".{}", self.name) } }
     /// Whether what it gives back need not be kept. `bare` if it was called without arguments.
     pub fn does(&self, bare: bool) -> bool { self.host && (self.acts || self.same && !(bare && self.bare.is_some())) }
@@ -471,6 +474,11 @@ pub fn assign_def(d: &Def, args: &[Option<&str>]) -> Result<Vec<usize>, (String,
 
 /// Whether a name means a selector if no variable has it.
 pub fn is_word(n: &str) -> bool { WORDS.contains(&n) || n == "edges" || n == "faces" }
+
+/// What to say where a selector is wanted and a name of the script hides it.
+pub(crate) fn hidden(n: &str, what: &str) -> (String, String) {
+    (format!("`{n}` is a {what} of this script and no longer the selector"), format!("give the {what} another name, such as `my_{n}`"))
+}
 
 /// Selector words.
 pub const WORDS: [&str; 21] = [

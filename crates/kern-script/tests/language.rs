@@ -356,6 +356,22 @@ fn holes_use_model_coordinates_on_every_side() {
 }
 
 #[test]
+fn a_file_that_fails_does_not_take_the_others_along() {
+    let src = "for n,w in [[\"a\",1],[\"b\",200000],[\"c\",3]]:\n export(box(w,1,1),f\"{n}.stl\")";
+    let dir = std::env::temp_dir().join(format!("kern-script-some-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let opt = Options { export_dir: Some(dir.clone()), ..Options::default() };
+    for again in [false, true] {
+        let r = Runner::new(Recorder::default()).run(src, &opt);
+        let old = if again { "; the file of that name in the folder is an earlier one" } else { "" };
+        assert_eq!(r.to_string(), format!("exported a.stl\nexported c.stl\nline 2: export: b.stl: too wide for this file{old}\n  fix: export a .step file\n"));
+        assert!(!r.ok() && dir.join("a.stl").exists() && dir.join("c.stl").exists() && dir.join("b.stl").exists() == again);
+        std::fs::write(dir.join("b.stl"), "old").unwrap();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn exports_go_only_where_the_host_says() {
     let src = "a=box(1,2,3)\nb=a.at(5)\nexport([a,b],\"two.step\")\nexport(a,\"one.stl\")";
     let r = run(src);
