@@ -52,7 +52,8 @@ machine. Nine tenths of that go into its rounds and chamfers, which are slow in 
 
 On 27 December 2026 we drew fifteen shapes that are hard on a kernel, with `kern` (OCCT-Rust a800f27 and
 the changes in `kernel/patches` of that day) and with build123d 0.15.0, which uses Open CASCADE 7.9. We chose
-them to find weak spots, so this says nothing about usual parts.
+them to find weak spots, so this says nothing about usual parts. That day `kern` managed 4 of them. The table shows
+28 December 2026, with OCCT-Rust bace758. The foot of the bottle still fails, and takes over a minute to say so.
 
 | Shape | kern | build123d |
 |---|---|---|
@@ -61,17 +62,17 @@ them to find weak spots, so this says nothing about usual parts.
 | Twisted vase of nine hexagons, hollowed | yes | yes |
 | Block with holes, its upright edges rounded last | yes | yes |
 | Ball cut flat, bored across | no | yes |
-| Round where a thinner pipe meets a thicker one | no | yes |
+| Round where a thinner pipe meets a thicker one | yes | yes |
 | Round where two equal pipes cross | no | yes |
 | All edges of two boxes and a cylinder, at once | no | yes |
 | All edges of a square bar with a bend | no | yes |
-| Foot of a loft from a rectangle to a circle, rounded | no | yes |
+| Foot of a loft from a rectangle to a circle, rounded | yes | yes |
 | Foot of a bottle from four outlines, rounded | no | yes |
 | Fan: round between twisted blades and hub | no | yes |
 | Loft from a rectangle to a circle, hollowed | no | no |
 | The same from a rounded rectangle | no | no |
 | Bottle, hollowed | no | no |
-| **together** | **4** | **12** |
+| **together** | **6** | **12** |
 
 Each "no" is an error that names the line. None of them gave a wrong body without saying so. The twelve small
 parts above went the other way: CadQuery, on the same kernel as build123d, left the elbow full although its
