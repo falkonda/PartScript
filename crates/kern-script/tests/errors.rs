@@ -152,6 +152,10 @@ const CASES: &[(&str, &[&str])] = &[
     ("a=box([0,0,0],[1,1,1],center=True)", &["1: box got two corners and `center` | write box([x,y,z],[x,y,z]) or box(w,d,h,center=True)"]),
     ("a=circle(9).sweep(circle(1))", &["1: sweep got two shapes and no path | shape.sweep(path([0,0,0],[0,0,50]))"]),
     ("a=helix(9,4,2).sweep(path([0,0,0],[0,0,9]))", &["1: .sweep needs a 2D shape | start from rect, circle, poly"]),
+    // Names of one's own that hide a selector.
+    ("def front(x): return x\nb=box(9,9,9)\nb.chamfer(1,front)", &["3: `front` is a function of this script and no longer the selector | give the function another name, such as `my_front`"]),
+    ("top=5\nb=box(9,9,9)\nb.chamfer(1,top)", &["3: `top` is a variable of this script and no longer the selector | give the variable another name, such as `my_top`"]),
+    ("def f(x): return x\nb=box(9,9,9)\nb.chamfer(1,f)", &["3: chamfer takes a selector such as top, Z or a body's name here, not a function | usage: chamfer(d, sel..., d2=, on=, r=, len=, z=, ...)"]),
     // In a loop, a failing line is reported once.
     ("for i in range(5):\n b=box(1,1,1)\n b.fillet(3)", &["3: fillet: radius 3 is too large for an edge 1 long | use r of at most 0.5"]),
 ];

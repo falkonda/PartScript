@@ -54,7 +54,7 @@ pub struct Report<B> {
     /// Bodies that the script gave to its host, by [`Given::id`](crate::world::Given::id). Those that could not be
     /// built are missing, and an error says why.
     pub given: BTreeMap<u32, Arc<Vec<B>>>,
-    /// Empty if there was any error.
+    /// Empty if the script had an error. A file that could not be made is missing, and an error says why.
     pub exports: Vec<ExportFile>,
     pub stats: Stats,
 }
@@ -184,9 +184,9 @@ impl<K: Kernel> Runner<K> {
             if let Some(t) = text { report.output.push((*line, t)); }
         }
         if report.errors.is_empty() {
-            self::export(&mut report, &ev, opt);
+            let jobs = self::export(&mut report, &ev, opt);
             let now = |n: &Name| held.iter().find(|h| h.0 == *n).map(|h| h.1.iter().map(|n| ev.eng.graph.node(*n).sem()).collect::<Vec<_>>());
-            for (f, e) in report.exports.iter().zip(&ev.exports).filter(|(f, _)| f.path.is_some()) {
+            for (f, e) in report.exports.iter().zip(jobs).filter(|(f, _)| f.path.is_some()) {
                 self.written.retain(|w| !w.file.eq_ignore_ascii_case(&f.name));
                 self.written.push(Written { file: f.name.clone(), from: e.vars.iter().filter_map(|n| Some((n.clone(), now(n)?))).collect() });
             }
@@ -248,10 +248,12 @@ fn result_text<K: Kernel>(eng: &Engine<'_, K>, n: NodeId) -> Option<String> {
     })
 }
 
-fn export<K: Kernel>(report: &mut Report<K::Body>, ev: &Eval<'_, K>, opt: &Options) {
+/// Makes the files and writes them. One that cannot be made does not hold up the others: with it they would all be
+/// lost, and their bodies are fine. Gives the jobs of the files in the report.
+fn export<'e, K: Kernel>(report: &mut Report<K::Body>, ev: &'e Eval<'_, K>, opt: &Options) -> Vec<&'e ExportJob> {
     let (eng, jobs) = (&ev.eng, &ev.exports);
     let one = |e: &ExportJob| {
-        let fail = |m: String, fix: Option<String>| Diag { fix, ..Diag::new(e.line, format!("export: {m}")) };
+        let fail = |m: String, fix: Option<String>| Diag { fix, ..Diag::new(e.line, format!("export: {}: {m}", e.file)) };
         if let Some(bytes) = &e.ready { return Ok((ExportFile { name: e.file.clone(), bytes: bytes.clone(), path: None }, None)); }
         let bodies: Vec<Arc<Vec<K::Body>>> = e.parts.iter().filter_map(|(_, n)| match &eng.get(*n)?.val { Ok(Val::Body(b)) => Some(b.clone()), Ok(_) | Err(Fail::Op { .. } | Fail::Input | Fail::Cancelled) => None }).collect();
         if bodies.len() != e.parts.len() { return Err(fail("a body is missing".into(), None)); }
@@ -267,11 +269,19 @@ fn export<K: Kernel>(report: &mut Report<K::Body>, ev: &Eval<'_, K>, opt: &Optio
         Ok((ExportFile { name: e.file.clone(), bytes, path: None }, warn))
     };
     let made: Vec<Result<(ExportFile, Option<Diag>), Diag>> = eng.in_pool(|| jobs.par_iter().map(one).collect());
-    let mut files = vec![];
-    for m in made { match m { Ok((f, w)) => { files.push(f); report.warnings.extend(w); } Err(d) => report.errors.push(d) } }
-    if !report.errors.is_empty() { report.errors.dedup(); return; }
+    if eng.cancel.is_cancelled() { report.errors.push(Diag::new(0, "cancelled")); return vec![]; }
+    let (mut files, mut done_jobs) = (vec![], vec![]);
+    for (m, e) in made.into_iter().zip(jobs) {
+        match m {
+            Ok((f, w)) => { files.push(f); done_jobs.push(e); report.warnings.extend(w); }
+            Err(mut d) => {
+                if opt.export_dir.as_ref().is_some_and(|dir| dir.join(&e.file).exists()) { d.msg += "; the file of that name in the folder is an earlier one"; }
+                report.errors.push(d);
+            }
+        }
+    }
     if let Some(dir) = &opt.export_dir {
-        for (f, e) in files.iter_mut().zip(&ev.exports) {
+        for (f, e) in files.iter_mut().zip(&done_jobs) {
             // Written beside the target and renamed, so that no reader sees half a file and a
             // link with that name is replaced, not followed.
             let (tmp, to) = (dir.join(format!(".{}.{}.part", f.name, std::process::id())), dir.join(&f.name));
@@ -284,4 +294,5 @@ fn export<K: Kernel>(report: &mut Report<K::Body>, ev: &Eval<'_, K>, opt: &Optio
         }
     }
     report.exports = files;
+    done_jobs
 }

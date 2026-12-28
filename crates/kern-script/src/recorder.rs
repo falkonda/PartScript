@@ -574,6 +574,8 @@ impl Kernel for Recorder {
 
     fn write(&self, cx: &Ctx, format: Format, parts: &[Part<'_, Solid>]) -> KResult<Vec<u8>> {
         self.op(cx, || {
+            // So that a test can have a file that fails while its body is fine.
+            if format == Format::Stl && parts.iter().flat_map(|p| p.bodies).any(|b| self.bounds(b).is_ok_and(|b| b.size().x > 1e5)) { return Err(KernelError::failed("too wide for this file").hint("export a .step file")); }
             let mut s = format!("{format:?}\n");
             for p in parts { for b in p.bodies { s += &format!("{} {:032x}\n", p.name, b.log); } }
             Ok(s.into_bytes())
