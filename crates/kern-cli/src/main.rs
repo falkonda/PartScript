@@ -19,6 +19,7 @@ kern check FILE   finds mistakes without running
 kern fmt FILE     writes the script in the canonical style
 kern guide        prints the language guide to give to an LLM
 kern serve        serves an LLM over standard input and output (MCP)
+kern version      prints the version
 
 FILE may be - for standard input.
 --out DIR         folder for exported files
@@ -36,6 +37,7 @@ fn args() -> Result<Args, String> {
         let mut value = || it.next().ok_or(format!("{x} needs a value"));
         match x.as_str() {
             "-h" | "--help" | "help" => a.command = "help".into(),
+            "-V" | "--version" => a.command = "version".into(),
             "--out" => a.host.out = Some(value()?.into()),
             "--in" => a.host.inputs = Some(value()?.into()),
             "--threads" => a.host.threads = value()?.parse().ok().filter(|n| (1..=1024).contains(n)).ok_or("--threads needs a number from 1 to 1024")?,
@@ -71,10 +73,11 @@ fn main() -> ExitCode {
         ("serve", 0) => serve::serve(a.host).map(|()| true).map_err(|e| e.to_string()),
         ("worker", 0) => { host::work(a.host); Ok(true) }
         ("help", _) => { println!("{USAGE}"); Ok(true) }
+        ("version", 0) => { println!("kern {}", env!("CARGO_PKG_VERSION")); Ok(true) }
         ("", _) => Err(USAGE.into()),
         (c @ ("run" | "view"), _) => Err(format!("{c} takes one file")),
         ("check" | "fmt", _) => Err(format!("{} needs a file", a.command)),
-        (c @ ("guide" | "serve" | "worker"), _) => Err(format!("{c} takes no file")),
+        (c @ ("guide" | "serve" | "worker" | "version"), _) => Err(format!("{c} takes no file")),
         (c, _) => Err(format!("there is no command {c}\n\n{USAGE}")),
     };
     match done { Ok(true) => ExitCode::SUCCESS, Ok(false) => ExitCode::FAILURE, Err(e) => { eprintln!("{e}"); ExitCode::from(2) } }
