@@ -13,6 +13,7 @@ use crate::graph::{Op, Site};
 use crate::kernel::Kernel;
 use crate::parse::Parsed;
 use crate::sig::{self, Need, Sig, Slot, Ty, Words};
+use crate::sketch::Sketch;
 use crate::talk::Whole;
 use crate::value::*;
 use crate::world::{Call, Datum, Given, World};
@@ -138,6 +139,7 @@ pub struct Eval<'a, K: Kernel> {
     pub exports: Vec<ExportJob>,
     /// Warnings about what the script says rather than what comes out.
     pub hints: Vec<Diag>,
+    pub sketches: Vec<Sketch>,
     /// Bodies whose size the script shows, with the lines that do it.
     pub sized: Vec<(u32, NodeId)>,
 }
@@ -145,7 +147,7 @@ pub struct Eval<'a, K: Kernel> {
 impl<'a, K: Kernel> Eval<'a, K> {
     pub fn new(eng: Engine<'a, K>, world: Option<Around<'a>>, whole: &'a Whole, known: usize, files: &'a [Parsed], limits: &'a Limits, inputs: &'a BTreeMap<String, Arc<[u8]>>) -> Self {
         let words = world.as_ref().map_or(Words::core(), |w| w.words());
-        Self { eng, world, words, asked: None, called: HashMap::new(), given: BTreeSet::new(), whole, known, files, ran: vec![false; files.len()], homes: vec![HashMap::new(); files.len() + 1], home: files.len(), aside: vec![], limits, inputs, steps: 0, items: 0, depth: 0, globals: HashMap::new(), frames: vec![], callers: vec![], part: 0, quiet: false, shown: false, errors: vec![], out: vec![], exports: vec![], hints: vec![], sized: vec![] }
+        Self { eng, world, words, asked: None, called: HashMap::new(), given: BTreeSet::new(), whole, known, files, ran: vec![false; files.len()], homes: vec![HashMap::new(); files.len() + 1], home: files.len(), aside: vec![], limits, inputs, steps: 0, items: 0, depth: 0, globals: HashMap::new(), frames: vec![], callers: vec![], part: 0, quiet: false, shown: false, errors: vec![], out: vec![], exports: vec![], hints: vec![], sketches: vec![], sized: vec![] }
     }
 
     pub fn hint(&mut self, line: u32, msg: String, fix: String) {
@@ -340,6 +342,7 @@ impl<'a, K: Kernel> Eval<'a, K> {
                     let mut names = BTreeSet::new();
                     assigned(std::slice::from_ref(s), &mut names);
                     rebound(self.words, std::slice::from_ref(s), &mut names);
+                    if let StmtKind::Expr(e) | StmtKind::Assign { value: e, .. } = &s.kind && let Some(n) = e.root_var() && matches!(self.get(n), Some(Value::Sketch(_))) { names.insert(n.clone()); }
                     for n in names { self.set(&n, Value::Poison); }
                     if let StmtKind::Return(_) = s.kind { return Ok(Flow::Return(Value::Poison)); }
                 }
@@ -554,6 +557,8 @@ impl<'a, K: Kernel> Eval<'a, K> {
                 format!("2D shape, area {about}{}, box {about}{}..{}", num(e.area), point(e.min), point(e.max))
             }
             Value::Thing(t) => { let s = self.world.as_mut().map_or(String::new(), |w| w.show(t, false)); self.charge(line, s.len())?; s }
+            Value::Sketch(s) => self.show_sketch(line, s)?,
+            Value::Mark(s, m) => self.show_mark(line, s, m)?,
             v @ (Value::Path(_) | Value::Elem(_) | Value::Sel(_) | Value::Plane(_) | Value::Def(..) | Value::Lazy(..) | Value::Poison) => self.what(&v),
         })
     }
@@ -936,7 +941,8 @@ impl<'a, K: Kernel> Eval<'a, K> {
         if let Some(a) = given.iter().find(|a| a.name.as_deref() == Some("on")) { b.on_text = self.text(&a.value).into(); }
         let v = self.apply(line, sig.name, recv, b, text.into())?;
         self.label(label, &v);
-        self.asked = None;
+        // Drawing and rules change the sketch; only what it answers is shown.
+        self.asked = sig.drawn().then(|| sig.recv == Ty::SKETCH && !matches!(sig.name, "shape" | "free"));
         Ok(v)
     }
 }
@@ -1004,6 +1010,10 @@ pub fn unknown_method(w: &Words, name: &str, ty: Ty) -> String {
     if ty == Ty::SHAPE && name == "shell" { return "for a wall of 2 write s-s.offset(-2)".into(); }
     if ty == Ty::SHAPE && w.core_method(name).is_some_and(|s| s.recv.meets(Ty::BODY)) { return "extrude or revolve the shape first".into(); }
     if let Some(c) = closest(name, fits.iter().copied()) { return format!("did you mean .{c}?"); }
+    if ty == Ty::SKETCH {
+        if w.core_method(name).is_some_and(|s| s.recv.meets(Ty::SHAPE)) { return format!("take its shape first: s.shape.{name}(...)"); }
+        return format!("its rules and sizes are {}", w.sigs.iter().filter(|s| s.recv == ty && s.ret == Ty::NONE).map(|s| s.name).collect::<Vec<_>>().join(", "));
+    }
     if let Some(s) = w.function(name) { return format!("it is a function: write {}", s.usage()); }
     if fits.is_empty() { return "it has no methods".into(); }
     format!("it has {}", fits.iter().take(14).copied().collect::<Vec<_>>().join(", "))
