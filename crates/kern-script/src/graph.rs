@@ -56,6 +56,8 @@ pub enum Op {
     Move(Transform),
     Offset(f64),
     Section(Frame),
+    /// What lies on one side of the plane: `above` is the side its normal points to.
+    Half { plane: Frame, above: bool },
     /// Inputs: the body to place, topology of the body it is placed on, and its own if one of its faces comes to lie there.
     Place { on: Sel<Ids>, by: Option<Sel<Ids>>, gap: f64 },
     /// Inputs of these: body, its topology.
@@ -140,6 +142,7 @@ impl Op {
             Op::Move(t) => { h.u64(12).f64(t.scale()); for v in [Vec3::X, Vec3::Y, Vec3::Z] { feed3(h, t.direction(v)); } feed3(h, t.point(Vec3::ZERO)); }
             Op::Offset(d) => { h.u64(13).f64(*d); }
             Op::Section(f) => { h.u64(14); feed_frame(h, f); }
+            Op::Half { plane, above } => { h.u64(114).u64(u64::from(*above)); feed_frame(h, plane); }
             Op::Place { on, by, gap } => { h.u64(15).f64(*gap).u64(u64::from(by.is_some())); on.feed(h); by.iter().for_each(|s| s.feed(h)); }
             Op::Swell { sel, r } => { h.u64(117).f64(r[0]).f64(r[1]); sel.feed(h); }
             Op::Fillet { sel, r, smooth } => { h.u64(if *smooth { 116 } else { 16 }).f64(*r); sel.feed(h); }
@@ -195,6 +198,7 @@ impl Op {
             Op::Move(_) => "move",
             Op::Offset(_) => "offset",
             Op::Section(_) => "section",
+            Op::Half { .. } => "split",
             Op::Place { .. } => "on",
             Op::Fillet { .. } | Op::Swell { .. } => "fillet",
             Op::Chamfer { .. } => "chamfer",
@@ -223,7 +227,7 @@ impl Op {
 
     /// The first input is a body whose features live on in the result.
     fn keeps_first(&self) -> bool {
-        matches!(self, Op::Offset(_) | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Hole(_))
+        matches!(self, Op::Offset(_) | Op::Half { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Hole(_))
     }
 }
 

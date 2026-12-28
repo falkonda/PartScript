@@ -1323,9 +1323,14 @@ impl<K: Kernel> Eval<'_, K> {
                 if !is_length(d.abs()) { return err(line, "the offset is zero or too large", "give a distance in mm; negative shrinks"); }
                 Ok(Value::Body(self.push(line, Op::Offset(d), vec![n])?))
             }
-            "section" => {
+            "section" | "split" => {
                 let (z, pos) = (self.direction(line, b, "normal", Vec3::Z)?, self.num_or(line, b, "pos", 0.0)?);
-                let Some(f) = z.normalized().and_then(|z| shape::face_frame(z * pos, z)) else { return err(line, "the section plane has no direction", "b.section(Z,5)") };
+                let Some(f) = z.normalized().and_then(|z| shape::face_frame(z * pos, z)) else { return err(line, "the plane has no direction", format!("b.{name}(Z,5)")) };
+                if name == "split" {
+                    let low = self.push(line, Op::Half { plane: f, above: false }, vec![n])?;
+                    let high = self.push(line, Op::Half { plane: f, above: true }, vec![n])?;
+                    return self.list(line, vec![Value::Body(low), Value::Body(high)]);
+                }
                 Ok(Value::Body(self.push(line, Op::Section(f), vec![n])?))
             }
             "fillet" => {

@@ -154,6 +154,14 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             if v.is_empty() { return Err(Fail::op("the plane does not meet the body", "move the plane; see the body's box")); }
             Val::Body(Arc::new(v))
         }
+        Op::Half { plane, above } => {
+            let v: Vec<Vec<K::Body>> = body()?.par_iter().map(|b| half(k, cx, b, plane, *above)).collect::<Res<_>>()?;
+            let v: Vec<K::Body> = v.into_iter().flatten().collect();
+            if v.is_empty() || v.len() == body()?.len() && v.iter().zip(body()?.iter()).all(|(a, b)| same_extent(k, a, b)) {
+                return Err(Fail::op("the plane does not cut the body in two", "move the plane; see the body's box"));
+            }
+            Val::Body(Arc::new(v))
+        }
         Op::Fillet { sel, r, smooth } => {
             let topo = topology(&input[1])?;
             let hit = pick(sel, topo, What::Edges)?;
@@ -278,6 +286,29 @@ fn transform<K: Kernel>(k: &K, cx: &Ctx, b: &[K::Body], t: &Transform, relabel: 
 
 fn bounds<K: Kernel>(k: &K, b: &[K::Body]) -> Res<Aabb3> {
     b.iter().try_fold(Aabb3::EMPTY, |a, b| Ok(a.union(k.bounds(b)?)))
+}
+
+/// Whether a piece is still as large as what it was cut from.
+fn same_extent<K: Kernel>(k: &K, a: &K::Body, b: &K::Body) -> bool {
+    match (k.mass(a), k.mass(b)) { (Ok(a), Ok(b)) => (a.volume - b.volume).abs() <= 1e-9 * b.volume.abs(), _ => false }
+}
+
+/// The pieces of one solid on one side of a plane.
+fn half<K: Kernel>(k: &K, cx: &Ctx, b: &K::Body, plane: &Frame, above: bool) -> Res<Vec<K::Body>> {
+    let e = k.bounds(b)?;
+    let corners = (0..8).map(|i| plane.to_local(Vec3::new(if i & 1 == 0 { e.min.x } else { e.max.x }, if i & 2 == 0 { e.min.y } else { e.max.y }, if i & 4 == 0 { e.min.z } else { e.max.z })));
+    let e = Aabb3::from_points(corners);
+    let (low, high) = if above { (-e.max.z, -e.min.z) } else { (e.min.z, e.max.z) };
+    // it only touches the plane, or does not reach it
+    if high <= 1e-6 { return Ok(vec![b.clone()]); }
+    if low >= -1e-6 { return Ok(vec![]); }
+    // A block larger than the solid, with one face in the plane.
+    let room = 1.0 + 0.1 * e.size().norm();
+    let (at, size) = (e.min - Vec3::new(room, room, 0.0), e.size() + Vec3::new(2.0 * room, 2.0 * room, 0.0));
+    let deep = room - low;
+    let corner = plane.to_world(Vec3::new(at.x, at.y, if above { 0.0 } else { -deep }));
+    let block = k.cuboid(cx, &plane.with_origin(corner), Vec3::new(size.x, size.y, deep))?;
+    Ok(k.boolean(cx, BoolOp::Intersection, &[b], &[&block])?)
 }
 
 /// Flat and round faces that stand along a direction.
