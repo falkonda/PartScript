@@ -119,8 +119,8 @@ surface isn't closed, you get an error and no file.
 
 - There are no sketches with constraints and no joints that move.
 - A round can change its radius only along an edge that ends at corners, not around a rim or a rounded outline.
-- Some rounds fail with an error: where two pipes meet, on lofts and at the foot of twisted blades. So does a
-  wall inside many lofts. [Which ones](docs/LANGUAGE-MEASURED.md#hard-shapes).
+- Some rounds fail with an error: where two pipes of the same size cross, on some lofts and at the foot of twisted
+  blades. So does a wall inside many lofts. [Which ones](docs/LANGUAGE-MEASURED.md#hard-shapes).
 - Cutting a chamfer or a flat face into the flanks of a thread often breaks the body. You nearly always get told, but
   we know one case where the body was wrong and counted as valid. Threads, screws and nuts as they come are fine.
 - `overlap` of two bodies that are almost, but not quite, the same can say 0.
