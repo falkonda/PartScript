@@ -133,7 +133,8 @@ slot(w:num,h:num) shape
 poly(*points:list|elem,r:num=) shape
 hull(*shapes:shape|list) shape
 text(text:str,h:num,font:str=,align:str=,gap:num=) shape|list
-gear(m:num,z:num,angle:num=,inner:bool=,gap:num=) shape
+gear(m:num,z:num,angle:num=,inner:bool=,gap:num=,x:num=) shape
+gear_dist(m:num,z1:num,z2:num,x1:num=,x2:num=,angle:num=,inner:bool=) num
 thread(size:str|num,h:num,pitch:num=,inner:bool=,gap:num=) body
 screw(size:str,length:num,head:str=,plain:bool=) body
 nut(size:str,plain:bool=,gap:num=) body

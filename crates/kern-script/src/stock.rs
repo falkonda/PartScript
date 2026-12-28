@@ -24,8 +24,8 @@ const fn size(d: f64, pitch: f64, hex: [f64; 2], nut: f64, socket: [f64; 3], fla
 
 pub const SIZES: [Size; 14] = [
     size(1.6, 0.35, [3.2, 1.1], 1.3, [3.0, 1.5, 0.7], None),
-    size(2.0, 0.4, [4.0, 1.4], 1.6, [3.8, 1.5, 1.0], None),
-    size(2.5, 0.45, [5.0, 1.7], 2.0, [4.5, 2.0, 1.1], None),
+    size(2.0, 0.4, [4.0, 1.4], 1.6, [3.8, 1.5, 1.0], Some([4.7, 1.3, 0.75])),
+    size(2.5, 0.45, [5.0, 1.7], 2.0, [4.5, 2.0, 1.1], Some([5.88, 1.5, 1.0])),
     size(3.0, 0.5, [5.5, 2.0], 2.4, [5.5, 2.5, 1.3], Some([6.72, 2.0, 1.1])),
     size(4.0, 0.7, [7.0, 2.8], 3.2, [7.0, 3.0, 2.0], Some([8.96, 2.5, 1.5])),
     size(5.0, 0.8, [8.0, 3.5], 4.7, [8.5, 4.0, 2.5], Some([11.2, 3.0, 1.9])),
@@ -103,23 +103,26 @@ pub fn turned(points: &[[f64; 2]]) -> Profile {
 }
 
 /// A spur gear with involute flanks; a tooth points along x. `inner` is what a ring is cut with:
-/// its teeth reach further out by the clearance and less far in.
-pub fn gear(m: f64, z: usize, angle: f64, inner: bool, gap: f64) -> Result<Profile, Bad> {
+/// its teeth reach further out by the clearance and less far in. `x` is the profile shift in modules:
+/// the teeth sit further out by that much and are thicker at the same circle.
+pub fn gear(m: f64, z: usize, angle: f64, inner: bool, gap: f64, x: f64) -> Result<Profile, Bad> {
     positive("m", m)?;
     if !(4..=1000).contains(&z) { return bad(format!("a gear with {z} teeth"), "use 4 to 1000 teeth"); }
     if !(10.0..=35.0).contains(&angle) { return bad(format!("a pressure angle of {}", num(angle)), "use 10 to 35 degrees; 20 is usual"); }
+    if !(-1.0..=2.0).contains(&x) { return bad(format!("a profile shift of {}", num(x)), "x= is counted in modules; use -1 to 2"); }
     let a = angle.to_radians();
     let n = z as f64;
     let pitch = m * n / 2.0;
     let base = pitch * a.cos();
-    let (tip, root) = if inner { (pitch + 1.25 * m, pitch - m) } else { (pitch + m, pitch - 1.25 * m) };
+    let (tip, root) = if inner { (pitch + (1.25 + x) * m, pitch - (1.0 - x) * m) } else { (pitch + (1.0 + x) * m, pitch - (1.25 - x) * m) };
+    if root < 0.1 * m { return bad(format!("nothing is left of a gear with {z} teeth and x={}", num(x)), "use more teeth or a larger x"); }
     if !(0.0..0.5 * m).contains(&gap) { return bad(format!("gap is {}, but must be 0 to half of m", num(gap)), format!("use gap={} or less", num(0.2 * m))); }
     let inv = |a: f64| a.tan() - a;
     // Half of the angle that a tooth takes at the radius `r`. The gap is that of a pair, so half of
     // it goes to each gear; the teeth that a ring is cut with get thicker by it.
-    let mid = PI / (2.0 * n) + if inner { gap } else { -gap } / (4.0 * pitch) + inv(a);
+    let mid = PI / (2.0 * n) + 2.0 * x * a.tan() / n + if inner { gap } else { -gap } / (4.0 * pitch) + inv(a);
     let half = |r: f64| mid - inv((base / r).min(1.0).acos());
-    if half(tip) * tip < 0.02 * m { return bad(format!("the teeth of a gear with {z} teeth and {} degrees end in a point", num(angle)), "use more teeth or a smaller angle"); }
+    if half(tip) * tip < 0.02 * m { return bad(format!("the teeth of a gear with {z} teeth and {} degrees end in a point", num(angle)), if x > 0.0 { "use more teeth or a smaller x" } else { "use more teeth or a smaller angle" }); }
     let foot = root.max(base);
     let at = |r: f64, t: f64| { let (s, c) = t.sin_cos(); Point2::new(r * c, r * s) };
     if half(foot) * 2.0 >= TAU / n { return bad(format!("the teeth of a gear with {z} teeth and {} degrees touch at their feet", num(angle)), "use more teeth or a smaller angle"); }
@@ -150,8 +153,28 @@ pub fn gear(m: f64, z: usize, angle: f64, inner: bool, gap: f64) -> Result<Profi
     Ok(Profile { frame: Frame::WORLD, outer, holes: vec![] })
 }
 
+/// How far apart the middles of two gears are when their teeth touch on both sides. The second one is a ring if `inner`.
+pub fn gear_dist(m: f64, z: [usize; 2], x: [f64; 2], angle: f64, inner: bool) -> Result<f64, Bad> {
+    positive("m", m)?;
+    if z.iter().any(|z| !(4..=1000).contains(z)) { return bad("gears have 4 to 1000 teeth", "gear_dist(1,12,30)"); }
+    if !(10.0..=35.0).contains(&angle) { return bad(format!("a pressure angle of {}", num(angle)), "use 10 to 35 degrees; 20 is usual"); }
+    if x.iter().any(|x| !(-1.0..=2.0).contains(x)) { return bad("a profile shift is counted in modules", "use -1 to 2"); }
+    if inner && z[1] <= z[0] { return bad(format!("a ring with {} teeth has no room for a gear with {}", z[1], z[0]), "give the gear first and then the ring: gear_dist(1,12,30,inner=True)"); }
+    let own = if inner { -1.0 } else { 1.0 };
+    let (n, shift) = (z[1] as f64 + own * z[0] as f64, x[1] + own * x[0]);
+    let a = angle.to_radians();
+    let inv = |a: f64| a.tan() - a;
+    // At their new distance the flanks press on each other at another angle.
+    let want = inv(a) + 2.0 * a.tan() * shift / n;
+    let (mut low, mut high) = (0.0, 1.2);
+    if !(0.0..inv(high)).contains(&want) { return bad(format!("gears with {} and {} teeth cannot run together with these x", z[0], z[1]), "use smaller shifts"); }
+    for _ in 0..60 { let mid = (low + high) / 2.0; if inv(mid) < want { low = mid } else { high = mid } }
+    // Without a shift the number stays a round one.
+    Ok(m * n / 2.0 * if shift == 0.0 { 1.0 } else { a.cos() / low.cos() })
+}
+
 /// From this many teeth on a gear runs with any other, without the foot of its teeth being cut away.
-pub fn fewest(angle: f64) -> usize { (2.0 / angle.to_radians().sin().powi(2)).ceil() as usize }
+pub fn fewest(angle: f64, x: f64) -> usize { (2.0 * (1.0 - x) / angle.to_radians().sin().powi(2)).ceil() as usize }
 
 #[cfg(test)]
 mod tests {
@@ -160,21 +183,31 @@ mod tests {
 
     #[test]
     fn gears_close_and_have_the_area_of_their_teeth() {
-        for (z, inner, gap) in [(8, false, 0.0), (17, false, 0.1), (24, false, 0.0), (42, false, 0.0), (60, true, 0.2), (60, true, 0.0)] {
+        for (z, inner, gap, x) in [(8, false, 0.0, 0.0), (17, false, 0.1, 0.0), (24, false, 0.0, 0.0), (42, false, 0.0, 0.0), (60, true, 0.2, 0.0), (60, true, 0.0, 0.0), (10, false, 0.0, 0.4), (30, false, 0.1, -0.5), (60, true, 0.0, 0.7)] {
             let (m, a) = (2.0f64, 20f64.to_radians());
-            let g = gear(m, z, 20.0, inner, gap).unwrap().outer;
+            let g = gear(m, z, 20.0, inner, gap, x).unwrap().outer;
             for i in 0..g.len() { assert_eq!(seg_ends(&g[i]).unwrap().1, seg_ends(&g[(i + 1) % g.len()]).unwrap().0); }
             // Rings of the thickness of all teeth, summed up from the root to the tip.
             let (n, rp) = (z as f64, m * z as f64 / 2.0);
-            let (rb, tip, root) = (rp * a.cos(), if inner { rp + 1.25 * m } else { rp + m }, if inner { rp - m } else { rp - 1.25 * m });
+            let (rb, tip, root) = (rp * a.cos(), rp + x * m + if inner { 1.25 * m } else { m }, rp + x * m - if inner { m } else { 1.25 * m });
             let inv = |r: f64| { let x = (rb / r.max(rb)).acos(); x.tan() - x };
-            let thick = |r: f64| 2.0 * n * r * (PI / 2.0 / n + if inner { gap } else { -gap } / 4.0 / rp + a.tan() - a - inv(r));
+            let thick = |r: f64| 2.0 * n * r * (PI / 2.0 / n + 2.0 * x * a.tan() / n + if inner { gap } else { -gap } / 4.0 / rp + a.tan() - a - inv(r));
             let steps = 200_000;
             let area = PI * root * root + (0..steps).map(|i| thick(root + (tip - root) * (i as f64 + 0.5) / steps as f64)).sum::<f64>() * (tip - root) / steps as f64;
             // The sum takes a spline as straight pieces between its points.
             assert!((signed_area(&g) / area - 1.0).abs() < 1e-3, "{z} {inner}: {} {area}", signed_area(&g));
         }
-        assert_eq!((fewest(20.0), fewest(25.0)), (18, 12));
+        assert_eq!((fewest(20.0, 0.0), fewest(25.0, 0.0), fewest(20.0, 0.3)), (18, 12, 12));
+    }
+
+    /// The numbers of a worked example that many books have: 12 and 24 teeth, x 0.6 and 0.36, module 3.
+    #[test]
+    fn shifted_gears_have_their_distance() {
+        let d = gear_dist(3.0, [12, 24], [0.6, 0.36], 20.0, false).unwrap();
+        assert!((d - 56.4999).abs() < 1e-3, "{d}");
+        assert_eq!(gear_dist(2.0, [20, 31], [0.2, -0.2], 20.0, false).unwrap(), 51.0);
+        assert_eq!(gear_dist(2.0, [20, 60], [0.0, 0.0], 20.0, true).unwrap(), 40.0);
+        assert!(gear_dist(1.0, [30, 20], [0.0; 2], 20.0, true).is_err() && gear_dist(1.0, [8, 8], [-1.0; 2], 20.0, false).is_err());
     }
 
     #[test]
