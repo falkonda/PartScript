@@ -36,7 +36,7 @@ or 2D shapes from `load("x.dxf",layer="cut")` or `.svg`; `export(shape,"x.dxf")`
 `circle(r)` `ellipse(rx,ry)` `slot(w,h)` `ngon(n,r=)` or `across=`,
 `poly([x,y],...,r=)`; `r` rounds corners. `hull(circle(9),circle(4).at(30,0))` is the tight outline
 around shapes or points. `+` `-` `&` as above. `.fillet` `.chamfer` `.offset` work
-here too, exact and faster than on upright edges of a body; a wall is `s-s.offset(-2)`. Then
+here too (corners: `convex` `concave` `near(x,y)` `x=` `y=`), exact and faster than on upright edges of a body; a wall is `s-s.offset(-2)`. Then
 `.extrude(h)` (also `[x,y,z]`, `center=True`, `twist=deg`), `.revolve(deg)` about z with x as radius and y as
 height, `.sweep(path)`, `loft(s,t.at(0,0,9),...,ruled=True)`. Paths: `path([x,y,z],...,r=)`
 `helix(r,pitch,turns)`. Among the points of `poly` and `path`: `arc([mid],[end])`
@@ -74,7 +74,7 @@ upright ones, keeps the size at z=0 and narrows upwards; holes widen.
 **Selectors** choose edges and faces; different kinds narrow, equal kinds add, and `and` `or`
 `not` work: `top` `bottom` `left` `right` `front` `back`; edges along `X` `Y` `Z`; `line` `circle`
 `flat` `round` `cone` `torus`; `convex` `concave` `smooth`; `outer` `inner` (rim of a hole);
-`facing(dir)` `near(x,y,z)` `r=` `len=` `area=` `x=` `y=` `z=` (number or `[lo,hi]`) `n=` (must
+`facing(dir)` (faces only) `near(x,y,z)` `r=` `len=` `area=` `x=` `y=` `z=` (number or `[lo,hi]`) `n=` (must
 match that many); a body: what came from it; `"name"`: made by the step with `name="name"`;
 `new`: made by the last step. `b.edges(sel)` on a line shows what matches.
 
