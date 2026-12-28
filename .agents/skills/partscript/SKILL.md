@@ -1,6 +1,6 @@
 ---
 name: partscript
-description: "Design real 3D parts without a CAD window: write a short script, run it with the `kern` command, and get exact solids as STEP, print files as STL or 3MF and pictures as PNG. Use it whenever someone wants a thing to make or to 3D print (bracket, enclosure, case, holder, adapter, gear, jig, spare part), asks for a STEP or STL file, or wants a STEP file measured or changed, even if they mention neither PartScript nor CAD."
+description: "Use whenever someone wants a thing to make or to 3D print (bracket, enclosure, case, holder, adapter, gear, jig, spare part), asks for a STEP or STL file, or wants a STEP file measured or changed, even if they mention neither PartScript nor CAD. Works without a CAD window: a short script, run by the command `kern`, gives exact solids, print files and pictures."
 ---
 
 # PartScript: parts from short scripts
@@ -44,8 +44,9 @@ Usual values for a 0.4 mm nozzle; the first print decides.
 
 ## If something is missing
 
-- `kern` is not found: say so, and install it as the README of PartScript describes. Do not switch to
-  another CAD program without saying it.
+- `kern` is not found: say so, and get it from https://github.com/falkonda/PartScript/releases/latest.
+  The archive holds the program and needs no installation. Do not switch to another CAD program
+  without saying it.
 - An operation fails although the script is right: build that part in another way, for example
   round the 2D outline before `extrude` instead of the edges after it, and do rounds last.
 - STL, 3MF and PNG files are compared with the exact body before they are written. If that fails, the

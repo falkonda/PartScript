@@ -61,7 +61,7 @@ jobs:
           mkdir -p "out/$d/kernel" "out/$d/docs"
           cp target/${{ matrix.target }}/release/kern* "out/$d/"
           rm -f "out/$d"/*.d "out/$d"/*.pdb
-          cp -r README.md LICENSE NOTICE examples skill "out/$d/"
+          cp -r README.md LICENSE NOTICE AGENTS.md examples .agents "out/$d/"
           cp kernel/README.md kernel/LICENSE-LGPL-2.1.txt kernel/OCCT_LGPL_EXCEPTION.txt "out/$d/kernel/"
           cp crates/kern-script/font/LICENSE-DejaVu.txt "out/$d/"
           cp docs/LANGUAGE*.md "out/$d/docs/"

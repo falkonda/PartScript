@@ -18,9 +18,9 @@ fn run(script: &Path, out: &str) -> String {
 /// The skill holds the language guide word for word, so that a model does not have to ask for it.
 #[test]
 fn the_skill_teaches_the_language_of_this_version() {
-    let (skill, guide) = (read("skill/partscript/SKILL.md"), read("docs/LANGUAGE-LLM.md"));
+    let (skill, guide) = (read(".agents/skills/partscript/SKILL.md"), read("docs/LANGUAGE-LLM.md"));
     let (_, body) = guide.split_once('\n').unwrap();
-    assert!(skill.starts_with("---\nname: partscript\ndescription: \"") && skill.ends_with(&format!("\n## The language\n{body}")), "put docs/LANGUAGE-LLM.md at the end of the skill again");
+    assert!(skill.starts_with("---\nname: partscript\ndescription: ") && skill.ends_with(&format!("\n## The language\n{body}")), "put docs/LANGUAGE-LLM.md at the end of the skill again");
 }
 
 #[test]

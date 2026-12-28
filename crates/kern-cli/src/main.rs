@@ -2,6 +2,7 @@
 mod host;
 mod json;
 mod serve;
+mod skill;
 mod view;
 
 use host::Host;
@@ -18,6 +19,8 @@ kern view FILE    shows the parts in the browser and follows every change of the
 kern check FILE   finds mistakes without running
 kern fmt FILE     writes the script in the canonical style
 kern guide        prints the language guide to give to an LLM
+kern skill        prints how an LLM goes about making a part; --install tells the AI programs
+                  on this computer of it, --remove takes that back
 kern serve        serves an LLM over standard input and output (MCP)
 kern version      prints the version
 
@@ -43,6 +46,7 @@ fn args() -> Result<Args, String> {
             "--threads" => a.host.threads = value()?.parse().ok().filter(|n| (1..=1024).contains(n)).ok_or("--threads needs a number from 1 to 1024")?,
             "--limit" => a.host.limit = Some(value()?.parse().ok().filter(|s: &f64| *s > 0.0 && *s < 1e9).map(Duration::from_secs_f64).ok_or("--limit needs a number of seconds")?),
             "--time" => a.time = true,
+            "--install" | "--remove" if a.command == "skill" => a.files.push(x),
             _ if x.starts_with("--") => return Err(format!("there is no option {x}")),
             _ if a.command.is_empty() => a.command = x,
             _ => a.files.push(x),
@@ -69,6 +73,7 @@ fn main() -> ExitCode {
         ("view", 1) => view(a),
         ("check", 1..) => check(&a),
         ("fmt", 1..) => format(&a.files),
+        ("skill", _) => skill::run(&a.files),
         ("guide", 0) => { print!("{GUIDE}"); Ok(true) }
         ("serve", 0) => serve::serve(a.host).map(|()| true).map_err(|e| e.to_string()),
         ("worker", 0) => { host::work(a.host); Ok(true) }
