@@ -63,21 +63,23 @@ kern view examples/plate.kern
 
 ## Let an AI use it
 
-**Claude Code**: copy the [skill](skill/partscript/SKILL.md) to your own skills:
+**Claude Code, Codex, Gemini CLI, Cursor** and others that work in a terminal: run this once.
 
 ```bash
-mkdir -p ~/.claude/skills && cp -r skill/partscript ~/.claude/skills/
+kern skill --install
 ```
 
 Then ask in a new conversation for a part in plain words: "a wall holder for a 32 mm pipe with two M4
-screws, for my 3D printer". The skill teaches Claude the language, and to look at its own part and
-measure it before it says it is done.
+screws, for my 3D printer". The skill teaches the AI the language, and to look at its own part and
+measure it before it says it is done. It always fits the version of `kern` that you have, and
+`kern skill --remove` takes it away. An AI that opens this repository finds
+[the same skill](.agents/skills/partscript/SKILL.md) by itself.
 
 **Any program that speaks MCP**: start `kern serve --out FOLDER` as a server. It has three tools:
 `guide` (the language on one page), `run`, and `edit`, which sends only what changed and computes only
 what depends on it. A picture that a script exports comes with the answer.
 
-**Anything else**: `kern guide` prints that page, and you put it into the prompt.
+**Anything else**: put what `kern skill` prints into the prompt, or only the language, which `kern guide` prints.
 
 ## Length and accuracy
 
@@ -157,7 +159,7 @@ cargo install --locked --path crates/kern-cli
 | `crates/kern-cli` | the program `kern` and its MCP server |
 | `crates/kern-math` | vectors, frames and boxes |
 | `kernel/` | [our changes to the kernel](kernel/README.md) and the script that applies them |
-| `skill/` | the skill for Claude Code |
+| `.agents/skills/` | the skill for AIs; `.claude/skills` is a link to it, because Claude Code looks there |
 | `tools/tokens` | counts the tokens of the twelve parts in all three languages |
 
 It's all written in Rust. Apart from the kernel, `rayon` is the only library.

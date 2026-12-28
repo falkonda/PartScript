@@ -1,6 +1,6 @@
 ---
 name: partscript
-description: "Design real 3D parts without a CAD window: write a short script, run it with the `kern` command, and get exact solids as STEP, print files as STL or 3MF and pictures as PNG. Use it whenever someone wants a thing to make or to 3D print (bracket, enclosure, case, holder, adapter, gear, jig, spare part), asks for a STEP or STL file, or wants a STEP file measured or changed, even if they mention neither PartScript nor CAD."
+description: "Use whenever someone wants a thing to make or to 3D print (bracket, enclosure, case, holder, adapter, gear, jig, spare part), asks for a STEP or STL file, or wants a STEP file measured or changed, even if they mention neither PartScript nor CAD. Works without a CAD window: a short script, run by the command `kern`, gives exact solids, print files and pictures."
 ---
 
 # PartScript: parts from short scripts
@@ -20,10 +20,12 @@ language is at the end of this file; do not guess other functions.
    those lines and run again.
 4. **Look at it.** Export a picture, `export(b,"view.png")`, and open the file. It shows the part from
    above, from below and behind, from the front and from the top. Go through the request point by
-   point: is every hole there, on the right side, and does it go through? To look inside, cut the
-   part: `export(b&box([0,-999,-999],[999,999,999]),"inside.png")`.
+   point: is every hole there, on the right side, and does it go through? To look inside, cut
+   the front half away: `export(b&box([-999,0,-999],[999,999,999]),"inside.png")`.
 5. **Measure what has to fit**: `b.size`, `b.solids` (1 for one part), `dist(a,b)` for a gap,
-   `overlap(a,b)`, which must be 0 for parts that are put together.
+   `overlap(a,b)`, which must be 0 for parts that are put together. Check the way there too: put the
+   thing it holds at a few places on its way in, and a cylinder for the screwdriver (10 wide for M5)
+   in front of each screw; the overlap must be 0 there as well.
 6. **Hand over** `.step` for other CAD programs. For printing `.stl`, one file for each part, or one
    `.3mf` with all parts side by side on the bed, which also keeps their names.
    Say the outer size, the values you chose yourself, and what nobody has tried yet, such as the
@@ -35,17 +37,23 @@ A picture shows mistakes of shape, numbers show mistakes of size. Use both befor
 
 Usual values for a 0.4 mm nozzle; the first print decides.
 
-- Lay every part on its largest flat side, at z=0: `b.rotate(X,180)`, then `.at(z=...)`.
-- Gap on each side: 0.3 for parts that move, 0.15 for parts that are pushed together.
-- Screws: M3 passes through 3.4, holds in plastic in 2.6, M4 through 4.5 and 3.5.
-- Walls from 1.2, floors from 1.
+- A part that carries a load (hook, bracket, arm, clip): layers come apart easily, so lay it down so
+  that they run along the arm and not across it, mostly on its side. Any other part lies on its
+  largest flat side. Either way at z=0: `b.rotate(X,180)`, then `.at(z=...)`.
+- Walls from 1.2, floors from 1, for what only covers. What carries a load gets 5 or more, and a
+  fillet of 3 or more where an arm meets its plate. No load is calculated here: say so.
+- Gap on each side: 0.15 for parts that are pushed together, 0.3 for parts that move, 0.5 for a
+  bought thing that is laid in loosely.
+- Screws: `.hole("M5",head="flat")` has the right width and head for every usual size from M2 to
+  M20. To hold in plastic without a nut: 2.6 for M3, 3.5 for M4.
 - What hangs over by more than 45 degrees needs support. On the underside use a chamfer, not a
   fillet.
 
 ## If something is missing
 
-- `kern` is not found: say so, and install it as the README of PartScript describes. Do not switch to
-  another CAD program without saying it.
+- `kern` is not found: say so, and get it from https://github.com/falkonda/PartScript/releases/latest.
+  The archive holds the program and needs no installation. Do not switch to another CAD program
+  without saying it.
 - An operation fails although the script is right: build that part in another way, for example
   round the 2D outline before `extrude` instead of the edges after it, and do rounds last.
 - STL, 3MF and PNG files are compared with the exact body before they are written. If that fails, the
@@ -89,7 +97,7 @@ or 2D shapes from `load("x.dxf",layer="cut")` or `.svg`; `export(shape,"x.dxf")`
 `circle(r)` `ellipse(rx,ry)` `slot(w,h)` `ngon(n,r=)` or `across=`,
 `poly([x,y],...,r=)`; `r` rounds corners. `hull(circle(9),circle(4).at(30,0))` is the tight outline
 around shapes or points. `+` `-` `&` as above. `.fillet` `.chamfer` `.offset` work
-here too, exact and faster than on upright edges of a body; a wall is `s-s.offset(-2)`. Then
+here too (corners: `convex` `concave` `near(x,y)` `x=` `y=`), exact and faster than on upright edges of a body; a wall is `s-s.offset(-2)`. Then
 `.extrude(h)` (also `[x,y,z]`, `center=True`, `twist=deg`), `.revolve(deg)` about z with x as radius and y as
 height, `.sweep(path)`, `loft(s,t.at(0,0,9),...,ruled=True)`. Paths: `path([x,y,z],...,r=)`
 `helix(r,pitch,turns)`. Among the points of `poly` and `path`: `arc([mid],[end])`
@@ -127,7 +135,7 @@ upright ones, keeps the size at z=0 and narrows upwards; holes widen.
 **Selectors** choose edges and faces; different kinds narrow, equal kinds add, and `and` `or`
 `not` work: `top` `bottom` `left` `right` `front` `back`; edges along `X` `Y` `Z`; `line` `circle`
 `flat` `round` `cone` `torus`; `convex` `concave` `smooth`; `outer` `inner` (rim of a hole);
-`facing(dir)` `near(x,y,z)` `r=` `len=` `area=` `x=` `y=` `z=` (number or `[lo,hi]`) `n=` (must
+`facing(dir)` (faces only) `near(x,y,z)` `r=` `len=` `area=` `x=` `y=` `z=` (number or `[lo,hi]`) `n=` (must
 match that many); a body: what came from it; `"name"`: made by the step with `name="name"`;
 `new`: made by the last step. `b.edges(sel)` on a line shows what matches.
 

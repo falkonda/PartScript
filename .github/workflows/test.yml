@@ -4,7 +4,7 @@ name: test
 on:
   push:
     branches: [main]
-    paths: [crates/**, kernel/**, examples/**, skill/**, Cargo.toml, Cargo.lock, docs/LANGUAGE*.md, README.md, .gitattributes, .github/workflows/test.yml]
+    paths: [crates/**, kernel/**, examples/**, .agents/**, Cargo.toml, Cargo.lock, docs/LANGUAGE*.md, README.md, .gitattributes, .github/workflows/test.yml]
   pull_request:
   workflow_dispatch:
 
