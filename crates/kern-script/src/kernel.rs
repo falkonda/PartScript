@@ -226,7 +226,10 @@ pub struct Mass {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format { Step, Stl, /// Named parts for a slicer, the file type 3MF.
-    ThreeMf, /// A picture.
+    ThreeMf,
+    /// Named parts with colours for Blender and web pages, binary glTF 2.0.
+    Glb,
+    /// A picture.
     Png,
     /// A drawing with three views and sizes.
     Sheet(crate::sheet::Paper) }

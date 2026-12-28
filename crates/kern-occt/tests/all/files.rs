@@ -121,6 +121,32 @@ fn a_picture_shows_every_part() {
     assert_ne!(both.bytes, one.bytes);
 }
 
+#[test]
+fn blender_gets_named_parts() {
+    let r = Runner::new(Occt).run("base=circle(20).extrude(5)\nlid=[box(20,20,2).at(0,0,10),sphere(4).at(40)]\nexport([base,lid],\"set.glb\")", &Options::default());
+    assert!(r.ok(), "{r}");
+    let f = &r.exports[0].bytes;
+    let text = String::from_utf8_lossy(f);
+    assert!(f.starts_with(b"glTF") && text.contains(r#"{"name":"base","mesh":0},{"name":"lid_1","mesh":1},{"name":"lid_2","mesh":2}"#), "{text}");
+}
+
+/// What is exported, and the names of its parts.
+#[test]
+fn parts_are_named_after_their_variables() {
+    let cases = [
+        ("a", "a"), ("a.at(3)", "a"), ("box(1,1,1)", "part"), ("l", "l_1 l_2"), ("[a,b]", "a b"), ("[a,l,box(1,1,1)]", "a l_1 l_2 part_4"),
+        ("l+[a,b.at(9)]", "l_1 l_2 a b"), ("[a]+l", "a l_1 l_2"), ("l+[a]+[b]", "l_1 l_2 a b"), ("l+l", "part_1 part_2 part_3 part_4"),
+    ];
+    for (what, want) in cases {
+        let r = Runner::new(Occt).run(&format!("a=box(20,20,5)\nb=box(9,9,9)\nl=[a.at(50),b.at(80)]\nexport({what},\"set.glb\")"), &Options::default());
+        assert!(r.ok(), "{what}\n{r}");
+        let text = String::from_utf8_lossy(&r.exports[0].bytes).into_owned();
+        let nodes = text.split("\"nodes\":[").nth(2).and_then(|t| t.split(']').next()).unwrap();
+        let names: Vec<&str> = nodes.split("\"name\":\"").skip(1).filter_map(|t| t.split('"').next()).collect();
+        assert_eq!(names.join(" "), want, "{what}");
+    }
+}
+
 /// The archive itself is tested where it is written.
 #[test]
 fn slicers_get_named_parts() {

@@ -1,8 +1,8 @@
 # PartScript
 
 PartScript is a small scripting language for 3D parts. An AI can write it in few words, and people can
-still read it. The program `kern` turns a script into exact solids and writes STEP, STL, 3MF and
-pictures. It runs on your own computer and has no window.
+still read it. The program `kern` turns a script into exact solids and writes STEP, STL, 3MF,
+GLB for Blender, and pictures. It runs on your own computer and has no window.
 
 ![A planetary gearbox from a script of 95 lines, seen from four sides](docs/pictures/gearbox.png)
 
