@@ -76,6 +76,12 @@ fn check_and_fmt() {
 }
 
 #[test]
+fn it_tells_its_version() {
+    let line = format!("kern {}\n", env!("CARGO_PKG_VERSION"));
+    for word in ["version", "--version", "-V"] { assert_eq!(kern(&[word], ""), (Some(0), line.clone(), String::new())); }
+}
+
+#[test]
 fn wrong_use_explains_itself() {
     for (args, says) in [(&["run"][..], "one file"), (&["fly"], "no command fly"), (&["run", "x", "--fast"], "no option --fast"), (&["run", "/none/x.kern"], "cannot read"), (&["run", "-", "--threads", "0"], "--threads"), (&[], "kern run FILE")] {
         let (code, _, err) = kern(args, "");

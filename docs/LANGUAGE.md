@@ -658,6 +658,7 @@ because that costs the fewest tokens. Any other spacing is accepted.
 | `kern check part.kern` | finds mistakes without running |
 | `kern fmt part.kern` | writes the script in the canonical style |
 | `kern guide` | prints the short guide to give to an LLM |
+| `kern version` | prints the version |
 | `kern serve` | serves an LLM directly, over MCP on standard input and output |
 
 `-` as the file is standard input. `--in DIR` is the folder for `load` and for scripts to import from, `--threads N` and
