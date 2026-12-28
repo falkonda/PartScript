@@ -29,7 +29,18 @@ pub enum Datum {
     /// Points are `frame.to_world([x, y, 0])`.
     Shape(Arc<Profile>),
     Path(Arc<Path>),
+    Body(Given),
     Thing(Thing),
+}
+
+/// A body that a script gives to a host. When it is given it is only a promise: it is built with
+/// all others at the end, and then lies in [`Report::given`](crate::Report::given) under `id`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Given {
+    /// The same for the same shape at the same place.
+    pub id: u32,
+    /// After the variable it comes from, as in an export: `lid`, or `screw_2` in a list.
+    pub name: Option<Name>,
 }
 
 /// What went wrong, and how to fix it, each one short line without a period at its end.

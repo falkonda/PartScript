@@ -51,13 +51,16 @@ pub struct Report<B> {
     pub warnings: Vec<Diag>,
     /// Variables that hold bodies at the end, by name.
     pub bodies: Vec<(String, Arc<Vec<B>>)>,
+    /// Bodies that the script gave to its host, by [`Given::id`](crate::world::Given::id). Those that could not be
+    /// built are missing, and an error says why.
+    pub given: BTreeMap<u32, Arc<Vec<B>>>,
     /// Empty if there was any error.
     pub exports: Vec<ExportFile>,
     pub stats: Stats,
 }
 
 impl<B> Report<B> {
-    fn empty() -> Self { Self { output: vec![], errors: vec![], warnings: vec![], bodies: vec![], exports: vec![], stats: Stats::default() } }
+    fn empty() -> Self { Self { output: vec![], errors: vec![], warnings: vec![], bodies: vec![], given: BTreeMap::new(), exports: vec![], stats: Stats::default() } }
     pub fn ok(&self) -> bool { self.errors.is_empty() }
 }
 
@@ -143,6 +146,7 @@ impl<K: Kernel> Runner<K> {
         let stopped = ev.eng.cancel.is_cancelled();
         let mut targets: BTreeSet<NodeId> = held.iter().flat_map(|(_, v)| v.iter().copied()).collect();
         targets.extend(ev.exports.iter().flat_map(|e| e.parts.iter().map(|p| p.1)));
+        targets.extend(ev.given.iter().copied());
         let roots = targets.clone();
         // Also what nothing uses, so that its errors are not hidden.
         targets.extend((0..ev.eng.graph.nodes.len() as NodeId).filter(|n| ev.eng.graph.node(*n).uses == 0 && !ev.aside.iter().any(|r| r.contains(n))));
@@ -195,6 +199,7 @@ impl<K: Kernel> Runner<K> {
                 }
             }
         }
+        for n in &ev.given { if let Some(Ok(Val::Body(b))) = ev.eng.get(*n).map(|d| &d.val) { report.given.insert(*n, b.clone()); } }
         for (name, nodes) in held {
             let mut all = vec![];
             for n in &nodes { if let Some(Ok(Val::Body(b))) = ev.eng.get(*n).map(|d| &d.val) { all.push(b.clone()); } }

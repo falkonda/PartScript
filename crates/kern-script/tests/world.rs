@@ -1,7 +1,7 @@
 //! Scripts in the world of a host: a shelf with boxes on it.
 mod common;
 use common::*;
-use kern_script::world::{Call, Datum, Refusal, Thing};
+use kern_script::world::{Call, Datum, Given, Refusal, Thing};
 use kern_script::{Options, Recorder, Report, Runner, Solid, Words, World, check_in};
 use kern_math::{Frame, Vec2};
 use kern_script::kernel::{Profile, Seg2};
@@ -11,6 +11,7 @@ static WORDS: LazyLock<Words> = LazyLock::new(|| Words::new(&[("item", "an item"
 item(name:str) item
 items(name:str=) list
 put(name:str,x:num|item,side:str=) +item
+weigh(what:body|list) +none
 shelf shelf
 shelf.items() list
 shelf.front() shape
@@ -23,7 +24,7 @@ item.drop() +none
 "));
 
 #[derive(Default)]
-struct Shelf { items: Vec<(String, f64, f64)>, calls: Vec<String> }
+struct Shelf { items: Vec<(String, f64, f64)>, bodies: Vec<Given>, calls: Vec<String> }
 
 const ITEM: u8 = 0;
 fn item(i: usize) -> Datum { Datum::Thing(Thing { kind: ITEM, id: i as u64 }) }
@@ -42,6 +43,7 @@ impl World for Shelf {
                     let n = text(c.take("name")).unwrap();
                     item(self.items.iter().position(|i| i.0 == n).ok_or((format!("there is no item {n}"), "look at items()".to_string()))?)
                 }
+                "weigh" => { fn all(d: Datum, out: &mut Vec<Given>) { match d { Datum::Body(g) => out.push(g), Datum::List(l) => l.into_iter().for_each(|d| all(d, out)), _ => {} } } all(c.take("what").unwrap(), &mut self.bodies); Datum::None }
                 "items" => Datum::List((0..self.items.len()).map(item).collect()),
                 "put" => {
                     let x = match c.take("x") { Some(Datum::Thing(t)) => self.items[t.id as usize].1, d => num(d).unwrap() };
@@ -139,7 +141,7 @@ fn mistakes_get_the_usual_help() {
 #[test]
 fn without_a_host_the_words_are_unknown() {
     assert_eq!(errors("item(\"jar\")").len(), 1);
-    assert_eq!(WORDS.added(), ["item", "items", "put", "shelf", ".items", ".front", ".at", ".box", ".name", ".beside", ".drop", "nut"]);
+    assert_eq!(WORDS.added(), ["item", "items", "put", "weigh", "shelf", ".items", ".front", ".at", ".box", ".name", ".beside", ".drop", "nut"]);
 }
 
 #[test]
@@ -152,4 +154,24 @@ fn a_word_can_take_the_place_of_one_of_the_language() {
     let (w, r) = go("nut(\"jar\").at(3,4)\nb=nut(\"M4\")");
     assert!(r.to_string().contains("there is no item M4"), "{r}");
     assert_eq!(w.calls[0], "nut");
+}
+
+#[test]
+fn a_host_gets_the_finished_bodies() {
+    let (w, r) = go("lid=box(4,4,1)\nweigh(lid)\npegs=cylinder(1,2).at([[0,0],[5,0]])\nweigh([lid,pegs])\nlid.hole(1)\nweigh(what=lid)\nweigh(box(1,1,1))");
+    assert_eq!(r.to_string(), "ok\n");
+    let names: Vec<Option<&str>> = w.bodies.iter().map(|b| b.name.as_deref()).collect();
+    assert_eq!(names, [Some("lid"), Some("lid"), Some("pegs_1"), Some("pegs_2"), Some("lid"), None]);
+    // The same body has the same number, and a changed one another.
+    assert!(w.bodies[0] == w.bodies[1] && w.bodies[0].id != w.bodies[4].id);
+    assert!(w.bodies.iter().all(|b| r.given.get(&b.id).is_some_and(|b| b.len() == 1)));
+    assert_eq!(r.given.len(), 5);
+}
+
+#[test]
+fn a_body_that_fails_is_told_at_its_line() {
+    let (w, r) = go("b=box(4,4,4)\nc=b-box(9,9,9)\nweigh(c)\nweigh(b)");
+    assert!(r.errors.iter().all(|e| e.line == 2) && r.errors.len() <= 1, "{r}");
+    assert_eq!(r.given.contains_key(&w.bodies[0].id), r.errors.is_empty(), "{r}");
+    assert!(r.given.contains_key(&w.bodies[1].id));
 }
