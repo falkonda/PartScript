@@ -114,8 +114,14 @@ fn faces_that_nearly_touch() {
         assert_eq!((numbers.len(), faces.is_empty()), (usize::from(gap.is_some()), gap.is_none()), "{src}\n{r}");
         if let Some(d) = gap { assert!(faces.iter().all(|w| w.contains(&format!("faces miss each other by {d} mm, so the result is slightly off\n  fix: calculate"))), "{src}\n{r}"); }
     }
-    let bad = run(&elbow("8.77,0,21.23")).to_string();
-    assert!(bad.contains("the bodies cannot be joined: faces miss each other by 0.0191 mm\n  fix: calculate"), "{bad}");
+    // A wider gap. Only the thin wedge where the pipe runs into the flange counts once instead of twice.
+    let src = elbow("8.77,0,21.23");
+    let wide = run(&src);
+    assert!(wide.ok() && wide.to_string().contains("faces miss each other by 0.0191 mm, so the result is slightly off\n  fix: calculate"), "{wide}");
+    near(mass_of_pieces(&src).volume, v, 2e-4, &src);
+    // The pipe's end leans away from the flange here.
+    let bad = run(&elbow("8.8,0,21.2")).to_string();
+    assert!(bad.contains("the bodies cannot be joined: faces miss each other by 0.015 mm\n  fix: calculate"), "{bad}");
     // Was joined without a word, and a quarter of it was missing.
     let lost = run(&elbow("8.85,0,21.15"));
     assert!(!lost.ok() && lost.to_string().contains("the bodies cannot be joined"), "{lost}");
