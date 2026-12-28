@@ -309,6 +309,8 @@ impl<K: Kernel> Eval<'_, K> {
         }
         let (lo, hi) = match self.settle(line, v)? {
             Value::Num(x) => (x, x),
+            // The holes that `.hole("M4")` makes.
+            Value::Str(s) if name == "d" => { let d = bad(line, stock::named(&s))?.0.through(); (d, d) }
             v @ Value::List(_) => match self.numbers(line, v, name)?[..] { [a, b] if a <= b => (a, b), _ => return err(line, format!("{name}= takes one number or a range"), format!("write {name}=5 or {name}=[2,8]")) },
             _ => return err(line, format!("{name}= takes one number or a range"), format!("write {name}=5 or {name}=[2,8]")),
         };
@@ -1382,7 +1384,10 @@ impl<K: Kernel> Eval<'_, K> {
                 Ok(Value::Body(self.push_text(line, Op::Draft { sel, neutral, angle: deg.to_radians() }, vec![n, topo], text)?))
             }
             "hole" => {
-                let d = self.length(line, b, "d")?;
+                // A size of screws stands for the hole that it goes through.
+                let size = match b.vals.first() { Some(Some(Value::Str(n))) => Some(bad(line, stock::named(n))?.0), _ => None };
+                let d = match size { Some(s) => { b.take("d"); s.through() } None => self.length(line, b, "d")? };
+                let head = match b.take("head") { Some(Value::Str(h)) => Some(h), _ => None };
                 let depth = match self.opt_num(line, b, "depth")? { Some(x) => Some(self.positive(line, x, "depth")?), None => None };
                 let mut two = |s: &mut Self, name: &str, second: &str, such: f64| -> Ev<Option<(f64, f64)>> {
                     let Some(v) = b.take(name) else { return Ok(None) };
@@ -1391,9 +1396,20 @@ impl<K: Kernel> Eval<'_, K> {
                         _ => err(line, format!("{name}= needs the wide diameter at the surface, above the {} of the hole, and {second}", num(d)), format!("such as {name}=[{},{}]", num(d * 2.0), num(such))),
                     }
                 };
-                let cbore = two(self, "cbore", "a depth", d)?;
-                let csink = two(self, "csink", "an angle", 90.0)?.map(|(d, a)| (d, a.to_radians()));
+                let mut cbore = two(self, "cbore", "a depth", d)?;
+                let mut csink = two(self, "csink", "an angle", 90.0)?.map(|(d, a)| (d, a.to_radians()));
                 if let Some((_, a)) = csink && a >= TAU / 2.0 - 1e-6 { return err(line, "the countersink angle must be below 180", "csink=[diameter, 90]"); }
+                if let Some(h) = head {
+                    let Some(s) = size else { return err(line, "head= needs the size of a screw", "b.hole(\"M4\",head=\"socket\")") };
+                    if cbore.is_some() || csink.is_some() { return err(line, "head= already says how the start of the hole is widened", "leave out head=, or cbore= and csink="); }
+                    match &*h {
+                        "socket" => { let [wide, deep] = s.sunk(); cbore = Some((wide, deep)); }
+                        "flat" => { let Some([dk, ..]) = s.flat else { return err(line, format!("there is no flat head for M{}", num(s.d)), "use head=\"socket\", or M2 to M12, M16 or M20") }; csink = Some((dk, TAU / 4.0)); }
+                        // It stays on the surface.
+                        "hex" => {}
+                        _ => return err(line, format!("there is no head \"{h}\""), "head=\"socket\", \"flat\" or \"hex\""),
+                    }
+                }
                 let at = match b.take("at") { Some(v) => Some(self.hole_points(line, v)?), None => None };
                 let (on, text): (Sel<Feat>, Arc<str>) = match b.take("on") {
                     Some(Value::Pick(p)) => ((*p.sel).clone(), p.text.clone()),

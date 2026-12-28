@@ -54,6 +54,24 @@ fn a_screw_fits_its_nut() {
     assert_eq!(r.output.iter().map(|o| o.1.as_str()).collect::<Vec<_>>(), ["True 1 1"], "{r}");
 }
 
+/// Holes made for a screw take it: it touches nothing, and a sunk head ends at the surface or below.
+#[test]
+fn screws_fit_their_holes() {
+    let mut cases = vec![];
+    for s in ["M1.6", "M2", "M2.5", "M3", "M4", "M5", "M6", "M8", "M10", "M12", "M14", "M16", "M20", "M24"] {
+        cases.push((s, "socket", "concave,d=SIZE"));
+        cases.push((s, "hex", "concave,d=SIZE"));
+        if !["M1.6", "M14", "M24"].contains(&s) { cases.push((s, "flat", "cone")); }
+    }
+    all(&cases, |(s, head, place)| {
+        let d: f64 = s[1..].parse().unwrap();
+        let place = place.replace("SIZE", &format!("\"{s}\""));
+        let r = run(&format!("b=box({0},{0},{1})\nb.hole(\"{s}\",head=\"{head}\")\nc=screw(\"{s}\",{2},head=\"{head}\",plain=True).on(b,{place})\nprint(overlap(b,c)<1e-6,c.box[1][2]<={1}+1e-6,c.solids)", 6.0 * d, 3.0 * d, 2.5 * d));
+        assert!(r.ok(), "{s} {head}\n{r}");
+        assert_eq!(r.output[0].1, if *head == "hex" { "True False 1" } else { "True True 1" }, "{s} {head}\n{r}");
+    });
+}
+
 /// Two gears at their distance, one turned by half a tooth: they share nothing.
 #[test]
 fn gears_mesh() {

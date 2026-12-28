@@ -39,6 +39,20 @@ pub const SIZES: [Size; 14] = [
     size(24.0, 3.0, [36.0, 15.0], 21.5, [36.0, 19.0, 12.0], None),
 ];
 
+/// Holes for each of [`SIZES`]: what the screw goes through (ISO 273, medium) and where the head of a socket screw sinks in (DIN 974-1).
+const HOLES: [[f64; 2]; 14] = [
+    [1.8, 3.5], [2.4, 4.4], [2.9, 5.5], [3.4, 6.5], [4.5, 8.0], [5.5, 10.0], [6.6, 11.0],
+    [9.0, 15.0], [11.0, 18.0], [13.5, 20.0], [15.5, 24.0], [17.5, 26.0], [22.0, 33.0], [26.0, 40.0],
+];
+
+impl Size {
+    fn holes(&self) -> [f64; 2] { SIZES.iter().zip(HOLES).find(|(s, _)| s.d == self.d).map_or([1.1 * self.d, 2.0 * self.d], |h| h.1) }
+    /// Diameter of the hole that the screw goes through.
+    pub fn through(&self) -> f64 { self.holes()[0] }
+    /// Diameter and depth of the place for a socket head, which ends a little below the surface.
+    pub fn sunk(&self) -> [f64; 2] { [self.holes()[1], self.d + if self.d < 7.0 { 0.4 } else if self.d < 22.0 { 0.6 } else { 0.8 }] }
+}
+
 /// `M8`, or `M8x1` for a finer pitch.
 pub fn named(name: &str) -> Result<(&'static Size, f64), Bad> {
     let known = || format!("use one of {}, or a finer pitch such as \"M8x1\"", SIZES.iter().map(|s| format!("M{}", num(s.d))).collect::<Vec<_>>().join(" "));
@@ -215,6 +229,7 @@ mod tests {
         assert_eq!(named("M8").unwrap().1, 1.25);
         assert_eq!(named("m8x1").unwrap().1, 1.0);
         for n in ["8", "M7", "M8x3", "M8x", "Mx1"] { assert!(named(n).is_err(), "{n}"); }
+        for s in &SIZES { assert!(s.through() > s.d && s.sunk()[0] > s.socket[0] && s.sunk()[1] > s.d, "{}", s.d); }
         for s in &SIZES { if let Some([dk, key, t]) = s.flat { assert!(key < dk && t < (dk - s.d) / 2.0, "{}", s.d); } }
     }
 }
