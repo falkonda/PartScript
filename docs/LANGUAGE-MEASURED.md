@@ -34,9 +34,9 @@ That is 53 % of CadQuery and 50 % of OpenSCAD.
   and a calculation without either 42,000.949. OpenSCAD makes flat pieces out of round faces, so it is up to 0.2 % off.
 - Until then we had not run the others, and seven of them were wrong: five in CadQuery and two in
   OpenSCAD. They are mended, which changed the sum for CadQuery from 1,584 to 1,597.
-- A model has to read the guide (`LANGUAGE-LLM.md`, 1,643 tokens) once per conversation, while
+- A model has to read the guide (`LANGUAGE-LLM.md`, 2,044 tokens) once per conversation, while
   it knows CadQuery and OpenSCAD from its training. With 63 tokens saved per part, the guide
-  has paid for itself after 26 parts of this size. Longer parts save more.
+  has paid for itself after 33 parts of this size. Longer parts save more.
 
 ## Time
 

@@ -90,7 +90,7 @@ We wrote the same twelve small parts in three languages, each as short as good s
 | OpenSCAD | 1,672 | 2.0 times as many |
 
 Models already know the other two languages, but they have to read our guide first. That costs about
-1,640 tokens once in each conversation, so PartScript starts to save tokens after about 26 parts of
+2,040 tokens once in each conversation, so PartScript starts to save tokens after about 33 parts of
 this size, or fewer large ones.
 
 Claude Haiku 5.5, a small model that had never seen the language, got 224 of 234 attempts right. An
@@ -104,7 +104,8 @@ You start with boxes, cylinders, cones, balls and rings, or with 2D outlines of 
 that you extrude (also twisted), turn, sweep or loft. You can join and cut them, add rounds, chamfers, shells and drafts,
 repeat them in patterns, and drill holes that fit a screw and its head. Threads, screws and nuts from
 M1.6 to M24 and gears, also with profile shift, are ready-made, and text comes in any TrueType font. You pick edges and faces by
-words such as `top`, `outer` or `concave`, and put parts together by their faces: a lid onto its case,
+words such as `top`, `outer` or `concave`, cut a part in two with `split`, and put parts together by
+their faces: a lid onto its case,
 a screw into every hole. A part that you need again goes into its own script: `from parts import knob`.
 A script can also measure parts, check distance and overlap,
 load STEP, DXF and SVG files and tables of numbers, and write 2D shapes as DXF or SVG for a laser cutter.
