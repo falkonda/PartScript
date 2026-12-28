@@ -233,6 +233,118 @@ oval=ellipse(10,5).extrude([0,2,5])
 half=rect(4,4).at(10,0).revolve(180,axis=Y)
 ```
 
+### Sketches that solve themselves
+
+Often it is known how parts of an outline lie to each other, but not where its corners are: this line
+touches that arc, and those two holes are 60 apart. Draw such an outline roughly in a `sketch()`, say
+what must hold, and `.shape` is the exact 2D shape.
+
+```kern
+s=sketch()
+low=s.line([0,-9],[60,-6])
+nose=s.arc(low.end,[66,0],[60,6])
+high=s.line(nose.end,[0,9])
+tail=s.arc(high.end,[-9,0],low.start)
+s.fix(tail.center)
+s.together(tail.center,[0,0])
+s.level(tail.center,nose.center)
+s.dist(tail.center,nose.center,60)
+s.rad(tail,12)
+s.rad(nose,7)
+s.tangent(low,nose)
+s.tangent(nose,high)
+s.tangent(high,tail)
+s.tangent(tail,low)
+s
+lever=(s.shape-circle(7)-circle(3).at(60,0)).extrude(8)
+```
+```text
+s = sketch of 2 lines, 2 arcs, nothing can move
+```
+
+| Drawing, roughly | Gives |
+|---|---|
+| `s.line(a,b)` | a line, with `.start` and `.end` |
+| `s.arc(a,[mid],b)` | an arc, with `.start`, `.end` and `.center`; `mid` only says how it bends |
+| `s.circle(c,r)` or `s.circle(c,d=)` | a circle, with `.center` |
+| `s.rect([x,y],[x,y])` | the lower, right, upper and left side, which stay level and upright |
+| `s.poly([x,y],[x,y],...)` | the sides of a closed outline, a list |
+| `s.point([x,y])` | a point to measure from |
+
+Ends are places `[x,y]` or points such as `low.end`. What is drawn at the same place is one point and
+stays together. `help=True` makes a line, arc or circle a guide that is not part of the shape.
+
+| Rule | What it does |
+|---|---|
+| `s.level(line)` `s.upright(line)` | along x, along y; also for two points: `s.level(p,q)` |
+| `s.fix(point)` | keeps it where it was drawn, as in `s.fix(low.start)` or `s.fix([0,-9])`; also lines, arcs and circles |
+| `s.together(p,q)` | two points at one place |
+| `s.on(p,line)` | a point on a line or its extension, on a circle or on an arc |
+| `s.middle(p,line)` | a point in the middle of a line or an arc |
+| `s.parallel(a,b)` `s.square(a,b)` `s.inline(a,b)` | two lines, `inline` in one row |
+| `s.tangent(a,b)` | a line and an arc or circle, or two of these, touch without a corner |
+| `s.equal(a,b,...)` | lines of one length, or circles and arcs of one radius |
+| `s.concentric(a,b)` | circles and arcs around one centre |
+| `s.alike(p,q,line)` | mirror images of each other: points, lines, arcs or circles |
+
+| Size | What it sets |
+|---|---|
+| `s.len(line,20)` | its length |
+| `s.dist(a,b,20)` | from point to point, from a point to a line, or between two lines, which become parallel. `along=X` or `along=Y` measures two points in that direction only |
+| `s.dia(circle,8)` `s.rad(arc,4)` | diameter, radius |
+| `s.angle(a,b,30)` | between two lines |
+
+In a rule `[x,y]` is a fixed place, and `X` and `Y` are the axes: `s.on(p,X)`. Sizes have no sign. On
+which side something lies, and whether circles touch from inside or outside, comes from the drawing,
+so draw it roughly as it should be. Lists such as the sides of `rect` can be given as they are.
+
+`s.free` is the number of ways in which the sketch can still move. At 0 everything is settled. What is
+open stays about as it was drawn, and `.shape` gives a warning that says what can move. Rules that
+contradict each other are an error that names their lines. The results can be measured: `line.len`,
+`arc.r` and `point.xy`, which is `[x,y]`. Rules can still be added after that. A sketch has no splines
+and no ellipses: join them to its shape with `+` and `-`.
+
+```kern
+s=sketch()
+base,slope,roof,edge=s.poly([-20,0],[21,0],[12,18],[-11,17])
+s.on(base.start,X)
+s.level(base,roof)
+s.alike(edge,slope,Y)
+s.len(base,40)
+s.angle(base,edge,70)
+s.dist(base,roof,16)
+o=s.circle([0,9],3)
+p=s.point([0,8])
+s.middle(p,s.line(base.start,roof.start,help=True))
+s.on(o.center,Y)
+s.level(p,o.center)
+s.dia(o,8)
+assert s.free==0
+print(roof.len,o.center.xy)
+key=s.shape.extrude(5)
+
+t=sketch()
+a,b,c,d=t.rect([0,0],[50,28])
+t.fix(a.start)
+t.len(a,48)
+t.equal(b,t.line([60,0],[60,28],help=True))
+big,small=t.circle([25,14],9,help=True),t.circle([24,15],5)
+t.concentric(big,small)
+t.tangent(big,a)
+t.tangent(big,c)
+t.rad(big,12)
+t.rad(small,6)
+t.dist(small.center,d,24)
+w=t.line([50,5],[60,20],help=True)
+t.together(w.start,b.start)
+t.upright(w)
+t.inline(w,b)
+t.parallel(w,d)
+t.square(w,a)
+print(b.len,small.r)
+frame=t.shape.extrude(3)
+```
+
 ## Text
 
 `text(text,h,font=,align=,gap=)` gives the letters as 2D shapes, a list of them, that you extrude, move

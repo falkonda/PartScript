@@ -155,6 +155,15 @@ pub fn read(kind: Kind, bytes: &[u8], layer: Option<&str>) -> Result<Drawing, Ba
     Ok(Drawing { shapes: nested(f.loops), notes })
 }
 
+/// Outlines with their holes. If a piece stays open, its ends; `None` if there is nothing at all.
+#[allow(clippy::type_complexity)]
+pub fn closed_only(mut f: Found) -> Result<Vec<(Loop, Vec<Loop>)>, Option<(Point2, Point2)>> {
+    let (more, rest) = chained(std::mem::take(&mut f.open));
+    if let Some(r) = rest.first() { return Err(Some((r[0].a, r[r.len() - 1].b))); }
+    f.loops.extend(more);
+    if f.loops.is_empty() { Err(None) } else { Ok(nested(f.loops)) }
+}
+
 /// An outline in another one is a hole, and one in a hole is an outline again.
 fn nested(loops: Vec<Loop>) -> Vec<(Loop, Vec<Loop>)> {
     let loops: Vec<Loop> = loops.into_iter().map(|l| if signed_area(&l) < 0.0 { reversed(&l) } else { l }).collect();

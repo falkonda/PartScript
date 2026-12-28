@@ -29,6 +29,8 @@ pub mod select;
 mod shape;
 pub mod sheet;
 mod sig;
+mod sketch;
+mod sketching;
 mod stock;
 mod svg;
 mod table;

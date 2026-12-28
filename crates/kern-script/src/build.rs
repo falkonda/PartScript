@@ -412,7 +412,7 @@ impl<K: Kernel> Eval<'_, K> {
     }
 
     /// Outlines with their holes as a shape, or a list of them.
-    fn regions(&mut self, line: u32, frame: Frame, parts: Vec<(flat::Loop, Vec<flat::Loop>)>) -> Ev<Value> {
+    pub fn regions(&mut self, line: u32, frame: Frame, parts: Vec<(flat::Loop, Vec<flat::Loop>)>) -> Ev<Value> {
         self.charge(line, parts.iter().map(|(o, i)| o.len() + i.iter().map(Vec::len).sum::<usize>()).sum())?;
         let mut v: Vec<Value> = parts.into_iter().map(|(outer, holes)| Value::Shape(Arc::new(Profile { frame, outer, holes }))).collect();
         if v.len() == 1 { Ok(v.swap_remove(0)) } else { self.list(line, v) }
@@ -678,6 +678,7 @@ impl<K: Kernel> Eval<'_, K> {
                 let (w, h) = (self.length(line, b, "w")?, self.length(line, b, "h")?);
                 self.shape(line, shape::rect(w, h, r))
             }
+            "sketch" => self.new_sketch(line),
             "circle" => { let r = self.radius(line, b)?; self.shape(line, shape::circle(r)) }
             "ellipse" => { let (x, y) = (self.length(line, b, "rx")?, self.length(line, b, "ry")?); self.shape(line, shape::ellipse(x, y)) }
             "slot" => { let (w, h) = (self.length(line, b, "w")?, self.length(line, b, "h")?); self.shape(line, shape::slot(w, h)) }
@@ -1085,6 +1086,8 @@ impl<K: Kernel> Eval<'_, K> {
         let (recv, picked) = match recv {
             Value::Pick(p) if name == "count" => return self.count(line, &p),
             Value::Pick(p) => (Value::Body(p.body), Some(p)),
+            Value::Sketch(s) => return self.sketch_word(line, name, s, b),
+            Value::Mark(s, m) => return self.mark_word(line, name, s, m),
             v => (v, None),
         };
         if let Some(p) = &picked {

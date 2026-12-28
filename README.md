@@ -92,7 +92,7 @@ We wrote the same twelve small parts in three languages, each as short as good s
 | OpenSCAD | 1,672 | 2.0 times as many |
 
 Models already know the other two languages, but they have to read our guide first. That costs about
-2,040 tokens once in each conversation, so PartScript starts to save tokens after about 33 parts of
+2,290 tokens once in each conversation, so PartScript starts to save tokens after about 37 parts of
 this size, or fewer large ones.
 
 Claude Haiku 5.5, a small model that had never seen the language, got 224 of 234 attempts right. An
@@ -103,7 +103,9 @@ and what went wrong in the others.
 ## What it can do
 
 You start with boxes, cylinders, cones, balls and rings, or with 2D outlines of lines, arcs and splines
-that you extrude (also twisted), turn, sweep or loft. You can join and cut them, add rounds, chamfers, shells and drafts,
+that you extrude (also twisted), turn, sweep or loft. You need not work out the corners: draw an outline roughly in a
+[sketch](docs/LANGUAGE.md#sketches-that-solve-themselves), say what is level, what touches what and how long it is, and it
+solves itself. If something is still open or two rules contradict each other, it says so and names the lines. You can join and cut them, add rounds, chamfers, shells and drafts,
 repeat them in patterns, and drill holes that fit a screw and its head. Threads, screws and nuts from
 M1.6 to M24 and gears, also with profile shift, are ready-made, and text comes in any TrueType font. You pick edges and faces by
 words such as `top`, `outer` or `concave`, cut a part in two with `split`, and put parts together by
@@ -119,7 +121,7 @@ surface isn't closed, you get an error and no file.
 
 ## What it cannot do yet
 
-- There are no sketches with constraints and no joints that move.
+- There are no joints that move. Sketches with rules know lines, arcs and circles, but no splines.
 - A round can change its radius only along an edge that ends at corners, not around a rim or a rounded outline.
 - Some rounds fail with an error: where two pipes of the same size cross, on some lofts and at the foot of twisted
   blades. So does a wall inside many lofts. [Which ones](docs/LANGUAGE-MEASURED.md#hard-shapes).
