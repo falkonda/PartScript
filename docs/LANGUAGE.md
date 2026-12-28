@@ -725,6 +725,14 @@ item.drop() +none
 !text(text:str) item                  ! takes the place of the function that the language has
 ```
 
+A host can take bodies too. When a word is called they are not built yet, so the host gets a
+`Datum::Body` with a number and the name of the variable. The finished body is in the report,
+in `given` under that number.
+
+```text
+paint(what:body|list,color:str) +none
+```
+
 Each call reaches the host once, in the order of the script. If the report has errors, some calls
 may have been made: a host that wants all or nothing takes them back. `tests/world.rs` is a small
 host.

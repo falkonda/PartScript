@@ -15,7 +15,7 @@ use crate::parse::Parsed;
 use crate::sig::{self, Need, Sig, Slot, Ty, Words};
 use crate::talk::Whole;
 use crate::value::*;
-use crate::world::{Call, Datum, World};
+use crate::world::{Call, Datum, Given, World};
 use kern_math::{Frame, Vec3};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -102,6 +102,10 @@ pub struct Eval<'a, K: Kernel> {
     /// Whether the outermost call of the last expression went to the host, and if so, whether it did
     /// something.
     asked: Option<bool>,
+    /// What the bodies in the arguments of the running call are called.
+    called: HashMap<NodeId, Name>,
+    /// Bodies that the host has got.
+    pub given: BTreeSet<NodeId>,
     whole: &'a Whole,
     /// So many parts of the script ran before.
     known: usize,
@@ -141,7 +145,7 @@ pub struct Eval<'a, K: Kernel> {
 impl<'a, K: Kernel> Eval<'a, K> {
     pub fn new(eng: Engine<'a, K>, world: Option<Around<'a>>, whole: &'a Whole, known: usize, files: &'a [Parsed], limits: &'a Limits, inputs: &'a BTreeMap<String, Arc<[u8]>>) -> Self {
         let words = world.as_ref().map_or(Words::core(), |w| w.words());
-        Self { eng, world, words, asked: None, whole, known, files, ran: vec![false; files.len()], homes: vec![HashMap::new(); files.len() + 1], home: files.len(), aside: vec![], limits, inputs, steps: 0, items: 0, depth: 0, globals: HashMap::new(), frames: vec![], callers: vec![], part: 0, quiet: false, shown: false, errors: vec![], out: vec![], exports: vec![], hints: vec![], sized: vec![] }
+        Self { eng, world, words, asked: None, called: HashMap::new(), given: BTreeSet::new(), whole, known, files, ran: vec![false; files.len()], homes: vec![HashMap::new(); files.len() + 1], home: files.len(), aside: vec![], limits, inputs, steps: 0, items: 0, depth: 0, globals: HashMap::new(), frames: vec![], callers: vec![], part: 0, quiet: false, shown: false, errors: vec![], out: vec![], exports: vec![], hints: vec![], sized: vec![] }
     }
 
     pub fn hint(&mut self, line: u32, msg: String, fix: String) {
@@ -764,6 +768,7 @@ impl<'a, K: Kernel> Eval<'a, K> {
         };
         let vals = self.args(args)?;
         if sig.name == "export" { return self.export(line, sig, args, vals); }
+        if sig.host { self.called = names_of(args, &vals); }
         let b = bind(self.words, line, sig, vals)?;
         if sig.host { return self.ask(line, sig, None, b); }
         let label = b.label.clone();
@@ -872,6 +877,7 @@ impl<'a, K: Kernel> Eval<'a, K> {
             return self.run_method(line, sig, r, bind(self.words, line, sig, vec![])?, e);
         };
         let vals = self.args(args)?;
+        if sig.host { self.called = names_of(args, &vals); }
         let b = bind(self.words, line, sig, vals)?;
         self.run_method(line, sig, r, b, e)
     }
@@ -901,7 +907,8 @@ impl<'a, K: Kernel> Eval<'a, K> {
             Value::Shape(p) => Datum::Shape(p),
             Value::Path(p) => Datum::Path(p),
             Value::Thing(t) => Datum::Thing(t),
-            v => return err(line, format!("{} cannot be used here", self.what(&v)), "give a number, text, a 2D shape or a list of them"),
+            Value::Body(b) => { self.given.insert(b); Datum::Body(Given { id: b, name: self.called.get(&b).cloned() }) }
+            v => return err(line, format!("{} cannot be used here", self.what(&v)), "give a number, text, a 2D shape, a body or a list of them"),
         })
     }
 
@@ -914,6 +921,7 @@ impl<'a, K: Kernel> Eval<'a, K> {
             Datum::List(l) => { let l = l.into_iter().map(|d| self.value(line, d)).collect::<Ev<Vec<_>>>()?; self.list(line, l)? }
             Datum::Shape(p) => Value::Shape(p),
             Datum::Path(p) => Value::Path(p),
+            Datum::Body(g) => { if !self.given.contains(&g.id) { return err(line, "the host gives back a body that it never got", "this is a mistake of the host, not of the script"); } Value::Body(g.id) }
             Datum::Thing(t) => Value::Thing(t),
         })
     }
@@ -1014,6 +1022,20 @@ pub fn bind(w: &Words, line: u32, sig: &'static Sig, vals: Vec<(Option<Name>, Va
         }
     }
     Ok(b)
+}
+
+/// What the bodies in the arguments of a call are called, after their variables.
+fn names_of(args: &[Arg], vals: &[(Option<Name>, Value)]) -> HashMap<NodeId, Name> {
+    fn nodes(v: &Value, out: &mut Vec<Option<NodeId>>) { match v { Value::List(l) => l.items.iter().for_each(|v| nodes(v, out)), Value::Body(b) => out.push(Some(*b)), _ => out.push(None) } }
+    let mut all = HashMap::new();
+    for (a, (_, v)) in args.iter().zip(vals) {
+        let (mut ids, mut names) = (vec![], vec![]);
+        nodes(v, &mut ids);
+        if ids.iter().all(Option::is_none) { continue; }
+        part_names(&a.value, v, &mut names);
+        for (id, n) in ids.into_iter().zip(names) { if let (Some(id), Some(n)) = (id, n) { all.entry(id).or_insert_with(|| n.as_str().into()); } }
+    }
+    all
 }
 
 /// The names of the bodies in an export, after the variables they come from. A list in a variable gives numbered ones.
