@@ -1,8 +1,8 @@
 //! What a screen needs of a body: triangles with smooth directions, the lines of its edges, and where every face lies.
 use crate::body::Body;
 use crate::fail::{Explain, Res, guard, note};
-use crate::geom::{Curve, Surf, SurfKind, at};
-use kern_math::Vec3;
+use crate::geom::{Curve, Surf, SurfKind, at, motion};
+use kern_math::{Transform, Vec3};
 use occt_mesh::{IncrementalMesh, Parameters, PolygonOnTriangulation, Triangulation};
 use occt_topo::Face;
 use rayon::prelude::*;
@@ -55,6 +55,8 @@ pub struct Shown {
     pub faces: Vec<ShownFace>,
     /// In the order of [`Body::edges`].
     pub edges: Vec<ShownEdge>,
+    /// So many faces have no triangles, because they cannot be divided. Their places in the lists are kept.
+    pub blank: usize,
 }
 
 /// How close the triangles follow the shape: the longest distance of a chord, and the largest turn from one to the next.
@@ -173,13 +175,22 @@ pub fn show(b: &Body, fine: Fine) -> Res<Shown> {
         // Equal faces in different places, such as both ends of an extrusion, have their triangles only once.
         let mut known: HashMap<usize, usize> = HashMap::new();
         for (k, (f, _)) in mesh.faces.iter().enumerate() { known.insert(f.as_shape().tshape_addr(), k); }
-        let of: Vec<Option<usize>> = b.parts.faces.iter().map(|f| known.get(&f.as_shape().tshape_addr()).copied()).collect();
-        let patches: Vec<Patch> = b.parts.faces.par_iter().enumerate().map(|(i, f)| {
+        let mut of: Vec<Option<usize>> = b.parts.faces.iter().map(|f| known.get(&f.as_shape().tshape_addr()).copied()).collect();
+        let patches: Vec<Res<Patch>> = b.parts.faces.par_iter().enumerate().map(|(i, f)| {
             let Some((was, t)) = of[i].and_then(|k| Some((&mesh.faces[k].0, mesh.faces[k].1.as_ref()?))) else { note("show", &format!("face {i} {:?} has no triangles, state {}", Surf::of(f).map(|s| s.kind), mesh.status)); return None.because(what) };
             patch(f, was, t, &b.face_tags[i])
-        }).collect::<Res<_>>().inspect_err(|e| note("show", &e.message))?;
+        }).collect();
+        // one face that cannot be divided leaves a gap; the others are there all the same
+        let mut blank = 0;
+        let patches = patches.into_iter().enumerate().map(|(i, p)| p.or_else(|e| {
+            note("show", &e.message);
+            (of[i], blank) = (None, blank + 1);
+            let l = lies(b)?.get(i).because(what)?;
+            Ok(Patch { at: vec![], out: vec![], tri: vec![], face: ShownFace { sits: l.sits, spot: l.rim.first().copied().unwrap_or(Vec3::ZERO), out: Vec3::Z, hollow: l.hollow, from: l.from.clone() } })
+        })).collect::<Res<Vec<Patch>>>()?;
+        if blank == patches.len() { return None.because(what); }
         let mut first = Vec::with_capacity(patches.len());
-        let mut s = Shown::default();
+        let mut s = Shown { blank, ..Shown::default() };
         let n: usize = patches.iter().map(|p| p.at.len()).sum();
         (s.at.reserve(n), s.out.reserve(n), s.face.reserve(n));
         for (i, p) in patches.into_iter().enumerate() {
@@ -222,6 +233,30 @@ pub fn show(b: &Body, fine: Fine) -> Res<Shown> {
         }
         Ok(s)
     })
+}
+
+/// How `b` stands from `a` if both are the same shape in two places, as equal screws of an assembly are.
+/// Then what [`show`] made of `a` only has to be moved.
+pub fn apart(a: &Body, b: &Body) -> Option<Transform> {
+    let (p, q) = (&a.shape, &b.shape);
+    if p.tshape_addr() != q.tshape_addr() || p.orientation() != q.orientation() || a.parts.faces.len() != b.parts.faces.len() { return None; }
+    motion(&q.location().multiplied(&p.location().inverted()))
+}
+
+/// The faces of a shown body where `b` has them, which stands `t` from it.
+pub fn moved(faces: &[ShownFace], b: &Body, t: &Transform) -> Vec<ShownFace> {
+    let (p, d) = (|v: Vec3| t.point(v), |v: Vec3| t.direction(v));
+    faces.iter().zip(&b.face_tags).map(|(f, from)| ShownFace {
+        sits: match f.sits {
+            Sits::Plane { o, n } => Sits::Plane { o: p(o), n: d(n) },
+            Sits::Cylinder { o, axis, r } => Sits::Cylinder { o: p(o), axis: d(axis), r },
+            Sits::Cone { tip, axis, half } => Sits::Cone { tip: p(tip), axis: d(axis), half },
+            Sits::Sphere { o, r } => Sits::Sphere { o: p(o), r },
+            Sits::Torus { o, axis, major, minor } => Sits::Torus { o: p(o), axis: d(axis), major, minor },
+            Sits::Other => Sits::Other,
+        },
+        spot: p(f.spot), out: d(f.out), hollow: f.hollow, from: from.clone(),
+    }).collect()
 }
 
 /// Places along an edge: both ends of a straight one, more of the others.

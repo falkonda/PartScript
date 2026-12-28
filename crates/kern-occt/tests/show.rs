@@ -137,3 +137,24 @@ fn edges_without_a_corner_belong_together() {
     c.dedup();
     assert_eq!(c.len(), 12);
 }
+
+/// Equal parts of an assembly are divided once; the others are the same triangles in another place.
+#[test]
+fn equal_parts_are_shown_once_and_moved() {
+    use kern_occt::show::{apart, moved};
+    use occt_gp::{Ax1, Dir, Pnt, Trsf};
+    let a = Occt.cylinder(&cx(1), &frame(Vec3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 1.0, 0.2)), 4.0, 9.0).unwrap();
+    let mut t = Trsf::default();
+    t.set_rotation(&Ax1::new(Pnt::new(3.0, 0.0, 1.0), Dir::new(0.0, 1.0, 1.0).unwrap()), 0.7);
+    let b = Body::made(a.shape.moved(&occt_topo::Location::new(&t)), 2);
+    let m = apart(&a, &b).unwrap();
+    assert!(apart(&a, &a).unwrap().point(Vec3::X).dist(Vec3::X) < 1e-12);
+    let (p, q) = (show(&a, FINE).unwrap(), show(&b, FINE).unwrap());
+    assert_eq!(p.tri, q.tri);
+    for (u, v) in p.at.iter().zip(&q.at) { assert!(m.point(*u).dist(*v) < 1e-9); }
+    for (u, v) in moved(&p.faces, &b, &m).iter().zip(&q.faces) {
+        assert!(u.spot.dist(v.spot) < 1e-9 && u.out.dist(v.out) < 1e-9 && u.from == v.from && u.hollow == v.hollow);
+        if let (Sits::Cylinder { axis: x, r: r1, .. }, Sits::Cylinder { axis: y, r: r2, .. }) = (u.sits, v.sits) { assert!(x.dist(y) < 1e-9 && r1 == r2); }
+    }
+    assert!(apart(&a, &Occt.cylinder(&cx(1), &frame(Vec3::ZERO, Vec3::Z), 4.0, 9.0).unwrap()).is_none(), "made anew, so nothing is known");
+}

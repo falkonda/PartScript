@@ -533,3 +533,11 @@ impl Surf {
         }
     }
 }
+
+/// A location of the port. `None` if it does more than turn and shift.
+pub fn motion(l: &Location) -> Option<kern_math::Transform> {
+    let t = placed(l);
+    let [x, y, z] = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)].map(|(x, y, z)| turn(&OVec::new(x, y, z), &t));
+    if x.cross(y).dist(z) > 1e-9 || (x.norm() - 1.0).abs() > 1e-9 { return None; }
+    Some(kern_math::Transform::from_frame(&kern_math::Frame::new(put(&Pnt::new(0.0, 0.0, 0.0), &t), z, x)?))
+}
