@@ -560,12 +560,13 @@ print(len([1,2]),range(0,1,0.25),zip([1,2],[3,4]),enumerate([7,8],start=1),sorte
 
 2D shapes go to [`.dxf` or `.svg`](#flat-drawings), bodies to the others: `export(b,"part.step")`,
 `.pdf` for a [drawing with sizes](#drawings-with-sizes), or
-`.stl` for one part to print, `.3mf` for several parts to print at their places, or `.png` for a
-picture. A list of bodies becomes one file with several parts, named like the variables (an `.stl` has
-no names), or one picture with a colour for each. A picture shows the part from above, from below and
+`.stl` for one part to print, `.3mf` for several parts to print at their places, `.glb` for
+Blender, web pages and games, or `.png` for a picture. A list of bodies becomes one file with several
+parts, named like the variables, the ones of a list `lid_1`, `lid_2` (an `.stl` has no names), or one picture. In a `.glb` and a picture each
+part has its own colour. A picture shows the part from above, from below and
 behind, from the front and from the top, all in one scale.
 
-Triangles are compared with the exact body before an `.stl`, `.3mf` or `.png` is written: if a wall is
+Triangles are compared with the exact body before an `.stl`, `.3mf`, `.glb` or `.png` is written: if a wall is
 missing or the surface is not closed, that is an error. A `.step` file with an invalid body gets a
 warning. The host decides where files go; a folder in
 the name is left out, with a warning. Nothing is written if the script has an error. This is the only
@@ -580,6 +581,7 @@ lid=box(20,20,2).at(z=10)
 export([base,lid],"set.step")
 export(base,"base.stl")
 export([base,lid.at(30)],"print.3mf")
+export([base,lid],"scene.glb")
 export([base,lid],"look.png")
 ```
 

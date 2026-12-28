@@ -76,7 +76,7 @@ impl<B> fmt::Display for Report<B> {
 
 /// `None` for an unknown file type.
 pub fn format_of(file: &str) -> Option<Format> {
-    match file.rsplit_once('.')?.1.to_ascii_lowercase().as_str() { "step" | "stp" => Some(Format::Step), "stl" => Some(Format::Stl), "3mf" => Some(Format::ThreeMf), "png" => Some(Format::Png), "pdf" => Some(Format::Sheet(Paper::Pdf)), "svg" => Some(Format::Sheet(Paper::Svg)), "dxf" => Some(Format::Sheet(Paper::Dxf)), _ => None }
+    match file.rsplit_once('.')?.1.to_ascii_lowercase().as_str() { "step" | "stp" => Some(Format::Step), "stl" => Some(Format::Stl), "3mf" => Some(Format::ThreeMf), "glb" => Some(Format::Glb), "png" => Some(Format::Png), "pdf" => Some(Format::Sheet(Paper::Pdf)), "svg" => Some(Format::Sheet(Paper::Svg)), "dxf" => Some(Format::Sheet(Paper::Dxf)), _ => None }
 }
 
 /// Runs scripts on one kernel and remembers results between runs. Scripts

@@ -786,7 +786,7 @@ impl<'a, K: Kernel> Eval<'a, K> {
         let plain = file.len() <= 100 && !file.starts_with(['.', ' ', '-']) && file.chars().all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c)) && !file.contains("..");
         if !plain || file.is_empty() { return err(line, format!("`{}` is not a plain file name", given.chars().take(60).collect::<String>()), "use only letters, digits, - and _; the host picks the folder"); }
         let flat = crate::drawing::kind(file);
-        if crate::run::format_of(file).is_none() { return err(line, format!("`{file}` has no known file type"), "end it with .step, .stl, .3mf, .png, .pdf, .svg or .dxf"); }
+        if crate::run::format_of(file).is_none() { return err(line, format!("`{file}` has no known file type"), "end it with .step, .stl, .3mf, .glb, .png, .pdf, .svg or .dxf"); }
         if self.exports.iter().any(|e| e.part == self.part && e.file.eq_ignore_ascii_case(file)) { return err(line, format!("`{file}` is exported twice"), "use another name, or export([a, b], ...) for several bodies"); }
         if file.len() < given.len() { self.hints.push(Diag::new(line, format!("the host picks the folder, so {file} is there and not where the script says"))); }
         let value = b.take("b").unwrap_or(Value::None);
@@ -808,18 +808,12 @@ impl<'a, K: Kernel> Eval<'a, K> {
             self.exports.push(ExportJob { line, file: file.to_string(), parts: vec![], vars: vec![], part: self.part, ready });
             return Ok(Value::None);
         }
+        let names = { let mut n = vec![]; if let Some(e) = what { part_names(e, &value, &mut n); } n };
         let nodes = self.bodies(line, value, "what to export")?;
         if nodes.is_empty() { return err(line, "there is nothing to export", "give a body"); }
         let var = |e: &Expr| e.root_var().cloned();
-        let base = |e: &Expr| var(e).map(|n| n.to_string());
         let vars = match what.map(|e| &e.kind) { Some(Kind::List(v)) => v.iter().filter_map(var).collect(), _ => what.and_then(var).into_iter().collect() };
-        let names: Vec<String> = match what.map(|e| &e.kind) {
-            Some(Kind::List(v)) if v.len() == nodes.len() => v.iter().enumerate().map(|(i, e)| base(e).unwrap_or(format!("part_{}", i + 1))).collect(),
-            _ => {
-                let n = what.and_then(&base).unwrap_or("part".into());
-                if nodes.len() == 1 { vec![n] } else { (1..=nodes.len()).map(|i| format!("{n}_{i}")).collect() }
-            }
-        };
+        let names = (0..nodes.len()).map(|i| names.get(i).cloned().flatten().unwrap_or_else(|| if nodes.len() == 1 { "part".into() } else { format!("part_{}", i + 1) })).collect::<Vec<String>>();
         if self.quiet { return Ok(Value::None); }
         // What was sent later replaces the file of an earlier part.
         self.exports.retain(|e| !e.file.eq_ignore_ascii_case(file));
@@ -1020,4 +1014,27 @@ pub fn bind(w: &Words, line: u32, sig: &'static Sig, vals: Vec<(Option<Name>, Va
         }
     }
     Ok(b)
+}
+
+/// The names of the bodies in an export, after the variables they come from. A list in a variable gives numbered ones.
+fn part_names(e: &Expr, v: &Value, out: &mut Vec<Option<String>>) {
+    fn count(v: &Value) -> usize { if let Value::List(l) = v { l.items.iter().map(count).sum() } else { 1 } }
+    if let Value::List(l) = v {
+        match &e.kind {
+            Kind::List(x) if x.len() == l.items.len() => { x.iter().zip(&l.items).for_each(|(e, v)| part_names(e, v, out)); return; }
+            // Two lists behind each other: how long one is shows where they meet.
+            Kind::Bin(BinOp::Add, a, b) => {
+                let n = l.items.len();
+                let long = |e: &Expr| if let Kind::List(x) = &e.kind { Some(x.len()).filter(|k| (1..n).contains(k)) } else { None };
+                if let Some(k) = long(b).map(|k| n - k).or(long(a)) {
+                    for (e, items) in [(a, &l.items[..k]), (b, &l.items[k..])] { part_names(e, &Value::List(Arc::new(List { items: items.to_vec(), depth: l.depth })), out); }
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
+    let n = count(v);
+    let name = e.root_var();
+    out.extend((1..=n).map(|i| name.map(|x| if n == 1 { x.to_string() } else { format!("{x}_{i}") })));
 }

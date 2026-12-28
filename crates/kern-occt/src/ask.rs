@@ -3,6 +3,7 @@ mod mesh;
 mod pack;
 mod picture;
 mod print;
+mod scene;
 
 use crate::body::{Body, Parts, all, children, compound};
 use crate::fail::{Explain, Res, guard, note};
@@ -150,12 +151,12 @@ pub fn write(_: &Ctx, format: Format, parts: &[Part<'_, Body>]) -> Res<Vec<u8>> 
             let all: Vec<&Body> = parts.iter().flat_map(|p| p.bodies).collect();
             Ok(mesh::stl(&all.par_iter().map(|b| guard(what, || mesh::Mesh::of(b, CHORD, TURN))).collect::<Res<Vec<_>>>()?))
         }
-        Format::ThreeMf => {
+        Format::ThreeMf | Format::Glb => {
             let all = parts.par_iter().map(|p| {
                 let meshes = p.bodies.par_iter().map(|b| guard(what, || mesh::Mesh::of(b, CHORD, TURN))).collect::<Res<Vec<_>>>()?;
                 Ok(print::Thing { name: p.name, open: p.bodies.iter().any(|b| b.sheet), meshes })
             }).collect::<Res<Vec<_>>>()?;
-            print::three_mf(&all).because("the file would be larger than 4 GB")
+            if format == Format::Glb { scene::glb(&all) } else { print::three_mf(&all) }.because("the file would be larger than 4 GB")
         }
         Format::Png => {
             // Bodies of one part share a colour.
