@@ -300,8 +300,8 @@ number of teeth; with an even number turn it by half a tooth, `.rotate(Z,180/z)`
 ```kern
 lid=box(40,40,6)
 s=screw("M4",16)
-lid.hole(4.5,at=[12,12],cbore=[8,4])
-s.at(12,12,2)
+lid.hole("M4",at=[12,12],head="socket")
+s.at(12,12,1.6)
 plug=cylinder(8,3)+thread("M10",12).at(z=3)
 block=box(30,30,15)-thread("M10",15,inner=True,gap=0.1)
 bolt=screw("M8",30,head="hex")
@@ -348,8 +348,8 @@ r=b.rotate(Z,45,at=[20,20,0]).scale(2)
   its bottom, whatever its height was. If the two faces look at each other already, the part is only
   moved, not turned.
 - `gap=` keeps that distance from the face; a negative one goes into it.
-- On holes, a part sits at the mouth of each selected one, pointing outwards. So `screw("M3",12).on(lid,concave,d=3.4)`
-  puts a screw into every hole of 3.4 mm, as one body of several pieces. (A 2D shape goes on one hole only.) For a flat head select the `cone` of the
+- On holes, a part sits at the mouth of each selected one, pointing outwards. So `screw("M3",12).on(lid,concave,d="M3")`
+  puts a screw into every hole made for an M3 screw, as one body of several pieces. (A 2D shape goes on one hole only.) For a flat head select the `cone` of the
   countersunk hole. A hole that is open at both ends counts from its upper end, a pin from its free end.
 - `overlap(a,b)` is the volume that two parts share, to check that nothing collides.
 
@@ -358,9 +358,9 @@ case=box(60,40,20)
 case.shell(2,top)
 case+=[cylinder(4,18.5).at(p,z=1) for p in grid(2,2,46,26)]
 lid=box(60,40,3)
-lid.hole(3.4,at=grid(2,2,46,26))
+lid.hole("M3",at=grid(2,2,46,26))
 lid=lid.on(case,top,by=bottom)
-screws=screw("M3",12,plain=True).on(lid,concave,d=3.4)
+screws=screw("M3",12,plain=True).on(lid,concave,d="M3")
 knob=cylinder(6,8).rotate(Y,90).on(case,right,by=left,gap=0.5)
 print(lid.box,screws.solids,overlap(lid,screws),knob.box)
 ```
@@ -459,7 +459,7 @@ b.faces(all).count>5 = True
 |---|---|
 | `.fillet(r,sel...,to=,smooth=)` | rounds edges; all of them if no selector is given. With `to=` the radius changes evenly along each edge, from `r` at its lower end to `to` at the upper one, on a level edge from left to right or from front to back. With `smooth=True` the curve starts without a jump in curvature, so reflections run across it unbroken, and `r` is how far it reaches from the edge into each face |
 | `.chamfer(d,sel...,d2=,on=)` | cuts edges; with two sizes, `d` is measured on the face `on=` |
-| `.hole(d,at=,depth=,on=,cbore=,csink=)` | `d` is the diameter |
+| `.hole(d,at=,depth=,on=,cbore=,csink=,head=)` | `d` is the diameter, or a screw such as `"M4"`, which gives the hole that it goes through; `head="socket"` or `"flat"` makes room for its head |
 | `.shell(t,sel...)` | hollows with wall `t` inwards; the selected faces are open |
 | `.draft(deg,sel...,pull=,at=)` | tilts faces, without `sel` all flat and round ones that stand along `pull`, z by default; the size stays at the level `at`, z=0 by default, and gets smaller above |
 | `.offset(d)` | grows by `d`, shrinks if negative |
@@ -491,6 +491,10 @@ meets it. Without `at=`, a side that has no flat face, such as the top of a ball
 the body. `cbore=[wide,depth]` and `csink=[wide,angle]` widen its start;
 `wide` is the diameter at the surface, above that of the hole.
 
+For screws, `b.hole("M4",head="socket")` needs no numbers: the hole is 4.5 mm wide (ISO 273, medium), and the
+head sinks in (DIN 974-1). With `head="flat"` it is countersunk so that the screw ends flush, and without `head=`,
+or with `"hex"`, the head stays on the surface. `d="M4"` finds these holes again, for example to put the screws in.
+
 ```kern
 b=box(60,40,20)
 b.draft(3,left,right)
@@ -500,6 +504,7 @@ b.chamfer(0.5,"screw",front)
 c=box(30,30,10)
 c.chamfer(1,top,d2=2,on=top)
 c.hole(4,depth=6,csink=[8,90])
+c.hole("M3",at=[-10,-10],head="socket")
 c.hole(3,at=[10,10],cbore=[6,3])
 d=c.offset(-0.2)
 f=c.section(Z,5)

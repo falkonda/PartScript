@@ -50,7 +50,7 @@ height, `.sweep(path)`, `loft(s,t.at(0,0,9),...,ruled=True)`. Paths: `path([x,y,
 **Moving** `.at(x,y,z)` by that much; `.at(points,z=)` copies, a list. `.rotate(axis,deg,at=)`
 `.mirror(normal,at=)` `.scale(k)` `.around(n,deg=)` copies about z. `.on(b,top)` puts z=0 on
 that face, outwards; `lid.on(case,top,by=bottom,gap=0)` lays its own face there, and
-`screw("M3",9).on(lid,concave,d=3.4)` fills every such hole. For an upright shape draw `[x,z]` and use `.on(XZ)`, or `[y,z]` and
+`screw("M3",9).on(lid,concave,d="M3")` fills every such hole. For an upright shape draw `[x,z]` and use `.on(XZ)`, or `[y,z]` and
 `.on(YZ)`; `.extrude` then goes towards -y or +x. Points: `grid(nx,ny,dx,dy)` `ring(n,r,start=)`.
 
 **Features** `.fillet(r,sel)` `.chamfer(d,sel)`: without `sel` all edges; both follow edges that
@@ -59,6 +59,7 @@ and `.fillet(1,Z,to=4)` goes evenly from 1 at the lower (left, front) end of a s
 `.hole(d,at=,depth=,on=,cbore=[wide,depth],csink=[wide,angle])` drills from above, or from
 another side with `on=bottom`, starting where it meets the body, and right through without
 `depth`; `wide` is the diameter at the surface; `at` is one point or a list in model coordinates.
+`.hole("M4",head="socket")` (or `"flat"`) fits that screw and its head.
 `.shell(t,open faces)` `.offset(d)` `.section(normal,pos)`,
 `low,high=b.split(normal,pos)` cuts in two. `.draft(deg,faces)`, without faces all
 upright ones, keeps the size at z=0 and narrows upwards; holes widen.

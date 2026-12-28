@@ -102,7 +102,7 @@ and what went wrong in the others.
 
 You start with boxes, cylinders, cones, balls and rings, or with 2D outlines of lines, arcs and splines
 that you extrude (also twisted), turn, sweep or loft. You can join and cut them, add rounds, chamfers, shells and drafts,
-repeat them in patterns, and drill holes with counterbore or countersink. Threads, screws and nuts from
+repeat them in patterns, and drill holes that fit a screw and its head. Threads, screws and nuts from
 M1.6 to M24 and gears, also with profile shift, are ready-made, and text comes in any TrueType font. You pick edges and faces by
 words such as `top`, `outer` or `concave`, and put parts together by their faces: a lid onto its case,
 a screw into every hole. A part that you need again goes into its own script: `from parts import knob`.
