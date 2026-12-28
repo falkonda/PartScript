@@ -88,6 +88,7 @@ const CASES: &[(&str, &[&str])] = &[
     ("a=rect(9,9)/circle(3)", &["1: `/` does not work on 2D shapes | use +, - or &"]),
     ("a=rect(9,9)-circle(9)", &["1: nothing is left of the 2D shape | check the positions"]),
     ("a=rect(9,9)-circle(1).at(9,0)", &["1: 1 of the cut shapes misses the outline and cut nothing | check the positions"]),
+    ("a=rect(60,40)-circle(10)\nb=a-rect(19,6)", &["2: 1 of the cut shapes lies completely in a hole and cut nothing | the hole is 20 x 20 and the cut 19 x 6; circle(r) takes the radius, circle(d=) the diameter"]),
     ("a=rect(9,9)-circle(1).at([[0,0],[9,0],[0,9]])", &["1: 2 of the cut shapes miss the outline and cut nothing | check the positions"]),
     ("a=rect(9,9)&circle(1).at(9,0)", &["1: the 2D shapes have no common part | check the positions"]),
     ("a=rect(9,9)-circle(1).at(0,0,2)", &["1: the two shapes are in different planes | place both the same way, or extrude first and combine the bodies"]),

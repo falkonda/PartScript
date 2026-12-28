@@ -112,6 +112,12 @@ pub fn bounds(s: &Seg2) -> Box2 {
     (p.iter().fold(p[0], |a, b| a.min(*b)) - around, p.iter().fold(p[0], |a, b| a.max(*b)) + around)
 }
 
+/// Width and height.
+fn size(l: &Loop) -> Vec2 {
+    let all = l.iter().map(bounds).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+    all.map_or(Vec2::ZERO, |b| b.1 - b.0 - Vec2::new(2.0 * NEAR, 2.0 * NEAR))
+}
+
 fn apart(a: &Box2, b: &Box2) -> bool { a.1.x < b.0.x || b.1.x < a.0.x || a.1.y < b.0.y || b.1.y < a.0.y }
 
 /// Where two straight or round sides meet: ends of one that lie on the other, and crossings.
@@ -433,8 +439,12 @@ fn places(own: &[Piece], pieces: &[Piece], other: &Flat, meetings: &HashSet<usiz
     }).collect()
 }
 
-/// The result, and how many outlines of `b` cut nothing from `a`.
-pub fn combine(a: &[Loop], b: &[Loop], op: BoolOp) -> Result<(Vec<Loop>, usize), Bad> {
+/// The outline of a cut that takes nothing away, and the hole that it lies in, if it is one.
+#[derive(Debug)]
+pub struct Missed { pub cut: Vec2, pub hole: Option<Vec2> }
+
+/// The result, and the outlines of `b` that cut nothing from `a`.
+pub fn combine(a: &[Loop], b: &[Loop], op: BoolOp) -> Result<(Vec<Loop>, Vec<Missed>), Bad> {
     let (a, b) = (Flat::new(a), Flat::new(b));
     let (twins_a, twins_b) = (a.twins(&b), b.twins(&a));
     let mut corners = Corners::default();
@@ -474,13 +484,16 @@ pub fn combine(a: &[Loop], b: &[Loop], op: BoolOp) -> Result<(Vec<Loop>, usize),
     }));
     let mut out = close(&keep)?;
     out.extend(whole_a.iter().map(|i| (&a.loops[*i], twins_a[*i])).filter(|(l, twin)| first(of_loop(l, *twin, &b))).map(|(l, _)| l.clone()));
-    let mut missed = 0;
+    let mut missed = vec![];
     for (l, twin) in whole_b.iter().map(|i| (&b.loops[*i], twins_b[*i])) {
         let at = of_loop(l, twin, &a);
         if second(at) { out.push(if turned { reversed(l) } else { l.clone() }); }
         if turned && at == Place::Out && signed_area(l) > 0.0 {
             let own = Flat::new(std::slice::from_ref(l));
-            if !a.loops.iter().any(|m| own.holds(point(&m[0], 0.5))) { missed += 1; }
+            if !a.loops.iter().any(|m| own.holds(point(&m[0], 0.5))) {
+                let hole = a.loops.iter().find(|m| signed_area(m) < 0.0 && Flat::new(&[reversed(m)]).holds(point(&l[0], 0.5)));
+                missed.push(Missed { cut: size(l), hole: hole.map(|m| size(m)) });
+            }
         }
     }
     Ok((out, missed))
@@ -597,7 +610,7 @@ mod tests {
         assert_eq!(holes, [0, 1]);
         // Two bites that leave the full circle where they do not reach.
         assert_eq!(sides(&op(&op(&circle(5.0), &rect(2.0, 2.0, 0.0), Union), &circle(1.0), Difference)), [1, 1]);
-        assert_eq!(combine(&circle(5.0), &at(circle(1.0), 9.0, 0.0), Difference).unwrap().1, 1);
+        assert_eq!(combine(&circle(5.0), &at(circle(1.0), 9.0, 0.0), Difference).unwrap().1.len(), 1);
     }
 
     #[test]

@@ -443,7 +443,14 @@ impl<K: Kernel> Eval<'_, K> {
         let loops = |v: &[Arc<Profile>]| flat::gather(v.iter().map(|p| shape::in_frame(p, &frame)).collect::<Result<Vec<_>, Bad>>()?);
         let (a, b) = (bad(line, loops(&a))?, bad(line, loops(&b))?);
         let (loops, missed) = bad(line, flat::combine(&a, &b, kind))?;
-        if kind == BoolOp::Difference && missed > 0 { return err(line, format!("{missed} of the cut shapes {} the outline and cut nothing", if missed == 1 { "misses" } else { "miss" }), "check the positions"); }
+        if kind == BoolOp::Difference && let Some(m) = missed.first() {
+            let (n, one) = (missed.len(), missed.len() == 1);
+            if let Some(h) = m.hole && missed.iter().all(|m| m.hole.is_some()) {
+                let fix = format!("the hole is {} x {} and the cut {} x {}; circle(r) takes the radius, circle(d=) the diameter", num(h.x), num(h.y), num(m.cut.x), num(m.cut.y));
+                return err(line, format!("{n} of the cut shapes {} completely in a hole and cut nothing", if one { "lies" } else { "lie" }), fix);
+            }
+            return err(line, format!("{n} of the cut shapes {} the outline and cut nothing", if one { "misses" } else { "miss" }), "check the positions");
+        }
         self.charge(line, loops.iter().map(Vec::len).sum())?;
         let mut parts: Vec<Value> = flat::regions(loops).into_iter().map(|(outer, holes)| Value::Shape(Arc::new(Profile { frame, outer, holes }))).collect();
         match parts.len() {
