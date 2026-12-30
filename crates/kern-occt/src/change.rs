@@ -6,9 +6,10 @@ use crate::geom::ovec;
 use crate::grow;
 use crate::measure::onwards;
 use crate::merge::merge;
+use crate::swell::{self, Stop};
 use crate::tilt;
 use kern_math::{Frame, Transform, Vec3};
-use kern_script::kernel::{Bend, Chamfer, Ctx, EdgeInfo, EdgeKind, ErrorKind, FaceKind, KernelError};
+use kern_script::kernel::{Bend, Chamfer, Ctx, EdgeInfo, EdgeKind, ErrorKind, FaceKind, KernelError, Law};
 use occt_fillet::{BlendSection, MakeChamfer, MakeFillet};
 use occt_gp::Trsf;
 use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
@@ -284,16 +285,33 @@ fn try_swell(cx: &Ctx, b: &Body, edges: &[(usize, bool)], r: [f64; 2], grows: Gr
     }).map_err(|e| { note("fillet", &e.message); e.message })
 }
 
-/// Rounds whose radius changes evenly along each edge.
-pub fn swell(cx: &Ctx, b: &Body, edges: &[usize], r: [f64; 2]) -> Res<Body> {
-    let (v, grows) = corners(b, edges.iter().copied(), "round")?;
-    let edges = v.iter().map(|i| Ok((*i, upwards(b, *i)?))).collect::<Res<Vec<_>>>()?;
-    let (first, spare) = Spare::after(|| try_swell(cx, b, &edges, r, grows));
-    if let Ok(b) = first { return Ok(b); }
+/// The rounds built straight away, or else, for one even change on single edges, by the port.
+fn try_law(cx: &Ctx, b: &Body, v: &[usize], law: &(dyn Fn(bool) -> Law + Sync), grows: Grows) -> Result<Body, (String, bool)> {
+    let own = guard(ROUND.done, || Ok(match swell::swell(b, v, law, cx.feature) {
+        Ok(n) => sound(b, n, grows, 1e-6).map_err(|e| { note("swell", &e); (String::new(), true) }),
+        Err(Stop::Big(e)) => Err((e, true)),
+        Err(Stop::Never(e)) => Err((e, false)),
+        Err(Stop::Other(e)) => { note("swell", &e); Err((String::new(), false)) }
+    })).unwrap_or_else(|e| { note("swell", &e); Err((String::new(), false)) });
+    let (why, big) = match own { Ok(b) => return Ok(b), Err(e) => e };
+    note("swell", &why);
+    let law = law(false);
+    let ([a, z], false, false) = (&law.at[..], law.smooth, big) else { return Err((why, big)) };
     // One by one, because edges that are chosen themselves are not reported as going on.
-    if v.iter().map(|i| Ok(!onwards(b, &[*i])?.is_empty())).collect::<Res<Vec<_>>>()?.contains(&true) { return Err(KernelError::failed("a radius can change only along an edge that ends at corners, and one of these goes on smoothly").hint("choose other edges, or leave out to=")); }
-    let scaled = |k: f64| try_swell(cx, b, &edges, r.map(|r| r * k), grows).is_ok();
-    Err(no_fit(cx, b, &v, r[0].max(r[1]), &spare, &ROUND, scaled, |i| edges.iter().filter(|e| e.0 == i).any(|e| try_swell(cx, b, &[*e], r.map(|r| 0.1 * r), Grows::Unsure).is_ok()))?)
+    let alone = v.iter().map(|i| Ok(onwards(b, &[*i])?.is_empty())).collect::<Res<Vec<_>>>().is_ok_and(|v| !v.contains(&false));
+    let edges = v.iter().map(|i| Ok((*i, upwards(b, *i)?))).collect::<Res<Vec<_>>>();
+    match edges { Ok(e) if alone => try_swell(cx, b, &e, [a[1], z[1]], grows).map_err(|_| (why, false)), _ => Err((why, false)) }
+}
+
+/// Rounds whose radius changes along each smooth run of edges. The law may be another one where a run comes back to its start.
+pub fn swell(cx: &Ctx, b: &Body, edges: &[usize], law: &(dyn Fn(bool) -> Law + Sync)) -> Res<Body> {
+    let (v, grows) = corners(b, edges.iter().copied(), "round")?;
+    let (first, spare) = Spare::after(|| try_law(cx, b, &v, law, grows));
+    let (why, big) = match first { Ok(b) => return Ok(b), Err(e) => e };
+    if !big && !why.is_empty() { return Err(KernelError::failed(format!("a changing radius does not work here: {why}")).hint("choose other edges, or leave out to=")); }
+    let times = |k: f64| move |closed: bool| { let l = law(closed); Law { at: l.at.iter().map(|p| [p[0], p[1] * k]).collect(), smooth: l.smooth } };
+    let top = [false, true].iter().flat_map(|c| law(*c).at).map(|p| p[1]).fold(0.0, f64::max);
+    no_fit(cx, b, &v, top, &spare, &ROUND, |k| try_law(cx, b, &v, &times(k), grows).is_ok(), |i| try_law(cx, b, &[i], &times(0.1), Grows::Unsure).is_ok()).and_then(Err)
 }
 
 fn try_chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)], k: f64, grows: Grows) -> Result<Body, String> {

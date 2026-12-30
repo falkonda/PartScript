@@ -9,7 +9,7 @@ use crate::flat;
 use crate::graph::{Field, HolePoint, HoleSpec, Op};
 use crate::hash::Hasher;
 use crate::hull;
-use crate::kernel::{Bend, BoolOp, EdgeInfo, EdgeKind, Kernel, Nurbs, Origin, Profile};
+use crate::kernel::{Bend, BoolOp, EdgeInfo, EdgeKind, Kernel, Law, Nurbs, Origin, Profile};
 use crate::select::{CORNERS, Ids, Sel, Topo, What, Word, axis, pick};
 use crate::shape::{self, Bad, Elem};
 use crate::sig::{Sig, Slot, Ty};
@@ -157,6 +157,27 @@ impl<K: Kernel> Eval<'_, K> {
     }
 
     fn positive(&mut self, line: u32, x: f64, name: &str) -> Ev<f64> { bad(line, shape::positive(name, x)) }
+
+    /// How the radius goes on from `r`: to another one, to several at equal distances, or to `[place, radius]` pairs.
+    fn radii(&mut self, line: u32, r: f64, v: Value) -> Ev<Vec<[f64; 2]>> {
+        let how = "write to=4, to=[2,3,4] for equal distances, or to=[[0.3,2],[1,4]] with places from 0 to 1";
+        let v = self.settle(line, v)?;
+        let Value::List(l) = &v else { let x = self.number(line, v, "to")?; return Ok(vec![[0.0, r], [1.0, self.positive(line, x, "to")?]]) };
+        let (mut at, n) = (vec![[0.0, r]], l.items.len());
+        if n == 0 { return err(line, "to is empty", how); }
+        for (i, v) in l.items.iter().enumerate() {
+            let p = match self.settle(line, v.clone())? {
+                Value::List(p) => { let [x, y] = &p.items[..] else { return err(line, "a place in to needs a radius", how) }; [self.number(line, x.clone(), "to")?, self.number(line, y.clone(), "to")?] }
+                x => [(i + 1) as f64 / n as f64, self.number(line, x, "to")?],
+            };
+            if !(p[0] > at[at.len() - 1][0] && p[0] <= 1.0) { return err(line, "the places in to do not go up from 0 to 1", how); }
+            at.push([p[0], self.positive(line, p[1], "to")?]);
+        }
+        // Without a place at the end the last radius stays.
+        let last = at[at.len() - 1];
+        if last[0] < 1.0 { at.push([1.0, last[1]]); }
+        Ok(at)
+    }
 
     /// `r=` or `d=`.
     fn radius(&mut self, line: u32, b: &mut Bound) -> Ev<f64> {
@@ -1379,11 +1400,13 @@ impl<K: Kernel> Eval<'_, K> {
             "fillet" => {
                 let r = self.length(line, b, "r")?;
                 let smooth = match b.take("smooth") { Some(v) => matches!(self.settle(line, v)?, Value::Bool(true)), None => false };
-                let to = match self.opt_num(line, b, "to")? { Some(x) => Some(self.positive(line, x, "to")?).filter(|x| *x != r), None => None };
+                let ease = match b.take("ease") { Some(v) => matches!(self.settle(line, v)?, Value::Bool(true)), None => false };
+                let to = match b.take("to") { None | Some(Value::None) => None, Some(v) => Some(self.radii(line, r, v)?).filter(|at| at.iter().any(|p| p[1] != r)) };
+                if ease && to.is_none() { return err(line, "ease= is for a radius that changes", "give to= as well"); }
                 if smooth && to.is_some() { return err(line, "a smooth round cannot change its size", "leave out smooth= or to="); }
                 let sel = self.selection(line, b)?.unwrap_or(Sel::Word(Word::All));
                 let (topo, sel) = self.resolve(line, &sel, n, What::Edges, &text)?;
-                if let Some(to) = to { return Ok(Value::Body(self.push_text(line, Op::Swell { sel, r: [r, to] }, vec![n, topo], text)?)); }
+                if let Some(at) = to { return Ok(Value::Body(self.push_text(line, Op::Swell { sel, law: Law { at, smooth: ease } }, vec![n, topo], text)?)); }
                 Ok(Value::Body(self.push_text(line, Op::Fillet { sel, r, smooth }, vec![n, topo], text)?))
             }
             "chamfer" => {

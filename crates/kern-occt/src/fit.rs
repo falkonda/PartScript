@@ -127,6 +127,25 @@ pub fn curve(breaks: &[f64], tol: f64, f: impl Fn(f64) -> Option<Vec3>, off: imp
 /// Poles row by row, `across` of them in the second direction.
 pub struct Sheet { pub u: Knots, pub v: Knots, pub poles: Vec<Vec3>, pub across: usize }
 
+/// Several functions of one variable with the same pieces: their poles, a row of them at a time.
+pub fn rows<const M: usize>(breaks: &[f64], tol: f64, f: impl Fn(f64) -> Option<[Vec3; M]>) -> Option<(Knots, Vec<[Vec3; M]>)> {
+    let r = rule();
+    let mut todo: Vec<(f64, f64, u32)> = clean(breaks).windows(2).rev().map(|w| (w[0], w[1], 0)).collect();
+    let mut done: Vec<Vec<Piece>> = vec![vec![]; M];
+    while let Some((a, b, deep)) = todo.pop() {
+        let mut v = [[Vec3::ZERO; N]; M];
+        for (k, x) in r.nodes.iter().enumerate() { for (v, p) in v.iter_mut().zip(f(if *x == 1.0 { b } else { a + (b - a) * x })?) { v[k] = p; } }
+        let p = v.map(|v| Piece::through(a, b, &v));
+        let mut worst = 0.0f64;
+        for (x, w) in r.spots.iter().zip(&r.values) { for (p, q) in p.iter().zip(f(a + (b - a) * x)?) { worst = worst.max(blend(w, p.p).dist(q)); } }
+        if deep < DEEP && done[0].len() + todo.len() < 512 && worst > tol { let m = 0.5 * (a + b); todo.extend([(m, b, deep + 1), (a, m, deep + 1)]); } else { done.iter_mut().zip(p).for_each(|(d, p)| d.push(p)); }
+    }
+    let smooth = joints(&mut done, tol);
+    let at = done[0].iter().map(|p| p.a).chain(done[0].last().map(|p| p.b)).collect();
+    let cols: Vec<Vec<Vec3>> = done.iter().map(|p| joined(p, &smooth)).collect();
+    Some((Knots::of(at, &smooth), (0..cols[0].len()).map(|i| std::array::from_fn(|k| cols[k][i])).collect()))
+}
+
 /// The same for a function of two variables, which gives its values for all pairs, `u` by `u`.
 pub fn surface(bu: &[f64], bv: &[f64], tol: f64, f: impl Fn(&[f64], &[f64]) -> Option<Vec<Vec3>>) -> Option<Sheet> {
     let r = rule();

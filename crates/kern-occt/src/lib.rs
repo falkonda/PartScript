@@ -20,19 +20,24 @@ pub mod show;
 mod sheet;
 mod spline;
 mod sweep;
+mod swell;
 mod tilt;
 
 pub use ask::inside;
 pub use body::Body;
 pub use profile::through;
+pub use swell::{Course, Stand, courses};
 
 use fail::Res;
 use kern_math::{Aabb3, Frame, Transform, Vec3};
-use kern_script::kernel::{BoolOp, Chamfer, Ctx, EdgeInfo, FaceInfo, Format, Mass, Part, Path, Profile};
+use kern_script::kernel::{BoolOp, Chamfer, Ctx, EdgeInfo, FaceInfo, Format, Law, Mass, Part, Path, Profile};
 
 /// How many threads the kernel itself may use, in the whole program; 0 means every core. Threads of the language are apart
 /// from these: give [`kern_script::Options`] a pool of the same size.
 pub fn set_threads(n: usize) { occt_parallel::set_threads(n); }
+
+/// Like [`kern_script::Kernel::swell`], with a law of its own for runs of edges that come back to their start.
+pub fn swell(cx: &Ctx, b: &Body, e: &[usize], law: &(dyn Fn(bool) -> Law + Sync)) -> Res<Body> { change::swell(cx, b, e, law) }
 
 /// Modelling through OCCT-Rust.
 #[derive(Clone, Copy, Debug, Default)]
@@ -55,7 +60,7 @@ impl kern_script::Kernel for Occt {
     fn section(&self, cx: &Ctx, b: &Body, plane: &Frame) -> Res<Vec<Body>> { boolean::section(cx, b, plane) }
     fn fillet(&self, cx: &Ctx, b: &Body, e: &[(usize, f64)]) -> Res<Body> { change::fillet(cx, b, e, false) }
     fn smooth(&self, cx: &Ctx, b: &Body, e: &[(usize, f64)]) -> Res<Body> { change::fillet(cx, b, e, true) }
-    fn swell(&self, cx: &Ctx, b: &Body, e: &[usize], r: [f64; 2]) -> Res<Body> { change::swell(cx, b, e, r) }
+    fn swell(&self, cx: &Ctx, b: &Body, e: &[usize], law: &Law) -> Res<Body> { change::swell(cx, b, e, &|_| law.clone()) }
     fn chamfer(&self, cx: &Ctx, b: &Body, e: &[(usize, Chamfer)]) -> Res<Body> { change::chamfer(cx, b, e) }
     fn shell(&self, cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> { change::shell(cx, b, open, t) }
     fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { change::offset(cx, b, d) }

@@ -418,7 +418,7 @@ fn rounds_that_change_their_radius() {
         let at = |r: &str| { let r = run(&format!("b=box(20,10,10)\nb.fillet({r})\nprint(b.center[{axis}])").replace("SEL", sel)); assert!(r.ok(), "{sel}: {r}"); r.output[0].1.parse::<f64>().unwrap() };
         assert!(at("1,SEL,to=3") < at("3,SEL,to=1"), "{sel}");
     }
-    for (src, says) in [("b=cylinder(5,10)\nb.fillet(1,top,to=2)", "is closed, so its radius cannot change"), ("b=box(20,10,10)\nb.fillet(2,Z)\nb.fillet(.5,top,to=1)", "one of these goes on smoothly"), ("b=box(20,10,10)\nb.fillet(1,Z,to=8)", "a radius of 8 does not fit these 4 edges")] {
+    for (src, says) in [("b=cylinder(5,10)\nb.fillet(1,top,to=2)", "comes back to its start"), ("b=box(20,10,10)\nb.fillet(2,Z)\nb.fillet(.5,top,to=1)", "comes back to its start"), ("b=box(20,10,10)\nb.fillet(1,Z,to=8)", "a radius of 8 does not fit these 4 edges")] {
         assert!(run(src).to_string().contains(says), "{}", run(src));
     }
     // The same sizes at both ends are a plain round.

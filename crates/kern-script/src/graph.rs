@@ -5,7 +5,7 @@
 //! in the script, so a cached body carries the same ids as a freshly built one.
 use crate::ast::Name;
 use crate::hash::Hasher;
-use crate::kernel::{BoolOp, Path, Profile, Seg2, Seg3};
+use crate::kernel::{BoolOp, Law, Path, Profile, Seg2, Seg3};
 use crate::select::{Ids, Sel, What};
 use crate::value::{Feat, NodeId};
 use kern_math::{Frame, Transform, Vec2, Vec3};
@@ -63,7 +63,7 @@ pub enum Op {
     /// Inputs of these: body, its topology.
     Fillet { sel: Sel<Ids>, r: f64, smooth: bool },
     /// Rounds whose radius changes evenly from the first to the second along each edge.
-    Swell { sel: Sel<Ids>, r: [f64; 2] },
+    Swell { sel: Sel<Ids>, law: Law },
     Chamfer { sel: Sel<Ids>, d1: f64, d2: f64, on: Option<Sel<Ids>> },
     Shell { open: Option<Sel<Ids>>, t: f64 },
     /// Without a selector: everything that stands along the pull direction.
@@ -153,7 +153,7 @@ impl Op {
             Op::Section(f) => { h.u64(14); feed_frame(h, f); }
             Op::Half { plane, above } => { h.u64(114).u64(u64::from(*above)); feed_frame(h, plane); }
             Op::Place { on, by, gap } => { h.u64(15).f64(*gap).u64(u64::from(by.is_some())); on.feed(h); by.iter().for_each(|s| s.feed(h)); }
-            Op::Swell { sel, r } => { h.u64(117).f64(r[0]).f64(r[1]); sel.feed(h); }
+            Op::Swell { sel, law } => { h.u64(117).u64(u64::from(law.smooth)).u64(law.at.len() as u64); law.at.iter().flatten().for_each(|x| { h.f64(*x); }); sel.feed(h); }
             Op::Fillet { sel, r, smooth } => { h.u64(if *smooth { 116 } else { 16 }).f64(*r); sel.feed(h); }
             Op::Chamfer { sel, d1, d2, on } => { h.u64(17).f64(*d1).f64(*d2); sel.feed(h); h.u64(u64::from(on.is_some())); on.iter().for_each(|s| s.feed(h)); }
             Op::Shell { open, t } => { h.u64(18).f64(*t).u64(u64::from(open.is_some())); open.iter().for_each(|s| s.feed(h)); }
