@@ -1,6 +1,6 @@
 //! Plane outlines and sweep paths: built here, exactly, before the kernel sees them.
-use crate::diag::point;
-use crate::kernel::{Nurbs, Path, Profile, Seg2, Seg3};
+use crate::diag::{num, point};
+use crate::kernel::{Nurbs, Path, Profile, Seg2, Seg3, wound};
 use crate::trim::{self, Cut};
 use kern_math::{Frame, Point2, Point3, Transform, Vec2, Vec3, tol};
 use std::f64::consts::TAU;
@@ -380,11 +380,12 @@ pub fn path(items: &[Elem], r: f64) -> Result<Path, Bad> {
     Ok(Path { segs: out })
 }
 
-pub fn helix(r: f64, pitch: f64, turns: f64) -> Result<Path, Bad> {
+pub fn helix(r: f64, pitch: f64, turns: f64, grow: f64) -> Result<Path, Bad> {
     positive("radius", r)?;
-    positive("pitch", pitch)?;
+    if grow == 0.0 || pitch != 0.0 { positive("pitch", pitch)?; }
     if !(turns > 0.0 && turns <= 10_000.0) { return bad("turns must be between 0 and 10000", "give the number of turns"); }
-    Ok(Path { segs: vec![Seg3::Helix { frame: Frame::WORLD, r, pitch, turns }] })
+    if r + grow * turns < 1e-6 { return bad(format!("the helix reaches its axis after {} turns", num(-r / grow)), "use fewer turns, or let it grow by less"); }
+    Ok(Path { segs: vec![Seg3::Helix { frame: Frame::WORLD, r, pitch, turns, grow }] })
 }
 
 fn path_ends(s: &Seg3) -> (Point3, Point3) {
@@ -392,10 +393,7 @@ fn path_ends(s: &Seg3) -> (Point3, Point3) {
         Seg3::Line { a, b } | Seg3::Arc { a, b, .. } => (*a, *b),
         Seg3::Spline(p) => (p[0], p[p.len() - 1]),
         Seg3::Nurbs(c) => c.ends(),
-        Seg3::Helix { frame, r, pitch, turns } => {
-            let (s, c) = (TAU * turns).sin_cos();
-            (frame.to_world(Vec3::new(*r, 0.0, 0.0)), frame.to_world(Vec3::new(r * c, r * s, pitch * turns)))
-        }
+        Seg3::Helix { frame, r, pitch, turns, grow } => (frame.to_world(Vec3::new(*r, 0.0, 0.0)), frame.to_world(wound(*r, *pitch, *grow, TAU * turns)[0])),
     }
 }
 
@@ -427,7 +425,7 @@ pub fn path_start(p: &Path) -> (Point3, Vec3) {
         Seg3::Arc { a, mid, b } => arc_heading(*a, *mid, *b, *a),
         Seg3::Spline(p) => p[1] - p[0],
         Seg3::Nurbs(c) => c.ahead() - c.poles[0],
-        Seg3::Helix { frame, r, pitch, .. } => frame.y() * (TAU * r) + frame.z() * *pitch,
+        Seg3::Helix { frame, r, pitch, grow, .. } => frame.dir_to_world(wound(*r, *pitch, *grow, 0.0)[1]),
     };
     (path_ends(s).0, dir.normalized().unwrap_or(Vec3::Z))
 }
@@ -438,11 +436,11 @@ pub fn transform_path(p: &Path, t: &Transform) -> Option<Path> {
         Seg3::Arc { a, mid, b } => Seg3::Arc { a: t.point(*a), mid: t.point(*mid), b: t.point(*b) },
         Seg3::Spline(p) => Seg3::Spline(p.iter().map(|p| t.point(*p)).collect()),
         Seg3::Nurbs(c) => Seg3::Nurbs(c.map(|p| t.point(p))),
-        Seg3::Helix { frame, r, pitch, turns } => {
+        Seg3::Helix { frame, r, pitch, turns, grow } => {
             let k = t.scale();
             // A mirrored helix turns the other way: same x axis, z reversed, pitch reversed.
             let (z, pitch) = if t.is_mirrored() { (-t.direction(frame.z()), -pitch * k) } else { (t.direction(frame.z()), pitch * k) };
-            Seg3::Helix { frame: Frame::new(t.point(frame.origin()), z, t.direction(frame.x()))?, r: r * k, pitch, turns: *turns }
+            Seg3::Helix { frame: Frame::new(t.point(frame.origin()), z, t.direction(frame.x()))?, r: r * k, pitch, turns: *turns, grow: grow * k }
         }
     })).collect::<Option<Vec<_>>>()?;
     Some(Path { segs })

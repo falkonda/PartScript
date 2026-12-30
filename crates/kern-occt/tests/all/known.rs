@@ -138,12 +138,67 @@ fn faces_that_nearly_touch() {
     }
 }
 
+fn sound(r: &kern_script::Report<kern_occt::Body>) -> bool { r.bodies.iter().all(|b| b.1.iter().all(|b| kern_script::Kernel::check(&kern_occt::Occt, b).unwrap().is_empty())) }
+
+/// On a cone and flat, in and out. The way has no closed length, so it is summed up here.
+fn grows() {
+    let long = |r: f64, pitch: f64, turns: f64, grow: f64| {
+        let n = 200_000;
+        (0..n).map(|i| { let r = r + grow * turns * (i as f64 + 0.5) / n as f64; (2.0 * PI * r).hypot(pitch).hypot(grow) * turns / n as f64 }).sum::<f64>()
+    };
+    near(volume("b=circle(1).sweep(helix(10,5,4,grow=-1.5))"), PI * long(10.0, 5.0, 4.0, -1.5), 1e-6, "a spring on a cone");
+    near(volume("b=(circle(1)-circle(0.6)).sweep(helix(4,0,3.3,grow=2.5))"), PI * 0.64 * long(4.0, 0.0, 3.3, 2.5), 1e-6, "a flat coil of tube");
+    near(volume("b=rect(3,1).sweep(helix(20,4,2.5,grow=4))"), 3.0 * long(20.0, 4.0, 2.5, 4.0), 1e-6, "a flat band");
+    near(volume("b=circle(1).sweep(helix(60,3,30,grow=-1.8))"), PI * long(60.0, 3.0, 30.0, -1.8), 1e-6, "many turns");
+    let at = |s: &str| run(s).to_string();
+    for (src, said) in [
+        ("b=circle(1).sweep(helix(10,0,3,grow=1.9))", "neighbouring turns run into each other"),
+        ("b=circle(2).sweep(helix(10,3,4,grow=1))", "neighbouring turns run into each other"),
+        ("b=circle(1).sweep(helix(10,5,4,grow=-2.4))", "the shape reaches the axis of the helix"),
+        ("b=circle(1).sweep(helix(10,5,4,grow=-3))", "the helix reaches its axis after 3.3333"),
+        ("b=circle(1).sweep(helix(10,0,4))", "pitch"),
+    ] { assert!(at(src).contains(said), "{src}\n{}", at(src)); }
+}
+
+/// A shape far from the way still starts where it was drawn, not on the turn that comes closest.
+#[test]
+fn beside_a_spring() {
+    for (src, z) in [("b=rect(3,1).at(0,2).sweep(helix(10,4,3))", 7.996), ("b=(rect(3,1)-circle(0.2)).at(5,5).sweep(helix(10,4,3))", 10.99), ("b=circle(0.5).at(5,5).sweep(helix(10,4,3))", 10.99), ("b=rect(3,1).at(0,2).sweep(helix(10,4,3,grow=4))", 8.745)] {
+        let r = run(&format!("{src}\nprint(abs(b.center[2]-{z})<0.001)"));
+        assert!(r.errors.is_empty() && r.output.iter().any(|o| o.1 == "True"), "{src}\n{r}");
+        assert!(sound(&r), "{src}");
+    }
+}
+
+/// Along free curves in space: the surface is as wide everywhere as the outline is round, also where the bend changes its side.
+#[test]
+fn along_free_curves() {
+    let way = "path([0,0,0],nurbs([11.004,-2.246,1.98],[33.68,-6.874,6.06],[48.873,29.992,38.833],[23.14,36.617,26.366],[10,40,20],knots=[0,0,0,0,31.6,65.2,100,100,100,100]))";
+    let r = run(&format!("b=circle(d=4).sweep({way})\nprint(abs(b.area-b.volume-8*pi)<0.001)"));
+    assert!(r.errors.is_empty() && r.output.iter().any(|o| o.1 == "True"), "{r}");
+    assert!(sound(&r));
+}
+
+/// Out of plane a ring brings its outline back turned, which is evened out on the way round.
+#[test]
+fn rings_in_space() {
+    let way = "path([15,0,0],[30,0,0],[30,40,0],[30,40,30],[0,20,30],[0,0,0],[15,0,0],r=8)";
+    let long = volume(&format!("b=circle(1).sweep({way})")) / PI;
+    near(volume(&format!("b=rect(4,2).sweep({way})")), 8.0 * long, 1e-6, "a bar");
+    near(volume(&format!("b=(rect(4,2)-circle(0.5)).sweep({way})")), (8.0 - PI / 4.0) * long, 1e-6, "with a hole");
+    let r = run(&format!("b=rect(4,2).at(1,1).sweep({way})"));
+    assert!(r.errors.is_empty() && sound(&r), "beside the way\n{r}");
+    let r = run("b=rect(4,2).sweep(path([0,0,0],[30,0,0],[30,40,0],[30,40,30],[0,20,30],[0,0,0]))").to_string();
+    assert!(r.contains("round the corners of the path"), "{r}");
+}
+
 /// The path is not a line or circle, so this one is only close.
 #[test]
 fn a_spring() {
     let v = PI * 4.0 * (400.0 * PI * PI + 25.0).sqrt();
     near(volume("b=circle(1).sweep(helix(10,5,4))"), v, 1e-8, "spring");
     near(volume("b=circle(1).at(10,0,0).sweep(helix(10,5,4))"), v, 1e-8, "drawn where it starts");
+    grows();
     let fix = |s: &str| run(s).errors.first().and_then(|e| e.fix.clone()).unwrap_or_default();
     assert!(fix("b=circle(1).rotate(X,90).sweep(helix(10,5,4))").starts_with("draw it around the origin"));
     assert_eq!(fix("b=circle(3).sweep(helix(2,9,4))"), "use a helix radius larger than 3");

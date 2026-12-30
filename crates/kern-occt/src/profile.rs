@@ -314,6 +314,8 @@ impl Outline {
 
     pub fn wire(&self, l: usize) -> Res<Wire> { wire(&self.loops[l].segs, &self.frame) }
     pub fn wires(&self) -> Res<Vec<Wire>> { (0..self.loops.len()).map(|l| self.wire(l)).collect() }
+    /// Whether it stays the same however it is turned about `p`.
+    pub fn is_round(&self, p: Vec3) -> bool { self.loops.iter().all(|l| matches!(l.segs[..], [Seg2::Circle { center, .. }] if self.frame.to_world(Vec3::new(center.x, center.y, 0.0)).dist(p) < 1e-7)) }
     pub fn holes(&self) -> usize { self.loops.len() - 1 }
     pub fn frame(&self) -> &Frame { &self.frame }
     pub fn put(self, frame: Frame) -> Self { Self { frame, ..self } }

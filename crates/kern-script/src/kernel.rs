@@ -141,7 +141,16 @@ pub enum Seg3 {
     Nurbs(Nurbs<Point3>),
     /// `frame.to_world([r cos t, r sin t, pitch t / 2pi])` for `t` in `0..=2pi * turns`.
     /// A negative `pitch` runs towards `-frame.z`, which makes a left-hand helix.
-    Helix { frame: Frame, r: f64, pitch: f64, turns: f64 },
+    /// `r` grows evenly by `grow` with each turn: on a cone, or flat as a spiral where `pitch` is zero.
+    Helix { frame: Frame, r: f64, pitch: f64, turns: f64, grow: f64 },
+}
+
+/// A place on a helix, and its first three derivatives, all as the frame of the helix sees them.
+pub fn wound(r: f64, pitch: f64, grow: f64, t: f64) -> [Vec3; 4] {
+    let tau = std::f64::consts::TAU;
+    let ((s, c), g, p) = (t.sin_cos(), grow / tau, pitch / tau);
+    let r = r + g * t;
+    [Vec3::new(r * c, r * s, p * t), Vec3::new(g * c - r * s, g * s + r * c, p), Vec3::new(-2.0 * g * s - r * c, 2.0 * g * c - r * s, 0.0), Vec3::new(-3.0 * g * c + r * s, -3.0 * g * s - r * c, 0.0)]
 }
 
 /// An open or closed run of pieces sharing end points.

@@ -98,7 +98,7 @@ impl Thread {
         let q = [c(self.depth, -1.0), c(out, -1.0), c(out, 1.0), c(self.depth, 1.0)];
         let outer = (0..4).map(|i| Seg2::Line { a: q[i], b: q[(i + 1) % 4] }).collect();
         let frame = Frame::new(Vec3::Z * from, -Vec3::Y, Vec3::X).unwrap_or(Frame::WORLD);
-        let path = Path { segs: vec![Seg3::Helix { frame: Frame::WORLD.with_origin(Vec3::Z * from), r: self.root(), pitch: p, turns: (to - from) / p }] };
+        let path = Path { segs: vec![Seg3::Helix { frame: Frame::WORLD.with_origin(Vec3::Z * from), r: self.root(), pitch: p, turns: (to - from) / p, grow: 0.0 }] };
         (Profile { frame, outer, holes: vec![] }, path)
     }
 }

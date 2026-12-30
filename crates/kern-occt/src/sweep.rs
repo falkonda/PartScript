@@ -6,7 +6,7 @@ use crate::merge::merge;
 use crate::geom::{Curve, at, ax1, gauss, of_vec, ovec, pnt};
 use crate::profile::{self, Outline};
 use kern_math::{Frame, Transform, Vec2, Vec3};
-use kern_script::kernel::{BoolOp, Ctx, KernelError, Path, Profile, Seg3};
+use kern_script::kernel::{BoolOp, Ctx, KernelError, Nurbs, Path, Profile, Seg3, wound};
 use occt_brepbuilder::MakeEdge;
 use occt_brepfill::api::{MakePipeShell, ThruSections};
 use occt_geom::{Curve as OCurve, CylindricalSurface, GeomCurve, HCurve, Surface};
@@ -32,7 +32,7 @@ enum Piece {
     /// From `a` about the axis `n` through `c`.
     Arc { a: Vec3, c: Vec3, n: Vec3, turn: f64 },
     Spline(HCurve),
-    Helix { f: Frame, r: f64, pitch: f64, turns: f64 },
+    Helix { f: Frame, r: f64, pitch: f64, turns: f64, grow: f64 },
 }
 
 fn about(c: Vec3, n: Vec3, t: f64) -> Res<Transform> { Transform::rotation(c, n, t).because("the path has no direction") }
@@ -47,11 +47,7 @@ impl Piece {
                 (p, unit(n.cross(p - *c)))
             }
             Piece::Spline(c) => { let t = if end { c.last_parameter() } else { c.first_parameter() }; c.d1(t).map_or((Vec3::ZERO, Vec3::Z), |r| (at(&r.p), unit(of_vec(&r.d1)))) }
-            Piece::Helix { f, r, pitch, turns } => {
-                let t = if end { TAU * turns } else { 0.0 };
-                let (s, k) = t.sin_cos();
-                (f.to_world(Vec3::new(r * k, r * s, pitch * t / TAU)), unit(f.dir_to_world(Vec3::new(-r * s, r * k, pitch / TAU))))
-            }
+            Piece::Helix { f, r, pitch, turns, grow } => { let w = wound(*r, *pitch, *grow, if end { TAU * turns } else { 0.0 }); (f.to_world(w[0]), unit(f.dir_to_world(w[1]))) }
         }
     }
     fn is_free(&self) -> bool { matches!(self, Piece::Spline(_) | Piece::Helix { .. }) }
@@ -89,7 +85,7 @@ fn pieces(path: &Path) -> Res<Vec<Piece>> {
         Seg3::Arc { a, mid, b } => Some(arc(*a, *mid, *b)?),
         Seg3::Spline(_) => None,
         Seg3::Nurbs(c) => Some(Piece::Spline(profile::nurbs(c)?)),
-        Seg3::Helix { frame, r, pitch, turns } => Some(Piece::Helix { f: *frame, r: *r, pitch: *pitch, turns: *turns }),
+        Seg3::Helix { frame, r, pitch, turns, grow } => Some(Piece::Helix { f: *frame, r: *r, pitch: *pitch, turns: *turns, grow: *grow }),
     })).collect::<Res<_>>()?;
     for i in 0..v.len() {
         let Seg3::Spline(p) = &path.segs[i] else { continue };
@@ -132,7 +128,8 @@ impl Corner {
 }
 
 /// A stretch without corners. `from` is where the outline has been carried to at its start.
-struct Run { pieces: Vec<Piece>, from: Transform, before: Option<Corner>, after: Option<Corner> }
+/// `twist` is how far it is turned about the path on its way, on top.
+struct Run { pieces: Vec<Piece>, from: Transform, twist: f64, before: Option<Corner>, after: Option<Corner> }
 
 /// The outline as it stands at the start `p` of the path.
 struct Tool { outline: Outline, p: Vec3, area: f64, center: Vec3, reach: f64 }
@@ -264,15 +261,46 @@ fn exact(start: Face, pieces: &[Piece]) -> Res<Vec<Shape>> {
     Ok(out)
 }
 
+/// A helix that grows, as a curve of degree five whose places, directions and bends are right at every knot. In between it is off by
+/// less than a millionth.
+fn cone(f: &Frame, r: f64, pitch: f64, turns: f64, grow: f64) -> Nurbs<Vec3> {
+    let most = r.max(r + grow * turns);
+    let step = (46080.0 * 2e-7 / most).powf(1.0 / 6.0).clamp(TAU / 40.0, TAU / 8.0);
+    let n = (TAU * turns / step).ceil().max(1.0) as usize;
+    let h = TAU * turns / n as f64;
+    // the six points that pull each span
+    let span = |i: usize| -> [Vec3; 6] {
+        let (a, b) = (wound(r, pitch, grow, h * i as f64), wound(r, pitch, grow, h * (i + 1) as f64));
+        let (d, e, dd, ee) = (a[1] * h, b[1] * h, a[2] * (h * h), b[2] * (h * h));
+        [a[0], a[0] + d * 0.2, a[0] + d * 0.4 + dd * 0.05, b[0] - e * 0.4 + ee * 0.05, b[0] - e * 0.2, b[0]]
+    };
+    let (mut poles, mut knots) = (vec![], vec![0.0; 6]);
+    for i in 0..n {
+        let q = span(i);
+        if i == 0 { poles.extend(&q[..3]); } else { poles.push(q[2]); }
+        poles.push(q[3]);
+        if i + 1 < n { poles.push(q[4] * 2.0 - q[3]); knots.extend([h * (i + 1) as f64; 3]); } else { poles.extend(&q[4..]); }
+    }
+    knots.extend([TAU * turns; 6]);
+    Nurbs { degree: 5, knots, poles: poles.into_iter().map(|p| f.to_world(p)).collect(), weights: vec![] }
+}
+
 fn shared(p: Vec3) -> Vertex { profile::vertex(p) }
 
-/// The path as edges with shared ends.
-fn spine(pieces: &[Piece]) -> Res<Wire> {
+/// The path as edges with shared ends, and its first end.
+fn spine(pieces: &[Piece]) -> Res<(Wire, Vertex)> {
     let what = "the path cannot be built";
     let mut v = shared(pieces[0].point(false).0);
     let mut edges = vec![];
     for p in pieces {
-        if let Piece::Helix { f, r, pitch, turns } = p {
+        if let Piece::Helix { f, r, pitch, turns, grow } = p && *grow != 0.0 {
+            let c = profile::nurbs(&cone(f, *r, *pitch, *turns, *grow))?;
+            let w = shared(p.point(true).0);
+            edges.push(profile::hedge(&c, &v, &w, c.first_parameter(), c.last_parameter())?);
+            v = w;
+            continue;
+        }
+        if let Piece::Helix { f, r, pitch, turns, .. } = p {
             // A straight line on the unrolled cylinder.
             let s: Arc<Surface> = Arc::new(Surface::Cylinder(CylindricalSurface::new(crate::geom::ax3(f)?, *r).because(what)?));
             let l: Arc<occt_geom::geom2d::Curve2d> = Arc::new(occt_geom::geom2d::Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(0.0, 0.0), Dir2d::new(TAU, *pitch).because(what)?)));
@@ -293,22 +321,24 @@ fn spine(pieces: &[Piece]) -> Res<Wire> {
     }
     let w = profile::close(&edges)?;
     w.as_shape().set_closed(false);
-    Ok(w)
+    Ok((w, top_exp::first_vertex(&edges[0], true)))
 }
 
 /// Curves without a simple swept surface: the port approximates one.
-fn free(t: &Tool, from: &Transform, pieces: &[Piece]) -> Res<Shape> {
+fn free(t: &Tool, from: &Transform, pieces: &[Piece], twist: f64) -> Res<Shape> {
     let what = "the sweep failed";
-    let path = spine(pieces)?;
+    let (path, first) = spine(pieces)?;
     let mut sides = vec![];
     for w in t.outline.moved(from)?.wires()? {
         let mut m = MakePipeShell::new(&path);
         m.set_tolerance(1e-6, 1e-6, 1e-4);
-        if pieces.iter().any(|p| matches!(p, Piece::Helix { .. })) { m.set_mode_frenet(true).because(what)?; }
-        m.add(w.as_shape(), false, false).because(what)?;
+        if pieces.iter().any(|p| matches!(p, Piece::Helix { .. })) { m.set_mode_frenet(true).because(what)?; } else { m.set_rotation_minimizing_twist(twist).because(what)?; }
+        // at the start, not where the way happens to come closest
+        m.add_at(w.as_shape(), &first, false, false).because(what)?;
         m.build().because(what)?;
         if !m.is_done() { note(what, &m.get_status()); return Err(KernelError::failed(what)); }
         note("sweep error", &m.error_on_surface());
+        if m.error_on_surface() > 1e-3 { return Err(KernelError::failed(what).hint("make the bends of the path wider")); }
         sides.extend(all(m.shape(), ShapeEnum::Face));
     }
     let (a, b) = (pieces[0].point(false), pieces[pieces.len() - 1].point(true));
@@ -321,7 +351,9 @@ fn capped(mut sides: Vec<Shape>, a: (Vec3, Vec3), b: (Vec3, Vec3), what: &str) -
     for r in rims(&sides)? {
         let p = trail(&r);
         let off = |(o, n): (Vec3, Vec3)| p.iter().map(|p| (*p - o).dot(n).abs()).fold(0.0, f64::max);
-        if off(a) < off(b) { first.push(r) } else { last.push(r) }
+        // half a ring ends in the plane it began in: there the nearer end counts
+        let far = |(o, _): (Vec3, Vec3)| p.iter().map(|p| p.dist(o)).sum::<f64>();
+        if if (off(a) - off(b)).abs() < 1e-4 { far(a) < far(b) } else { off(a) < off(b) } { first.push(r) } else { last.push(r) }
     }
     if first.is_empty() || first.len() != last.len() { note(what, &(first.len(), last.len())); return Err(KernelError::failed(what)); }
     sides.push(fill(a.1, first)?);
@@ -363,6 +395,26 @@ fn walk(t: &Tool, c: &HCurve, from: Transform) -> Res<Walk> {
     Ok(Walk { bends, end: now, volume })
 }
 
+/// The outline goes along one piece: how it is moved at the end, and on the way its places, the bends there and how it is moved.
+fn follow(t: &Tool, p: &Piece, from: Transform, out: &mut Vec<(Vec3, Vec3, Transform)>) -> Res<Transform> {
+    let end = match p {
+        Piece::Line { a, b } => { out.push((*a, Vec3::ZERO, from)); from.then(&Transform::translation(*b - *a)) }
+        Piece::Arc { a, c, n, turn } => {
+            let m = (turn.abs() * 32.0).ceil().max(4.0) as usize;
+            for i in 0..m {
+                let q = about(*c, *n, turn * i as f64 / m as f64)?;
+                let p = q.point(*a);
+                out.push((p, (*c - p) / a.dist(*c).powi(2), from.then(&q)));
+            }
+            from.then(&about(*c, *n, *turn)?)
+        }
+        Piece::Spline(c) => { let w = walk(t, c, from)?; out.extend(w.bends); w.end }
+        Piece::Helix { .. } => from,
+    };
+    out.push((p.point(true).0, Vec3::ZERO, end));
+    Ok(end)
+}
+
 /// The move from one place on a curve to a near one without twist: two reflections.
 fn carry(p: Vec3, d: Vec3, q: Vec3, e: Vec3) -> Res<Transform> {
     let what = "the path stands still";
@@ -391,7 +443,7 @@ pub fn sweep(cx: &Ctx, p: &Profile, path: &Path) -> Res<Body> {
     let sheet = Body::made(outline.face()?.into_shape(), cx.feature).mass()?;
     let tool = Tool { reach: outline.reach_from(start), outline, p: start, area: sheet.area, center: sheet.center };
 
-    if let [Piece::Helix { f, r, pitch, turns }] = &list[..] { return helix(cx, &tool, &list, f, *r, *pitch, *turns); }
+    if let [Piece::Helix { f, r, pitch, turns, grow }] = &list[..] { return if *grow == 0.0 { helix(cx, &tool, &list, f, *r, *pitch, *turns) } else { growing(cx, &tool, &list, f, *r, *pitch, *turns, *grow) }; }
 
     let end = list[list.len() - 1].point(true);
     let closed = list.len() > 1 && end.0.dist(start) < 1e-6;
@@ -404,7 +456,7 @@ pub fn sweep(cx: &Ctx, p: &Profile, path: &Path) -> Res<Body> {
     let first = if closed { joint(&list[list.len() - 1], &list[0])? } else { None };
 
     // Carry the outline along, with everything that can go wrong on the way.
-    let mut runs = vec![Run { pieces: vec![], from: Transform::IDENTITY, before: first, after: None }];
+    let mut runs = vec![Run { pieces: vec![], from: Transform::IDENTITY, twist: 0.0, before: first, after: None }];
     let (mut now, mut volume, mut sure) = (Transform::IDENTITY, 0.0, true);
     for (i, p) in list.iter().enumerate() {
         let tight = |at: Vec3, r: f64, need: f64| KernelError::failed(format!("the path bends at {} with radius {}, tighter than the shape allows", say(at), short(r))).hint(format!("make that radius larger than {}, or the shape smaller", short(need)));
@@ -441,23 +493,44 @@ pub fn sweep(cx: &Ctx, p: &Profile, path: &Path) -> Res<Body> {
         if let Some(c) = after {
             run.after = Some(c);
             now = now.then(&about(c.p, c.from.cross(c.to), c.turn)?);
-            runs.push(Run { pieces: vec![], from: now, before: Some(c), after: None });
+            runs.push(Run { pieces: vec![], from: now, twist: 0.0, before: Some(c), after: None });
         }
     }
     if closed {
         if let Some(c) = first { now = now.then(&about(c.p, c.from.cross(c.to), c.turn)?); }
-        // Out of plane, a closed path brings the outline back turned about the path.
+        // Out of plane, a closed path brings the outline back turned about the path. Without a corner that is evened out on the way.
         let f = tool.outline.frame();
         let off = (now.point(f.origin()) - f.origin()).norm() + (now.direction(f.x()) - f.x()).norm() * tool.reach;
-        if off > 1e-5 { return Err(KernelError::unsupported("the shape comes back turned to the start of this closed path").hint("keep a closed path in one plane")); }
+        let turned = off > 1e-5 && !tool.outline.is_round(start);
+        let smooth = runs.len() == 1 && first.is_none();
+        if turned && !smooth { return Err(KernelError::unsupported("the shape comes back turned to the start of this closed path").hint("round the corners of the path with r=, or keep it in one plane")); }
         // Without a corner the ring is made of two halves.
-        if runs.len() == 1 && first.is_none() {
+        if smooth {
             let r = runs.pop().unwrap();
-            let k = r.pieces.len() / 2;
+            let back = now.direction(f.x());
+            let twist = if turned { back.cross(f.x()).dot(d).atan2(back.dot(f.x())) } else { 0.0 };
+            let mut stops = vec![];
             let mut t = Transform::IDENTITY;
-            for p in &r.pieces[..k] { t = t.then(&match p { Piece::Line { a, b } => Transform::translation(*b - *a), Piece::Arc { c, n, turn, .. } => about(*c, *n, *turn)?, Piece::Spline(c) => { let w = walk(&tool, c, t)?; t = w.end; continue }, _ => Transform::IDENTITY }); }
-            let (a, b) = r.pieces.split_at(k);
-            runs = vec![Run { pieces: a.to_vec(), from: Transform::IDENTITY, before: None, after: None }, Run { pieces: b.to_vec(), from: t, before: None, after: None }];
+            for p in &r.pieces { t = follow(&tool, p, t, &mut stops)?; }
+            let long: f64 = stops.windows(2).map(|w| w[0].0.dist(w[1].0)).sum();
+            if turned {
+                sure &= tool.center.dist(start) < 1e-9;
+                let mut s = 0.0;
+                for (i, (p, k, t)) in stops.iter().enumerate() {
+                    if i > 0 { s += p.dist(stops[i - 1].0); }
+                    let need = tool.along(&t.then(&about(*p, t.direction(d), twist * s / long)?), *k);
+                    if need > 1.0 - 1e-6 { return Err(KernelError::failed(format!("the path bends at {} with radius {}, tighter than the shape allows", say(*p), short(1.0 / k.norm()))).hint(format!("make that radius larger than {}, or the shape smaller", short(need / k.norm())))); }
+                }
+            }
+            // Turned, every piece goes by itself: the port joins them badly.
+            let some = if turned { 1 } else { r.pieces.len().div_ceil(2) };
+            let (mut t, mut gone) = (Transform::IDENTITY, 0.0);
+            for v in r.pieces.chunks(some) {
+                let (from, before) = (t, gone);
+                for p in v { let mut on = vec![]; t = follow(&tool, p, t, &mut on)?; gone += on.windows(2).map(|w| w[0].0.dist(w[1].0)).sum::<f64>(); }
+                let from = if turned { let (p, d) = v[0].point(false); from.then(&about(p, d, twist * before / long)?) } else { from };
+                runs.push(Run { pieces: v.to_vec(), from, twist: twist * (gone - before) / long, before: None, after: None });
+            }
         }
     }
 
@@ -500,7 +573,7 @@ fn run(cx: &Ctx, t: &Tool, r: &Run) -> Res<Vec<Body>> {
         let (p, d) = list[list.len() - 1].point(true);
         if let Some(Piece::Line { b, .. }) = list.last_mut() { *b = *b + d * tail; } else { list.push(Piece::Line { a: p, b: p + d * tail }); }
     }
-    let mut parts = if list.iter().any(|p| p.is_free()) { vec![Body::made(guard(what, || free(t, &from, &list))?, cx.feature)] } else {
+    let mut parts = if r.twist != 0.0 || list.iter().any(|p| p.is_free()) { vec![Body::made(guard(what, || free(t, &from, &list, r.twist))?, cx.feature)] } else {
         guard(what, || {
             let start = t.face(&from)?;
             let solids = exact(start, &list)?;
@@ -549,10 +622,68 @@ fn helix(cx: &Ctx, t: &Tool, list: &[Piece], f: &Frame, r: f64, pitch: f64, turn
         let high = apart(o);
         if pitch.abs() < high + 1e-6 { return Err(KernelError::failed(format!("neighbouring turns run into each other: the shape is {} high and the pitch is {}", short(high), short(pitch.abs()))).hint(format!("use a pitch larger than {}", short(high)))); }
     }
-    let s = guard(what, || free(t, &Transform::IDENTITY, list))?;
+    let s = guard(what, || free(t, &Transform::IDENTITY, list, 0.0))?;
     let b = Body::made(s, cx.feature);
     let n = t.outline.frame().z();
     let volume = turns * t.area * (TAU * z.cross(t.center - f.origin()).dot(n) + pitch * z.dot(n)).abs();
+    let v = b.mass()?.volume;
+    note(what, &(v, volume));
+    if b.parts.open_edges() > 0 || (v - volume).abs() > 1e-4 * volume { return Err(KernelError::failed(what)); }
+    Ok(b)
+}
+
+/// A helix on a cone, or a spiral.
+#[expect(clippy::too_many_arguments)]
+fn growing(cx: &Ctx, t: &Tool, list: &[Piece], f: &Frame, r: f64, pitch: f64, turns: f64, grow: f64) -> Res<Body> {
+    let what = "the helical sweep failed";
+    // The frame that goes along: ahead, towards the bend, and square to both.
+    let stand = |a: f64| -> Res<([Vec3; 3], [Vec3; 4])> {
+        let w = wound(r, pitch, grow, a);
+        let ahead = w[1].normalized().because(what)?;
+        let up = w[1].cross(w[2]).normalized().because(what)?;
+        Ok(([ahead, up.cross(ahead), up], w))
+    };
+    let first = stand(0.0)?.0;
+    let start = Vec3::new(r, 0.0, 0.0);
+    let hold = |p: Vec3| { let d = f.to_local(p) - start; Vec2::new(d.dot(first[1]), d.dot(first[2])) };
+    if first[0].dot(f.dir_to_local(t.outline.frame().z())).abs() < 1.0 - 1e-9 { return Err(KernelError::failed("the shape is not square to the start of the path")); }
+    let rim: Vec<Vec2> = t.outline.trails()[0].iter().map(|p| hold(*p)).collect();
+    let mid = hold(t.center);
+    // Volume, and whether the shape is too thick for the bend anywhere.
+    let n = (turns * 24.0).ceil() as usize;
+    let deep = rim.iter().map(|p| p.x).fold(0.0, f64::max);
+    let mut volume = 0.0;
+    for i in 0..n {
+        let (a, b) = (TAU * turns * i as f64 / n as f64, TAU * turns * (i + 1) as f64 / n as f64);
+        for (x, g) in gauss(4) {
+            let ([_, inward, _], w) = stand(0.5 * (a + b) + 0.5 * (b - a) * x)?;
+            let speed = w[1].norm();
+            let bend = w[1].cross(w[2]).norm() / speed.powi(3);
+            if deep * bend > 1.0 - 1e-6 || deep * inward.x.hypot(inward.y) > w[0].x.hypot(w[0].y) - 1e-6 {
+                return Err(KernelError::failed("the shape reaches the axis of the helix").hint(format!("use a helix radius larger than {} everywhere", short(deep))));
+            }
+            volume += 0.5 * (b - a) * g * speed * t.area * (1.0 - bend * mid.x);
+        }
+    }
+    // Neighbouring turns are nearly the same outline, moved along the cone. Seen in the half plane through the axis.
+    if turns > 1.0 - 1e-9 {
+        let far = grow.hypot(pitch);
+        let (u, v) = (grow / far, pitch / far);
+        for k in 0..=(turns.floor() as usize - 1).min(1) * 8 {
+            let a = TAU * (turns - 1.0) * k as f64 / 8.0;
+            let ([_, y, z], w) = stand(a)?;
+            let c = w[0].x.hypot(w[0].y);
+            let out = Vec3::new(w[0].x / c, w[0].y / c, 0.0);
+            let round = Vec3::new(-out.y, out.x, 0.0);
+            // back along the way until it stands in the plane
+            let lead = w[1] / w[1].dot(round);
+            let seen: Vec<Vec2> = rim.iter().map(|p| { let q = y * p.x + z * p.y; let q = q - lead * q.dot(round); Vec2::new(q.dot(out) * v - q.z * u, q.dot(out) * u + q.z * v) }).collect();
+            let high = apart(&seen);
+            if far < high + 1e-6 { return Err(KernelError::failed(format!("neighbouring turns run into each other: the shape is {} wide there and the turns are {} apart", short(high), short(far))).hint("let them grow by more, or make the shape smaller")); }
+        }
+    }
+    let s = guard(what, || free(t, &Transform::IDENTITY, list, 0.0))?;
+    let b = Body::made(s, cx.feature);
     let v = b.mass()?.volume;
     note(what, &(v, volume));
     if b.parts.open_edges() > 0 || (v - volume).abs() > 1e-4 * volume { return Err(KernelError::failed(what)); }
