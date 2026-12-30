@@ -9,7 +9,7 @@ use crate::merge::merge;
 use crate::swell::{self, Stop};
 use crate::tilt;
 use kern_math::{Frame, Transform, Vec3};
-use kern_script::kernel::{Bend, Chamfer, Ctx, EdgeInfo, EdgeKind, ErrorKind, FaceKind, KernelError, Law};
+use kern_script::kernel::{Bend, By, Chamfer, Ctx, EdgeInfo, EdgeKind, ErrorKind, FaceKind, KernelError, Law};
 use occt_fillet::{BlendSection, MakeChamfer, MakeFillet};
 use occt_gp::Trsf;
 use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
@@ -436,6 +436,28 @@ pub fn draft(cx: &Ctx, b: &Body, faces: &[usize], neutral: &Frame, angle: f64) -
             Some(_) => "draft before adding rounds and small details".into(),
         }))
     })
+}
+
+/// The body without some faces. Those around them grow until it is closed again.
+pub fn remove(cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> {
+    let what = "the faces around cannot close the gap";
+    let v = guard(what, || crate::heal::heal(cx, b, faces, &[]))?;
+    let size = b.bounds()?.size().norm();
+    v.into_iter().map(|n| sound(b, n, Grows::Unsure, 10.0 * size).map_err(|e| { note("remove", &e); KernelError::failed(what) })).collect()
+}
+
+/// The body with other surfaces in the place of some faces.
+pub fn replace(cx: &Ctx, b: &Body, faces: &[usize], by: &By<'_, Body>) -> Res<Vec<Body>> {
+    let what = "the new face and the faces around do not close the body";
+    let new = match by {
+        By::Faces(o, i) => i.iter().map(|i| o.face(*i).cloned()).collect::<Res<Vec<_>>>()?,
+        By::Plane(f) => vec![crate::heal::flat(f.origin(), f.z())?],
+    };
+    if new.is_empty() { return Err(KernelError::failed("no face is given to take their place")); }
+    let gap = |e: KernelError| if e.message == crate::heal::WHAT { KernelError::failed(what).hint("the new face has to reach past the faces around the old one") } else { e };
+    let v = guard(what, || crate::heal::heal(cx, b, faces, &new)).map_err(gap)?;
+    let size = b.bounds()?.size().norm();
+    v.into_iter().map(|n| sound(b, n, Grows::Unsure, 10.0 * size).map_err(|e| { note("replace", &e); KernelError::failed(what) })).collect()
 }
 
 #[cfg(test)]

@@ -1434,6 +1434,23 @@ impl<K: Kernel> Eval<'_, K> {
                 let topo = self.topo(line, n)?;
                 Ok(Value::Body(self.push_text(line, Op::Draft { sel, neutral, angle: deg.to_radians() }, vec![n, topo], text)?))
             }
+            "remove" => {
+                let Some(s) = self.selection(line, b)? else { return err(line, "remove needs the faces to take away", "such as b.remove(round and r=3), or b.remove(\"boss\") for those of a named step") };
+                let (topo, sel) = self.resolve(line, &s, n, What::Faces, &text)?;
+                Ok(Value::Body(self.push_text(line, Op::Remove(sel), vec![n, topo], text)?))
+            }
+            "replace" => {
+                let how = "such as b.replace(c.faces(bottom),top), or b.replace(rect(1,1).at(0,0,15),top) for a plane";
+                let by = b.take("by").unwrap_or(Value::None);
+                let Some(s) = self.selection(line, b)? else { return err(line, "replace needs the faces that go", how) };
+                let (topo, sel) = self.resolve(line, &s, n, What::Faces, &text)?;
+                let (plane, by, more) = match by {
+                    Value::Shape(p) => (Some(p.frame), None, vec![]),
+                    Value::Pick(p) if p.what == What::Faces => { let (t, s) = self.resolve(line, &p.sel, p.body, What::Faces, &p.text)?; (None, Some(s), vec![p.body, t]) }
+                    v => { let m = self.single(line, v, "what takes their place")?; let (t, s) = self.resolve(line, &Sel::Word(Word::All), m, What::Faces, &text)?; (None, Some(s), vec![m, t]) }
+                };
+                Ok(Value::Body(self.push_text(line, Op::Replace { sel, plane, by }, [vec![n, topo], more].concat(), text)?))
+            }
             "hole" => {
                 // A size of screws stands for the hole that it goes through.
                 let size = match b.vals.first() { Some(Some(Value::Str(n))) => Some(bad(line, stock::named(n))?.0), _ => None };

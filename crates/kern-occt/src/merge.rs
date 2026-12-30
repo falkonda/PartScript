@@ -198,6 +198,23 @@ impl Common {
             _ => 1.0,
         }
     }
+    /// The line up the surface at `u`, from `v0` to `v1`, and where it is after a way along `v`.
+    #[allow(clippy::type_complexity)]
+    fn meridian(&self, u: f64, v0: f64, v1: f64) -> Res<(Box<dyn Fn(f64) -> Vec3>, occt_geom::Curve)> {
+        let (out, d) = (self.x * u.cos() + self.y * u.sin(), (v1 - v0).signum());
+        let round = |c: Vec3, r: f64| -> Res<(Box<dyn Fn(f64) -> Vec3>, occt_geom::Curve)> {
+            let (x, y) = (out * v0.cos() + self.z * v0.sin(), (self.z * v0.cos() - out * v0.sin()) * d);
+            Ok((Box::new(move |t: f64| c + (x * t.cos() + y * t.sin()) * r), profile::circle(c, x.cross(y), x, r)?))
+        };
+        let (p, way) = match self.kind {
+            SurfKind::Cylinder { r } => (self.o + out * r + self.z * v0, self.z * d),
+            SurfKind::Cone { r, sin, cos } => (self.o + out * (r + v0 * sin) + self.z * (v0 * cos), (out * sin + self.z * cos) * d),
+            SurfKind::Sphere { r } => return round(self.o, r),
+            SurfKind::Torus { major, minor } => return round(self.o + out * major, minor),
+            _ => return give_up("the surface has no simple form"),
+        };
+        Ok((Box::new(move |t| p + way * t), profile::line(p, p + way)?))
+    }
     fn scale_v(&self) -> f64 { match self.kind { SurfKind::Sphere { r } => r, SurfKind::Torus { minor, .. } => minor, _ => 1.0 } }
 }
 
@@ -297,13 +314,13 @@ impl Model {
     }
 
     fn merge_round(&mut self, g: &[usize], uses: &[Vec<(usize, bool)>]) -> Res<()> {
-        for i in g { for (e, _) in self.face(*i)?.wires.iter().flatten() { if bt::degenerated(&self.edges[*e].edge) { return give_up("a tip or pole is involved"); } } }
         let first = self.face(g[0])?;
         let turned = outward(first).1 < 0.0;
         let common = Common::of(&first.surf, 0.0);
         let shifts: HashMap<usize, Shift> = g.iter().map(|i| Ok((*i, common.from(&self.face(*i)?.surf)?))).collect::<Res<_>>()?;
-        let mut half = vec![];
+        let mut half = self.poles(g, &shifts)?;
         for (e, t, i) in self.boundary(g, uses) {
+            if bt::degenerated(&self.edges[e].edge) { continue; }
             // Seen from outside the material is on the left; a hollow face is seen from behind.
             let t = t != turned;
             let f = self.face(i)?;
@@ -332,7 +349,14 @@ impl Model {
         }
         let whole = |l: &[Half]| -> Vec<Vec2> { l.iter().flat_map(|h| h.trail[..h.trail.len() - 1].to_vec()).collect() };
         let up = |l: &[Half]| l[l.len() - 1].trail.last().unwrap().x > l[0].trail[0].x;
+        // The two seams of a whole ring.
+        let mut both = None;
         let (start, mut order, outline, seam) = match around.len() {
+            0 if common.wraps() && !flat.iter().any(|l| area(&whole(l)) > 0.0) => {
+                let (e, order) = self.all_around(&common)?;
+                both = Some(e);
+                (0.0, order, vec![Vec2::ZERO, Vec2::new(TAU, 0.0), Vec2::new(TAU, TAU), Vec2::new(0.0, TAU)], None)
+            }
             0 => {
                 if flat.iter().filter(|l| area(&whole(l)) > 0.0).count() != 1 { return give_up("a round region has no single outline"); }
                 let k = flat.iter().position(|l| area(&whole(l)) > 0.0).unwrap_or(0);
@@ -342,7 +366,7 @@ impl Model {
             }
             2 if up(&around[0]) != up(&around[1]) => {
                 let (hi, lo) = { let (a, b) = (around.pop().unwrap(), around.pop().unwrap()); if up(&a) { (b, a) } else { (a, b) } };
-                self.ring(g, uses, &shifts, lo, hi)?
+                self.ring(g, uses, &shifts, &common, lo, hi)?
             }
             _ => return give_up("the region goes around the surface in an unusual way"),
         };
@@ -350,8 +374,10 @@ impl Model {
         let mut wires = vec![];
         for mut l in flat {
             let p = whole(&l);
-            let k = (-2..=2).map(|k| k as f64 * TAU).find(|k| encloses(&outline, p[0] + Vec2::new(*k, 0.0))).because("a hole is outside its outline")?;
-            for h in &mut l { self.slide(h, Vec2::new(k, 0.0)); }
+            let turns = if both.is_some() { -2..=2 } else { 0..=0 };
+            let k = turns.flat_map(|j| (-2..=2).map(move |k| Vec2::new(k as f64, j as f64) * TAU)).find(|k| encloses(&outline, p[0] + *k)).because("a hole is outside its outline")?;
+            if both.is_some() && !p.iter().all(|p| { let p = *p + k; p.x.min(p.y) > 1e-6 && p.x.max(p.y) < TAU - 1e-6 }) { return give_up("a hole crosses the seam of a ring"); }
+            for h in &mut l { self.slide(h, k); }
             wires.push(l);
         }
         wires.insert(0, std::mem::take(&mut order));
@@ -366,6 +392,14 @@ impl Model {
             Builder.update_edge_pcurve(e, Some(shift.curve(c)?), Some(&s), &zero, bt::tolerance_edge(e)).because(WHAT)?;
             Builder.range_on_surface(e, Some(&s), &zero, *a, *b).because(WHAT)?;
         }
+        if let Some([a, b]) = both {
+            let side = |p: Vec2, x: f64, y: f64| -> Res<HCurve2d> { Ok(Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(p.x, p.y), Dir2d::new(x, y).because(WHAT)?)))) };
+            for (e, on, back) in [(a, side(Vec2::ZERO, 1.0, 0.0)?, side(Vec2::new(0.0, TAU), 1.0, 0.0)?), (b, side(Vec2::new(TAU, 0.0), 0.0, 1.0)?, side(Vec2::ZERO, 0.0, 1.0)?)] {
+                let e = &self.edges[e].edge;
+                Builder.update_edge_pcurves(e, Some(on), Some(back), Some(&s), &zero, 1e-7).because(WHAT)?;
+                Builder.range_on_surface(e, Some(&s), &zero, 0.0, TAU).because(WHAT)?;
+            }
+        }
         if let Some((e, v0, v1)) = seam {
             let d = (v1 - v0).signum();
             let side = |u: f64| -> Res<HCurve2d> { Ok(Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(u, v0), Dir2d::new(0.0, d).because(WHAT)?)))) };
@@ -376,6 +410,53 @@ impl Model {
         self.replace(g, wires.into_iter().map(|l| l.into_iter().map(|h| (h.e, h.turned)).collect()).collect(), s, turned)
     }
 
+    /// The two seams that open a whole ring, and the way around it.
+    fn all_around(&mut self, common: &Common) -> Res<([usize; 2], Vec<Half>)> {
+        let SurfKind::Torus { major, minor } = common.kind else { return give_up("internal error: not a ring") };
+        let v = profile::vertex(common.o + common.x * (major + minor));
+        let k = self.edges.len();
+        for c in [profile::circle(common.o, common.z, common.x, major + minor)?, common.meridian(0.0, 0.0, TAU)?.1] {
+            self.edges.push(E { edge: profile::edge(c, &v, &v, 0.0, TAU)?, real: false, tags: vec![] });
+        }
+        let half = |e: usize, turned: bool, a: Vec2, b: Vec2| Half { e, turned, from: v.clone(), to: v.clone(), leaves: Vec2::ZERO, arrives: Vec2::ZERO, trail: vec![a * TAU, b * TAU], curve: None };
+        let p = |x: f64, y: f64| Vec2::new(x, y);
+        Ok(([k, k + 1], vec![half(k, false, p(0.0, 0.0), p(1.0, 0.0)), half(k + 1, false, p(1.0, 0.0), p(1.0, 1.0)), half(k, true, p(1.0, 1.0), p(0.0, 1.0)), half(k + 1, true, p(0.0, 1.0), p(0.0, 0.0))]))
+    }
+
+    /// Tips and poles inside a region, each as a loop of its own.
+    fn poles(&mut self, g: &[usize], shifts: &HashMap<usize, Shift>) -> Res<Vec<Half>> {
+        let mut found: Vec<(Vertex, f64, f64)> = vec![];
+        for i in g {
+            let f = self.face(*i)?;
+            for (e, t) in f.wires.iter().flatten() {
+                let e = &self.edges[*e].edge;
+                if !bt::degenerated(e) { continue; }
+                let (c, a, b, _) = bt::curve_on_surface(e, &f.face);
+                let c = c.because("a pole has no place on its face")?;
+                let (p, q) = (shifts[i].put(at2(&c.d0(a).because(WHAT)?)), shifts[i].put(at2(&c.d0(b).because(WHAT)?)));
+                let v = top_exp::vertices(e, false).0;
+                let turn = if *t != f.turned { p.x - q.x } else { q.x - p.x };
+                match found.iter_mut().find(|x| x.0.as_shape().is_same(v.as_shape())) { Some(x) => x.2 += turn, None => found.push((v, p.y, turn)) }
+            }
+        }
+        let mut out = vec![];
+        let turned = outward(self.face(g[0])?).1 < 0.0;
+        for (v, y, turn) in found {
+            let turn = if turned { -turn } else { turn };
+            if (turn.abs() - TAU).abs() > 1e-6 { return give_up("a boundary runs through a tip or pole"); }
+            let edge = Builder.make_edge_empty();
+            for o in [Orientation::Forward, Orientation::Reversed] { Builder.add(edge.as_shape(), v.oriented(o).as_shape()).because(WHAT)?; }
+            Builder.degenerated(&edge, true).because(WHAT)?;
+            let c: HCurve2d = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(0.0, y), Dir2d::new(1.0, 0.0).because(WHAT)?)));
+            let back = turn < 0.0;
+            let ends = [Vec2::new(0.0, y), Vec2::new(TAU, y)];
+            let e = self.edges.len();
+            self.edges.push(E { edge, real: false, tags: vec![] });
+            out.push(Half { e, turned: back, from: v.clone(), to: v, leaves: Vec2::ZERO, arrives: Vec2::ZERO, trail: if back { vec![ends[1], ends[0]] } else { ends.to_vec() }, curve: Some((c, 0.0, TAU)) });
+        }
+        Ok(out)
+    }
+
     fn slide(&self, h: &mut Half, d: Vec2) {
         if d == Vec2::ZERO { return; }
         h.trail = shifted(&h.trail, d);
@@ -384,37 +465,45 @@ impl Model {
 
     /// A region that goes all the way around: opens it along an old straight edge or seam.
     #[allow(clippy::type_complexity)]
-    fn ring(&mut self, g: &[usize], uses: &[Vec<(usize, bool)>], shifts: &HashMap<usize, Shift>, lo: Vec<Half>, hi: Vec<Half>) -> Res<(f64, Vec<Half>, Vec<Vec2>, Option<(usize, f64, f64)>)> {
+    fn ring(&mut self, g: &[usize], uses: &[Vec<(usize, bool)>], shifts: &HashMap<usize, Shift>, common: &Common, lo: Vec<Half>, hi: Vec<Half>) -> Res<(f64, Vec<Half>, Vec<Vec2>, Option<(usize, f64, f64)>)> {
         // Straight lines up the surface that vanish inside the region.
-        let mut lines: Vec<(Vertex, Vertex, f64)> = vec![];
+        let (mut lines, mut seen): (Vec<(Vertex, Vertex, f64)>, _) = (vec![], std::collections::HashSet::new());
         for i in g {
             let f = self.face(*i)?;
             for (e, _) in f.wires.iter().flatten() {
-                if uses[*e].iter().filter(|(k, _)| g.contains(k)).count() != 2 { continue; }
+                if !seen.insert(*e) || uses[*e].iter().filter(|(k, _)| g.contains(k)).count() != 2 { continue; }
                 let (c, a, b, _) = bt::curve_on_surface(&self.edges[*e].edge, &f.face);
                 let Some(c) = c else { continue };
                 let (p, q) = (shifts[i].put(at2(&c.d0(a).because(WHAT)?)), shifts[i].put(at2(&c.d0(b).because(WHAT)?)));
-                if crate::geom::straight(&c) && (p.x - q.x).abs() < 1e-9 { let (v, w) = self.ends((*e, false)); lines.push((v, w, p.x)); }
+                // A round may leave a straight seam as a free curve.
+                let level = |c: &Curve2d| (1..8).all(|k| c.d0(a + (b - a) * k as f64 / 8.0).is_ok_and(|r| (shifts[i].put(at2(&r)).x - p.x).abs() < 1e-9));
+                if (p.x - q.x).abs() < 1e-9 && (crate::geom::straight(&c) || level(&c)) { let (v, w) = self.ends((*e, false)); lines.push((v, w, p.x)); }
             }
         }
         let same = |a: &Vertex, b: &Vertex| a.as_shape().is_same(b.as_shape());
         let level = |u: f64, w: f64| { let d = (u - w).rem_euclid(TAU); d.min(TAU - d) < 1e-7 };
         for (i, h) in lo.iter().enumerate() {
-            let u = h.trail[0].x;
+            // From a pole any line will do.
+            let pole = bt::degenerated(&self.edges[h.e].edge);
+            let starts: Vec<f64> = if pole { lines.iter().filter(|l| same(&l.0, &h.from) || same(&l.1, &h.from)).map(|l| l.2).collect() } else { vec![h.trail[0].x] };
+            for u in starts {
             let (mut at, mut left) = (h.from.clone(), lines.clone());
             loop {
                 if let Some(j) = hi.iter().position(|h| same(&h.from, &at)) {
                     let (lo, mut hi) = (cycle(&lo, i), cycle(&hi, j));
                     // One turn on from where the lower loop starts. Sliding within a loop keeps it together.
                     let mut low = lo;
-                    settle(self, &mut low, u);
-                    settle(self, &mut hi, u + TAU);
+                    for (l, u) in [(&mut low, u), (&mut hi, u + TAU)] {
+                        if bt::degenerated(&self.edges[l[0].e].edge) { let d = Vec2::new(u - l[0].trail[0].x, 0.0); self.slide(&mut l[0], d); }
+                        settle(self, l, u);
+                    }
                     let (v0, v1) = (low[0].trail[0].y, hi[0].trail[0].y);
                     let (a, b) = (low[0].from.clone(), hi[0].from.clone());
                     let (p, q) = (crate::geom::at(&bt::pnt(&a)), crate::geom::at(&bt::pnt(&b)));
-                    if (p.dist(q) - (v1 - v0).abs()).abs() > 1e-7 { return give_up("the seam is not straight"); }
+                    let (up, m) = common.meridian(u, v0, v1)?;
+                    if up(0.0).dist(p) > 1e-6 || up((v1 - v0).abs()).dist(q) > 1e-6 { return give_up("the seam misses its ends"); }
                     let e = self.edges.len();
-                    self.edges.push(E { edge: profile::edge(profile::line(p, q)?, &a, &b, 0.0, p.dist(q))?, real: false, tags: vec![] });
+                    self.edges.push(E { edge: profile::edge(m, &a, &b, 0.0, (v1 - v0).abs())?, real: false, tags: vec![] });
                     let half = |turned: bool| { let (from, to) = if turned { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) }; Half { e, turned, from, to, leaves: Vec2::ZERO, arrives: Vec2::ZERO, trail: if turned { vec![Vec2::new(u, v1), Vec2::new(u, v0)] } else { vec![Vec2::new(u + TAU, v0), Vec2::new(u + TAU, v1)] }, curve: None } };
                     let mut order = low;
                     order.push(half(false));
@@ -426,6 +515,7 @@ impl Model {
                 let Some(k) = left.iter().position(|(a, b, w)| level(*w, u) && (same(a, &at) || same(b, &at))) else { break };
                 let (a, b, _) = left.swap_remove(k);
                 at = if same(&a, &at) { b } else { a };
+            }
             }
         }
         give_up("the region goes around and has no line to open it along")
