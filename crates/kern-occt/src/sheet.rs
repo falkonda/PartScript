@@ -263,7 +263,7 @@ pub fn sheet(parts: &[(&str, &[Body])]) -> Res<Sheet> {
     let mut b = bodies[0].bounds()?;
     for o in &bodies { b = b.union(o.bounds()?); }
     let size = b.size().norm();
-    let all: Vec<Shown> = bodies.par_iter().map(|b| show(b, Fine { chord: 1e-4 * size, turn: 0.07 })).collect::<Res<_>>()?;
+    let all: Vec<Shown> = bodies.par_iter().map(|b| show(b, Fine { chord: 1e-4 * size, turn: 0.07, small: 0.0 })).collect::<Res<_>>()?;
     let ready: Vec<Ready> = all.par_iter().map(|s| { let w = winding(s); let e = edges(s, &w); (w, e) }).collect();
     let d = b.size();
     let eyes = [Eye::new(Vec3::Z, -Vec3::Y), Eye::new(Vec3::Y, Vec3::Z), Eye::new(Vec3::Z, -Vec3::X)];

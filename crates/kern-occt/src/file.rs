@@ -1,8 +1,8 @@
 //! Everything a STEP file of another program holds: solids and surfaces, large assemblies too, and what of it could not be read.
-use crate::body::{Body, compound};
+use crate::body::{Body, all, compound};
 use crate::fail::{Explain, Res, guard, note};
 use kern_script::kernel::{Ctx, KernelError};
-use occt_topo::Shape;
+use occt_topo::{Orientation, Shape, ShapeEnum};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 
@@ -46,17 +46,28 @@ pub fn read(cx: &Ctx, bytes: &[u8], heard: &(dyn Fn(usize, usize) + Sync)) -> Re
         let mut shapes: BTreeMap<usize, (bool, Vec<Shape>)> = BTreeMap::new();
         for p in r.pieces { shapes.entry(no[&p.nth]).or_insert((p.solid, vec![])).1.push(p.shape); }
         let mut lost: Vec<Lost> = r.lost.iter().map(|l| Lost { nth: no[&l.nth], solid: l.solid, faces: l.why.is_none().then_some(l.faces) }).collect();
-        let made: Vec<(usize, bool, Res<Body>)> = shapes.into_par_iter().map(|(nth, (solid, mut v))| (nth, solid, guard("a body cannot be read", || {
-            if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
-            let shape = if v.len() == 1 { v.remove(0) } else { compound(v)? };
-            let b = Body::made(shape.clone(), cx.feature);
-            // A solid that is inside out is turned, not refused. One that cannot be measured can still be looked at.
-            let out = solid && b.mass().is_ok_and(|m| m.volume < 0.0) && b.parts.open_edges() == 0;
-            Ok(if out { Body::made(shape.reversed(), cx.feature) } else { b })
-        }))).collect();
+        // Equal parts, such as the screws of an assembly, are looked at once. The others only stand elsewhere.
+        let mut alike: BTreeMap<(usize, bool), Vec<(usize, bool, Vec<Shape>)>> = BTreeMap::new();
+        for (nth, (solid, v)) in shapes { alike.entry(match &v[..] { [one] => (one.tshape_addr(), one.orientation() == Orientation::Reversed), _ => (nth, false) }).or_default().push((nth, solid, v)); }
+        // (the largest first, so that the last core does not begin with it when the others are done)
+        let mut alike: Vec<Vec<(usize, bool, Vec<Shape>)>> = alike.into_values().collect();
+        alike.sort_by_cached_key(|l| (std::cmp::Reverse(l[0].2.iter().map(|s| all(s, ShapeEnum::Face).len()).sum::<usize>()), l[0].0));
+        let made: Vec<(usize, bool, Res<Body>)> = alike.into_par_iter().with_max_len(1).flat_map_iter(|l| {
+            let mut first: Option<Body> = None;
+            l.into_iter().map(|(nth, solid, mut v)| (nth, solid, guard("a body cannot be read", || {
+                if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
+                let shape = if v.len() == 1 { v.remove(0) } else { compound(v)? };
+                if let Some(b) = &first { return Ok(Body::like(b, shape, cx.feature)); }
+                // (the reader has turned solids that are inside out already; measuring them exactly here would take longer than all the rest)
+                let b = Body::made(shape, cx.feature);
+                first = Some(b.clone());
+                Ok(b)
+            }))).collect::<Vec<_>>()
+        }).collect();
         if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
         let mut pieces = Vec::with_capacity(made.len());
         for (nth, solid, b) in made { match b { Ok(body) => pieces.push(Piece { body, nth }), Err(_) => lost.push(Lost { nth, solid, faces: None }) } }
+        pieces.sort_by_key(|p| p.nth);
         lost.sort_by_key(|l| l.nth);
         lost.dedup_by_key(|l| l.nth);
         Ok(Brought { pieces, lost })
@@ -64,13 +75,16 @@ pub fn read(cx: &Ctx, bytes: &[u8], heard: &(dyn Fn(usize, usize) + Sync)) -> Re
 }
 
 /// The solids alone, for scripts. What is left out is told.
-pub fn solids(cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> {
-    let r = read(cx, bytes, &|_, _| {})?;
+pub fn solids(cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> { Ok(numbered(cx, bytes, &|_, _| {})?.into_iter().map(|p| p.body).collect()) }
+
+/// The same with the place that each has among the solids of the file. `heard` as for [`read`].
+pub fn numbered(cx: &Ctx, bytes: &[u8], heard: &(dyn Fn(usize, usize) + Sync)) -> Res<Vec<Piece>> {
+    let r = read(cx, bytes, heard)?;
     let many = |n: usize, one: &str, more: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {more}") };
     let (gone, holed) = (r.lost.iter().filter(|l| l.solid && l.faces.is_none()).count(), r.lost.iter().filter(|l| l.solid && l.faces.is_some()).count());
     if gone > 0 { cx.remark(format!("{} of the STEP file cannot be read and {} missing", many(gone, "solid", "solids"), if gone == 1 { "is" } else { "are" }), "write the file again, as AP214 or AP242"); }
     if holed > 0 { cx.remark(format!("{} of the STEP file {} without some faces", many(holed, "solid", "solids"), if holed == 1 { "is" } else { "are" }), "write the file again, as AP214 or AP242"); }
-    let (all, thin): (Vec<Body>, Vec<Body>) = r.pieces.into_iter().map(|p| p.body).partition(|b| !b.sheet);
+    let (all, thin): (Vec<Piece>, Vec<Piece>) = r.pieces.into_iter().partition(|p| !p.body.sheet);
     if !thin.is_empty() { cx.remark(format!("{} without a volume in the STEP file {} left out", many(thin.len(), "surface", "surfaces"), if thin.len() == 1 { "is" } else { "are" }), "sew the surfaces to a solid in the program that wrote it"); }
     Ok(all)
 }

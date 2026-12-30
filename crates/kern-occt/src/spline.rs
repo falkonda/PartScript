@@ -96,8 +96,11 @@ impl Fast {
     }
 
     /// Point and both derivatives.
-    pub fn d1(&self, u: f64, v: f64) -> (Vec3, Vec3, Vec3) {
-        let (a, b) = (self.u.at(u, false), self.v.at(v, false));
+    pub fn d1(&self, u: f64, v: f64) -> (Vec3, Vec3, Vec3) { self.d1_at(&self.u.at(u, false), v) }
+    pub fn u_base(&self, u: f64) -> Base { self.u.at(u, false) }
+    /// The same where the functions of `u` are known already.
+    pub fn d1_at(&self, a: &Base, v: f64) -> (Vec3, Vec3, Vec3) {
+        let b = self.v.at(v, false);
         let (mut s, mut su, mut sv) = ([0.0; 4], [0.0; 4], [0.0; 4]);
         for i in 0..=self.u.p {
             let start = (a.first + i) * self.across + b.first;

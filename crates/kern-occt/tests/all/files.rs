@@ -192,7 +192,6 @@ fn what_cannot_be_read_is_told_and_the_rest_comes() {
     assert!(c.remarks().iter().any(|r| r.0.contains("1 solid of the STEP file is without some faces")), "{:?}", c.remarks());
     // all of the ball is gone
     let gone = text.replace("SPHERICAL_SURFACE(", "NOTHING(");
-    eprintln!("{} {}", text.matches("SPHERICAL_SURFACE(").count(), text.matches("ADVANCED_FACE(").count());
     let r = read(&cx(), gone.as_bytes(), &|_, _| {}).unwrap();
     assert_eq!((r.pieces.iter().map(|p| p.nth).collect::<Vec<_>>(), &r.lost[..]), (vec![0, 1], &[Lost { nth: 2, solid: true, faces: None }][..]));
 }

@@ -69,5 +69,5 @@ impl kern_script::Kernel for Occt {
     fn check(&self, b: &Body) -> Res<Vec<String>> { ask::check(b) }
     fn write(&self, cx: &Ctx, format: Format, parts: &[Part<'_, Body>]) -> Res<Vec<u8>> { ask::write(cx, format, parts) }
     fn read(&self, cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> { file::solids(cx, bytes) }
-    fn size(&self, b: &Body) -> usize { 4096 * (b.parts.faces.len() + 1) + 1024 * b.parts.edges.len() }
+    fn size(&self, b: &Body) -> usize { if b.kin().is_some() { 1024 * (b.parts.faces.len() + 1) + 512 * b.parts.edges.len() } else { 4096 * (b.parts.faces.len() + 1) + 1024 * b.parts.edges.len() } }
 }

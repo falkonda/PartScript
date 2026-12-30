@@ -21,6 +21,21 @@ pub enum Sits {
     Other,
 }
 
+impl Sits {
+    /// `t` turns and shifts only.
+    fn moved(self, t: &Transform) -> Self {
+        let (p, d) = (|v: Vec3| t.point(v), |v: Vec3| t.direction(v));
+        match self {
+            Sits::Plane { o, n } => Sits::Plane { o: p(o), n: d(n) },
+            Sits::Cylinder { o, axis, r } => Sits::Cylinder { o: p(o), axis: d(axis), r },
+            Sits::Cone { tip, axis, half } => Sits::Cone { tip: p(tip), axis: d(axis), half },
+            Sits::Sphere { o, r } => Sits::Sphere { o: p(o), r },
+            Sits::Torus { o, axis, major, minor } => Sits::Torus { o: p(o), axis: d(axis), major, minor },
+            Sits::Other => Sits::Other,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ShownFace {
     pub sits: Sits,
@@ -61,7 +76,12 @@ pub struct Shown {
 
 /// How close the triangles follow the shape: the longest distance of a chord, and the largest turn from one to the next.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Fine { pub chord: f64, pub turn: f64 }
+pub struct Fine {
+    pub chord: f64,
+    pub turn: f64,
+    /// Lines are not divided into shorter parts than this for the sake of `turn`. 0 for a tenth of `chord`.
+    pub small: f64,
+}
 
 /// One face in triangles.
 struct Patch { at: Vec<Vec3>, out: Vec<Vec3>, tri: Vec<[u32; 3]>, face: ShownFace }
@@ -81,6 +101,9 @@ pub struct Lie {
 /// In the order of [`Body::faces`]. Worked out once for each body.
 pub fn lies(b: &Body) -> Res<&[Lie]> {
     b.lies.get_or_init(|| guard("the faces cannot be told apart", || {
+        if let Some((k, t)) = b.kin() {
+            return Ok(lies(k)?.iter().zip(&b.face_tags).map(|(l, from)| Lie { sits: l.sits.moved(t), hollow: l.hollow, rim: l.rim.iter().map(|p| t.point(*p)).collect(), from: from.clone() }).collect());
+        }
         let mut rims: Vec<Vec<Vec3>> = vec![vec![]; b.parts.faces.len()];
         for e in &b.parts.edges {
             let Some(c) = Curve::of(&e.edge) else { continue };
@@ -171,7 +194,7 @@ fn patch(face: &Face, was: &Face, t: &Triangulation, from: &[u32]) -> Res<Patch>
 pub fn show(b: &Body, fine: Fine) -> Res<Shown> {
     let what = "the body cannot be drawn";
     guard(what, || {
-        let mesh = IncrementalMesh::with_parameters(&b.shape, Parameters { deflection: fine.chord, angle: fine.turn, ..Parameters::default() }).into_result();
+        let mesh = IncrementalMesh::with_parameters(&b.shape, Parameters { deflection: fine.chord, angle: fine.turn, min_size: if fine.small > 0.0 { fine.small } else { -1.0 }, ..Parameters::default() }).into_result();
         // Equal faces in different places, such as both ends of an extrusion, have their triangles only once.
         let mut known: HashMap<usize, usize> = HashMap::new();
         for (k, (f, _)) in mesh.faces.iter().enumerate() { known.insert(f.as_shape().tshape_addr(), k); }
@@ -245,17 +268,8 @@ pub fn apart(a: &Body, b: &Body) -> Option<Transform> {
 
 /// The faces of a shown body where `b` has them, which stands `t` from it.
 pub fn moved(faces: &[ShownFace], b: &Body, t: &Transform) -> Vec<ShownFace> {
-    let (p, d) = (|v: Vec3| t.point(v), |v: Vec3| t.direction(v));
     faces.iter().zip(&b.face_tags).map(|(f, from)| ShownFace {
-        sits: match f.sits {
-            Sits::Plane { o, n } => Sits::Plane { o: p(o), n: d(n) },
-            Sits::Cylinder { o, axis, r } => Sits::Cylinder { o: p(o), axis: d(axis), r },
-            Sits::Cone { tip, axis, half } => Sits::Cone { tip: p(tip), axis: d(axis), half },
-            Sits::Sphere { o, r } => Sits::Sphere { o: p(o), r },
-            Sits::Torus { o, axis, major, minor } => Sits::Torus { o: p(o), axis: d(axis), major, minor },
-            Sits::Other => Sits::Other,
-        },
-        spot: p(f.spot), out: d(f.out), hollow: f.hollow, from: from.clone(),
+        sits: f.sits.moved(t), spot: t.point(f.spot), out: t.direction(f.out), hollow: f.hollow, from: from.clone(),
     }).collect()
 }
 
@@ -279,8 +293,9 @@ pub fn faced(b: &Body) -> Vec<u32> { let mut v: Vec<u32> = b.face_tags.iter().fi
 
 /// Edges that run on into each other without a corner. Equal numbers belong together.
 pub fn chains(b: &Body) -> Vec<u32> {
+    if let Some((k, _)) = b.kin() { return chains(k); }
     let edges = &b.parts.edges;
-    let smooth: Vec<bool> = b.edges().map_or_else(|_| vec![false; edges.len()], |l| l.iter().map(|e| e.bend == kern_script::kernel::Bend::Smooth).collect());
+    let smooth: Vec<bool> = crate::measure::smooth(b).unwrap_or_else(|_| vec![false; edges.len()]);
     let mut set: Vec<u32> = (0..edges.len() as u32).collect();
     fn root(set: &mut [u32], mut i: u32) -> u32 { while set[i as usize] != i { set[i as usize] = set[set[i as usize] as usize]; i = set[i as usize]; } i }
     // the way each edge leaves its two ends; the small shift keeps round sizes away from where the grid divides

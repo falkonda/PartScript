@@ -2,11 +2,11 @@
 //!
 //! Volume, area and centroid are integrals over the boundary of every face (Green's
 //! theorem), so they cost one line integral per edge and are exact for elementary faces.
-use crate::body::{Body, Side, all};
+use crate::body::{Body, Side, all, moved_box};
 use crate::fail::{Explain, Res, note};
 use crate::geom::{Curve, CurveKind, Surf, SurfKind, at, coord, gauss};
 use crate::spline::{Base, Fast};
-use kern_math::{Aabb3, Point2, Vec3};
+use kern_math::{Aabb3, Point2, Transform, Vec3};
 use kern_script::kernel::{Bend, EdgeInfo, EdgeKind, FaceInfo, FaceKind, Mass, Origin};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_gp::Pnt2d;
@@ -23,6 +23,25 @@ pub struct Info {
     pub edges: Vec<EdgeInfo>,
     pub mass: Mass,
     pub bounds: Aabb3,
+}
+
+impl Info {
+    /// The same for `b`, which stands `t` from here and is turned by quarters only.
+    pub fn moved(&self, t: &Transform, b: &Body) -> Self {
+        let (p, d) = (|v: Vec3| t.point(v), |v: Vec3| t.direction(v));
+        let of = |t: &[u32]| (Origin { feature: t[0], role: 0 }, t[1..].to_vec());
+        let faces = self.faces.iter().zip(&b.face_tags).map(|(f, tags)| {
+            let kind = match f.kind { FaceKind::Flat { normal } => FaceKind::Flat { normal: d(normal) }, FaceKind::Cylinder { axis, r } => FaceKind::Cylinder { axis: d(axis), r }, FaceKind::Cone { axis, half_angle } => FaceKind::Cone { axis: d(axis), half_angle }, k => k };
+            let (origin, also) = of(tags);
+            FaceInfo { kind, bounds: moved_box(f.bounds, t), mid: p(f.mid), area: f.area, convex: f.convex, origin, also }
+        }).collect();
+        let edges = self.edges.iter().zip(&b.edge_tags).map(|(e, tags)| {
+            let kind = match e.kind { EdgeKind::Line { dir } => EdgeKind::Line { dir: d(dir) }, EdgeKind::Circle { center, axis, r } => EdgeKind::Circle { center: p(center), axis: d(axis), r }, k => k };
+            let (origin, also) = of(tags);
+            EdgeInfo { kind, bounds: moved_box(e.bounds, t), mid: p(e.mid), origin, also, ..e.clone() }
+        }).collect();
+        Self { faces, edges, mass: Mass { center: p(self.mass.center), ..self.mass }, bounds: moved_box(self.bounds, t) }
+    }
 }
 
 /// Coordinates that only rounding keeps from zero, next to a body of this size.
@@ -54,6 +73,71 @@ impl Pass {
         }
         v.push(self.b);
         v
+    }
+}
+
+/// Integrals along `v` over a surface of many pieces. A curve that runs across it asks for them at thousands of places, and
+/// each time nearly all of it goes over whole pieces. Those are smooth in `u` from one knot to the next, so they are worked
+/// out once at a few places of each such strip, and a polynomial gives them everywhere else.
+struct Strips<'a> { surf: &'a Surf, fast: &'a Fast, us: Vec<f64>, vs: Vec<f64>, zero: usize, n: usize, /** From -1 to 1 in each strip, and the weights in the polynomial. */ places: Vec<(f64, f64)>, made: RefCell<HashMap<usize, Strip>> }
+
+/// How often it was asked for, and then the integrals from `v0` to every knot, for each of its places.
+#[derive(Default)]
+struct Strip { asked: usize, sums: Vec<Vec<Sum>> }
+
+impl<'a> Strips<'a> {
+    fn new(s: &'a Skin, fast: &'a Fast, v0: f64, nu: usize) -> Option<Self> {
+        let [u0, u1, lo, hi] = s.uv;
+        let mut vs = s.surf.v_breaks(lo.min(v0), hi.max(v0));
+        if vs.len() < 8 { return None; }
+        if !vs.contains(&v0) { vs.push(v0); vs.sort_by(f64::total_cmp); }
+        let zero = vs.iter().position(|v| *v == v0)?;
+        let n = (2 * nu + 2).clamp(16, 34);
+        let places = (0..n).map(|j| { let (s, c) = ((2 * j + 1) as f64 * std::f64::consts::PI / (2 * n) as f64).sin_cos(); (c, if j % 2 == 0 { s } else { -s }) }).collect();
+        Some(Self { surf: &s.surf, fast, us: s.surf.u_breaks(u0, u1), vs, zero, n, places, made: RefCell::default() })
+    }
+
+    /// Nothing for a strip that is seldom asked for: there going over the pieces is quicker.
+    fn inner(&self, u: f64, v: f64, nv: usize, f: &impl Fn((Vec3, Vec3, Vec3)) -> Sum) -> Option<Sum> {
+        let i = self.us.partition_point(|x| *x <= u).clamp(1, self.us.len() - 1) - 1;
+        let (a, b) = (self.us[i], self.us[i + 1]);
+        if !(a..=b).contains(&u) { return None; }
+        let mut made = self.made.borrow_mut();
+        let strip = made.entry(i).or_default();
+        strip.asked += 1;
+        if strip.asked <= self.n { return None; }
+        let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
+        if strip.sums.is_empty() {
+            let bases: Vec<Vec<(Base, f64)>> = self.vs.windows(2).map(|w| gauss(nv).iter().map(|(x, g)| (self.fast.base(0.5 * (w[0] + w[1]) + 0.5 * (w[1] - w[0]) * x), g * 0.5 * (w[1] - w[0]))).collect()).collect();
+            strip.sums = (0..self.n).map(|j| {
+                let row = self.fast.row(m + h * self.places[j].0);
+                let mut all = vec![Sum::default()];
+                for l in &bases { let mut s = all[all.len() - 1]; for (b, g) in l { s.add(f(row.at(b)), *g); } all.push(s); }
+                let from = all[self.zero];
+                for s in &mut all { s.add(from, -1.0); }
+                all
+            }).collect();
+        }
+        // The last knot on the way, and what is left from there.
+        let k = if v >= self.vs[self.zero] { self.vs.partition_point(|x| *x <= v) - 1 } else { self.vs.partition_point(|x| *x < v) };
+        let (mut s, x) = (Sum::default(), (u - m) / h);
+        let near = (0..self.n).find(|j| (x - self.places[*j].0).abs() < 1e-14);
+        if let Some(j) = near { s = strip.sums[j][k]; } else {
+            let mut all = 0.0;
+            for (j, l) in strip.sums.iter().enumerate() { let (at, w) = self.places[j]; let w = w / (x - at); all += w; s.add(l[k], w); }
+            s = Sum { area: s.area / all, flux: s.flux / all, moment: s.moment / all };
+        }
+        let (from, sign) = (self.vs[k], if v < self.vs[k] { -1.0 } else { 1.0 });
+        if (v - from).abs() > 1e-15 {
+            // (between two knots there is no other one; only beyond the ends there may be)
+            let inside = v >= self.vs[0] && v <= self.vs[self.vs.len() - 1];
+            let (base, parts) = (self.fast.u_base(u), if inside { vec![from.min(v), from.max(v)] } else { self.surf.v_breaks(from.min(v), from.max(v)) });
+            for w in parts.windows(2) {
+                let (m, h) = (0.5 * (w[0] + w[1]), 0.5 * (w[1] - w[0]));
+                for (x, g) in gauss(nv) { s.add(f(self.fast.d1_at(&base, m + h * x)), g * h * sign); }
+            }
+        }
+        Some(s)
     }
 }
 
@@ -184,10 +268,12 @@ impl Skin {
             if known.borrow().len() < 1024 { known.borrow_mut().insert(key, made.clone()); }
             made
         };
+        let strips = self.surf.fast().and_then(|fast| Strips::new(self, fast, v0, nu));
         // Integral along v from v0.
         let inner = |u: f64, v: f64| {
             let mut s = Sum::default();
             if (v - v0).abs() < 1e-15 { return s; }
+            if let Some(s) = strips.as_ref().and_then(|s| s.inner(u, v, nv, &f)) { return s; }
             let k = self.surf.v_breaks(v0.min(v), v0.max(v));
             let sign = if v < v0 { -1.0 } else { 1.0 };
             if let Some(fast) = self.surf.fast() {
@@ -463,6 +549,26 @@ fn bend(e: &crate::body::RealEdge, c: &Curve, skins: &[Skin]) -> Bend {
         if x.abs() > most.abs() { most = x; }
     }
     if most.abs() < limit { Bend::Smooth } else if most < 0.0 { Bend::Convex } else { Bend::Concave }
+}
+
+/// Which edges are smooth, without measuring anything else.
+pub fn smooth(body: &Body) -> Res<Vec<bool>> {
+    if let Some(i) = body.known() { return Ok(i.edges.iter().map(|e| e.bend == Bend::Smooth).collect()); }
+    let skins: Vec<Skin> = body.parts.faces.par_iter().map(Skin::of).collect::<Res<_>>()?;
+    Ok(body.parts.edges.par_iter().map(|e| Curve::of(&e.edge).is_none_or(|c| bend(e, &c, &skins) == Bend::Smooth)).collect())
+}
+
+/// A box about as large as the body, found from its edges and the round faces between them.
+pub fn rough_box(body: &Body) -> Aabb3 {
+    let mut b = Aabb3::EMPTY;
+    for e in &body.parts.edges { if let Some(c) = Curve::of(&e.edge) { for i in 0..=8 { let p = c.d0(c.a + (c.b - c.a) * i as f64 / 8.0); if p.is_finite() { b = b.include(p); } } } }
+    for f in &body.parts.faces {
+        let Ok(s) = Surf::of(f) else { continue };
+        let r = match s.kind { SurfKind::Sphere { r } => r, SurfKind::Torus { major, minor } => major.abs() + minor, _ => continue };
+        // a small piece of a large ball says little about it
+        if b.is_empty() || r < 0.5 * b.size().norm() { let r = Vec3::new(r, r, r); b = b.include(s.at.o - r).include(s.at.o + r); }
+    }
+    b
 }
 
 /// Edges that go on smoothly from the chosen ones, between the same faces or faces that go over
