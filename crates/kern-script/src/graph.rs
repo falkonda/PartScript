@@ -410,7 +410,7 @@ impl Graph {
         let out = sel.map(&mut |f| {
             let (have, passing) = all.get_or_insert_with(|| {
                 let have = self.features(body, false);
-                let passing: Arc<[u32]> = have.iter().copied().filter(|f| matches!(self.maker(*f), Some(Op::Draft { .. } | Op::Replace { .. }))).collect();
+                let passing: Arc<[u32]> = have.iter().copied().filter(|f| matches!(self.maker(*f), Some(Op::Draft { .. }))).collect();
                 (have, passing)
             });
             let ids = match f {

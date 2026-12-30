@@ -189,3 +189,17 @@ fn a_new_face_that_does_not_fit_is_said() {
     let ball = bodies("b=sphere(5).at(0,0,20)", "b").remove(0);
     assert_eq!(say(&By::Faces(&ball, &[0])), open);
 }
+
+#[test]
+fn a_face_goes_level_with_another_of_its_body() {
+    let src = "b=box(40,30,10)+box(10,30,5).at(15,0,10)";
+    let b = bodies(src, "b").remove(0);
+    let f = Occt.faces(&b).unwrap();
+    let find = |z: f64| f.iter().position(|f| top(f) && (f.bounds.max.z - z).abs() < 1e-6).unwrap();
+    for (from, to, v, faces) in [(10.0, 15.0, 18000.0, 6), (15.0, 10.0, 12000.0, 6)] {
+        let v2 = Occt.replace(&cx(), &b, &[find(from)], &By::Faces(&b, &[find(to)]));
+        let v2 = v2.unwrap_or_else(|e| panic!("{from} to {to}: {e:?}"));
+        near(volume(&v2[0]), v, 1e-9, "level");
+        assert_eq!(Occt.faces(&v2[0]).unwrap().len(), faces);
+    }
+}

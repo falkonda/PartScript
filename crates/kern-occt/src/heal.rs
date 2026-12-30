@@ -169,15 +169,19 @@ pub fn heal(cx: &Ctx, b: &Body, gone: &[usize], new: &[Face]) -> Res<Vec<Body>> 
     let whole = b.bounds()?;
     let near = gone.iter().filter_map(|i| b.faces().ok()?.get(*i).map(|f| f.bounds)).fold(Aabb3::EMPTY, |a, b| a.union(b));
     let (small, large) = (near.size().norm(), whole.size().norm());
-    let mut last = KernelError::failed(WHAT);
-    for room in [0.1 * small + 1e-3 * large, 2.0 * small + 1e-3 * large, 1.5 * large, 8.0 * large] {
-        if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
-        match within(cx, b, &off, &sheets, &near.inflate(room)) { Ok(v) => return Ok(v), Err(e) => { note("heal", &(room, &e.message)); last = e; } }
+    let mut last: Option<KernelError> = None;
+    // Every face that stays has to be seen in the end. Only a new face may swallow one, such as the wall of a step that
+    // goes level, and only where it cannot be helped.
+    for keep in if new.is_empty() { &[true][..] } else { &[true, false] } {
+        for room in [0.1 * small + 1e-3 * large, 2.0 * small + 1e-3 * large, 1.5 * large, 8.0 * large] {
+            if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
+            match within(cx, b, &off, &sheets, &near.inflate(room), *keep) { Ok(v) => return Ok(v), Err(e) => { note("heal", &(keep, room, &e.message)); if *keep { last = Some(e); } } }
+        }
     }
-    Err(last)
+    Err(last.unwrap_or_else(|| KernelError::failed(WHAT)))
 }
 
-fn within(cx: &Ctx, b: &Body, off: &[bool], sheets: &[Sheet], room: &Aabb3) -> Res<Vec<Body>> {
+fn within(cx: &Ctx, b: &Body, off: &[bool], sheets: &[Sheet], room: &Aabb3, keep: bool) -> Res<Vec<Body>> {
     let n = b.parts.faces.len();
     let wide: Vec<Face> = sheets.iter().map(|s| s.face(room).because("a face around the gap cannot go on")).collect::<Res<_>>()?;
     let mut gf = Splitter::new();
@@ -251,7 +255,7 @@ fn within(cx: &Ctx, b: &Body, off: &[bool], sheets: &[Sheet], room: &Aabb3) -> R
         if full[t] || full[0] { return Err(KernelError::failed(WHAT)); }
         let on: Vec<&Piece> = list.iter().filter(|p| full[p.behind] != full[p.before]).collect();
         let lost: Vec<usize> = (0..n).filter(|i| !off[*i] && !on.iter().any(|p| p.area_of.contains(i))).collect();
-        if !lost.is_empty() {
+        if keep && !lost.is_empty() {
             let more: Vec<usize> = lost.iter().filter_map(|i| (0..list.len()).filter(|k| list[*k].area_of.contains(i) && !held.contains(k)).max_by(|x, y| { let a = |k: &usize| Body::made(list[*k].face.clone(), 0).mass().map_or(0.0, |m| m.area); a(x).total_cmp(&a(y)) })).collect();
             if more.is_empty() { return Err(KernelError::failed("a face beside the gap would vanish").hint("take it away as well, or choose other faces")); }
             held.extend(more);
