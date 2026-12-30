@@ -119,7 +119,9 @@ fn built(sheet: &Body, front: f64, back: f64, by: u32, ties: &[Tie]) -> Res<(Net
     }
     id += more;
     let mut faces: Vec<Face> = sheet.parts.faces.iter().chain(&sheet.parts.faces).cloned().collect();
-    let mut tags: Vec<Tags> = sheet.face_tags.iter().chain(&sheet.face_tags).cloned().collect();
+    // The side that lies further off is new, the other one keeps its marks.
+    let (one, two): (Vec<Tags>, Vec<Tags>) = (sheet.face_tags.clone(), vec![vec![by]; nf]);
+    let mut tags: Vec<Tags> = if back.abs() < front.abs() { two.into_iter().chain(one).collect() } else { one.into_iter().chain(two).collect() };
 
     // The rims with their walls, and which of them end in a corner.
     let mut rims = vec![];
