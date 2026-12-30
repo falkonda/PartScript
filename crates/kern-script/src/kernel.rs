@@ -137,7 +137,10 @@ pub enum Seg3 {
     Line { a: Point3, b: Point3 },
     /// The arc from `a` through `mid` to `b`.
     Arc { a: Point3, mid: Point3, b: Point3 },
+    /// Through all points. It leaves and meets the pieces beside it without a corner.
     Spline(Vec<Point3>),
+    /// Through all points like the spline of a shape: what lies beside it does not change it.
+    Through(Vec<Point3>),
     Nurbs(Nurbs<Point3>),
     /// `frame.to_world([r cos t, r sin t, pitch t / 2pi])` for `t` in `0..=2pi * turns`.
     /// A negative `pitch` runs towards `-frame.z`, which makes a left-hand helix.

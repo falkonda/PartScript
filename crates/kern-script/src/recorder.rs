@@ -123,7 +123,7 @@ fn along(path: &Path) -> Vec<Point3> {
         match s {
             Seg3::Line { a, b } => pts.extend([*a, *b]),
             Seg3::Arc { a, mid, b } => pts.extend([*a, *mid, *b]),
-            Seg3::Spline(p) => pts.extend(p),
+            Seg3::Spline(p) | Seg3::Through(p) => pts.extend(p),
             Seg3::Nurbs(c) => pts.extend(c.points(16)),
             Seg3::Helix { frame, r, pitch, turns, grow } => { let n = (turns.ceil() as usize).clamp(1, 64) * 64; pts.extend((0..=n).map(|i| frame.to_world(crate::kernel::wound(*r, *pitch, *grow, TAU * turns * i as f64 / n as f64)[0]))) }
         }

@@ -116,3 +116,22 @@ fn any_size_and_place() {
         assert!(volume(&w) > 9.0 * r * r * r);
     }
 }
+
+/// The outline of a shape is its very edge, also along a spline, so a wall on it closes with the shape.
+#[test]
+fn an_outline_is_the_edge() {
+    for s in ["poly([-20,0],spline([-10,12],[5,8],[20,0]))", "poly([-20,0],[0,-9],[20,0],spline([5,8],[-10,12],[-20,0]))", "poly([0,0],[30,0],arc([36,8],[30,16]),spline([18,22],[10,9],[0,14]))"] {
+        let solid = area(&format!("b={s}.extrude(7)"));
+        let lid = area(&format!("b={s}.extrude(7).faces(top).surface()"));
+        let wall = area(&format!("b={s}.outline().extrude(7)"));
+        near(wall, solid - 2.0 * lid, 1e-8, s);
+        near(volume(&format!("t={s}.outline().extrude(7)\nb=sew(t,patch(t))")), volume(&format!("b={s}.extrude(7)")), 1e-7, s);
+    }
+}
+
+/// A line that almost turns back where a spline meets it: its length was measured wrongly, and the surface refused.
+#[test]
+fn a_line_that_turns_back() {
+    let a = area("b=path([-20,0],spline([-10,12],[5,8],[20,0]),[-20,0]).extrude(7)");
+    near(area("b=path([-20,0],spline([-10,12],[5,8],[20,0]),[-20,0]).extrude(70)"), 10.0 * a, 1e-9, "ten times as high");
+}
