@@ -68,6 +68,8 @@ pub enum Op {
     Sew(f64),
     /// Fills closed runs of edges and lines. Inputs: a body and its topology for each selector; without one all its open edges count.
     Patch { sels: Vec<Option<Sel<Ids>>>, lines: Vec<Arc<Path>>, smooth: bool, bulge: f64 },
+    /// Straight lines out of edges, or out of all open ones, at an angle to the face beside them or to a direction. Inputs: body, its topology.
+    Ruled { sel: Option<Sel<Ids>>, d: f64, angle: f64, along: Option<Vec3>, other: bool },
     Section(Frame),
     /// What lies on one side of the plane: `above` is the side its normal points to.
     Half { plane: Frame, above: bool },
@@ -181,6 +183,11 @@ impl Op {
                 for s in sels { h.u64(u64::from(s.is_some())); s.iter().for_each(|s| s.feed(h)); }
                 lines.iter().for_each(|p| feed_path(h, p));
             }
+            Op::Ruled { sel, d, angle, along, other } => {
+                h.u64(131).f64(*d).f64(*angle).u64(u64::from(*other)).u64(u64::from(along.is_some())).u64(u64::from(sel.is_some()));
+                along.iter().for_each(|v| feed3(h, *v));
+                sel.iter().for_each(|s| s.feed(h));
+            }
             Op::Load { bytes: _, digest } => { h.u64(10).u128(*digest); }
             Op::Bool(op) => { h.u64(11).u64(*op as u64); }
             Op::Move(t) => { h.u64(12).f64(t.scale()); for v in [Vec3::X, Vec3::Y, Vec3::Z] { feed3(h, t.direction(v)); } feed3(h, t.point(Vec3::ZERO)); }
@@ -244,6 +251,7 @@ impl Op {
             Op::Thicken(..) => "thicken",
             Op::Sew(_) => "sew",
             Op::Patch { .. } => "patch",
+            Op::Ruled { .. } => "ruled",
             Op::Load { .. } => "load",
             Op::Bool(BoolOp::Union) => "union",
             Op::Bool(BoolOp::Difference) => "cut",

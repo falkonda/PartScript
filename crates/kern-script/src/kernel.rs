@@ -344,6 +344,12 @@ pub trait Kernel: Send + Sync {
     /// kink, and `full` says how far it bulges then, 1 being round.
     fn patch(&self, cx: &Ctx, edges: &[(&Self::Body, &[usize])], lines: &[Path], smooth: bool, full: f64) -> KResult<Vec<Self::Body>>;
 
+    /// Straight lines of the length `d` out of every place of some edges, one surface for each run of them. They leave at `angle` to the face
+    /// beside the edge, away from it at 0 and upright on it at a quarter turn, or to the direction `along`. Of the two faces at each
+    /// edge those on the side with the fewest guide the run, or those on the `other`.
+    #[allow(clippy::too_many_arguments)]
+    fn ruled(&self, cx: &Ctx, body: &Self::Body, edges: &[usize], along: Option<Vec3>, d: f64, angle: f64, other: bool) -> KResult<Vec<Self::Body>>;
+
     /// Joins surfaces along edges closer than `gap`. What is closed then comes back solid.
     fn sew(&self, cx: &Ctx, bodies: &[&Self::Body], gap: f64) -> KResult<Vec<Self::Body>>;
 

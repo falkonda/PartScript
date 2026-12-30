@@ -102,6 +102,7 @@ closed path (with holes a list), `shape.surface()` flat. `.thicken(t)` makes a s
 `sew(a,b,...,gap=0.01)` joins them at their edges, and what is closed is solid: `sew(s.outline().extrude(9),s.surface()).thicken(2)` is a tray.
 `.offset(d)` moves one aside, `.extend(d,open edges)` lets it go on (`-d` shorter), `behind,before=b.split(surface)` cuts solids and surfaces.
 `patch(tube.edges(top),smooth=True,bulge=1)` closes a run of open edges or paths, without `smooth` it may have a kink there.
+`ruled(b.edges(top),d,angle=0)` sends lines out of edges: 0 goes on like the face beside them, 90 upright on it, `other=True` the other face, `along=Z` a direction.
 
 **Sketch**, when corners would need solving: draw roughly, then give rules and sizes.
 `s=sketch()`; `a=s.line([x,y],[x,y])` `s.arc(a.end,[mid],[end])` `s.circle(c,r)` `s.rect([x,y],[x,y])`

@@ -11,6 +11,7 @@ mod offset;
 mod parts;
 mod patch;
 mod promises;
+mod ruled;
 mod stock;
 mod sheet;
 mod swell;

@@ -962,6 +962,20 @@ impl<K: Kernel> Eval<'_, K> {
                 if lines.is_empty() && sels.is_empty() { return err(line, "patch needs something to fill", "patch(tube.edges(top)) or patch(path) with a closed path"); }
                 Ok(Value::Body(self.push(line, Op::Patch { sels, lines, smooth, bulge }, from)?))
             }
+            "ruled" => {
+                let d = self.length(line, b, "d")?;
+                let angle = self.num_or(line, b, "angle", 0.0)?;
+                if angle.abs() > 180.0 { return err(line, "the angle is more than a half turn", "0 goes on like the face beside the edge, 90 stands upright on it"); }
+                let led = b.sig.params.iter().zip(&b.vals).any(|(p, v)| p.name == "along" && !matches!(v, None | Some(Value::None)));
+                let along = if led { Some(self.direction(line, b, "along", Vec3::Z)?) } else { None };
+                let other = self.switch(line, b, "other")?;
+                let (sel, from) = match b.take("edges") {
+                    Some(Value::Pick(p)) if p.what == What::Edges => { let (t, s) = self.resolve(line, &p.sel, p.body, What::Edges, &p.text)?; (Some(s), vec![p.body, t]) }
+                    Some(Value::Body(n)) => { let t = self.topo(line, n)?; (None, vec![n, t]) }
+                    v => return err(line, format!("ruled takes edges, not {}", self.what(&v.unwrap_or(Value::None))), "ruled(b.edges(top),10,angle=90)"),
+                };
+                Ok(Value::Body(self.push(line, Op::Ruled { sel, d, angle: angle.to_radians(), along, other }, from)?))
+            }
             "union" => { let rest = std::mem::take(&mut b.rest); self.join(line, rest, "an argument of union") }
             "load" => {
                 let Some(Value::Str(n)) = b.take("name") else { return err(line, "load needs a name", "load(\"motor.step\")") };

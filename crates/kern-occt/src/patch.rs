@@ -32,14 +32,14 @@ const STEPS: usize = 20;
 const CELLS: usize = 90;
 
 /// The face beside an edge.
-struct Beside { skin: Arc<Skin>, edge: Edge, reversed: bool }
+pub(crate) struct Beside { pub skin: Arc<Skin>, pub edge: Edge, pub reversed: bool }
 
 /// An edge of the run, walked backwards if `rev`.
-struct Rim { c: Curve, rev: bool, side: Option<Beside>, /// Lengths from its start to the breaks of the curve.
+pub(crate) struct Rim { pub c: Curve, pub rev: bool, side: Option<Beside>, /// Lengths from its start to the breaks of the curve.
     long: Vec<(f64, f64)> }
 
 impl Rim {
-    fn new(c: Curve, side: Option<Beside>) -> Self { Self { c, rev: false, side, long: vec![] } }
+    pub fn new(c: Curve, side: Option<Beside>) -> Self { Self { c, rev: false, side, long: vec![] } }
     fn measured(mut self) -> Self {
         let mut l = 0.0;
         let b = self.c.breaks();
@@ -91,7 +91,7 @@ fn runs(rims: Vec<Rim>) -> Res<Vec<Vec<Rim>>> {
     Ok(out)
 }
 
-fn turn_back(run: &mut [Rim]) { run.reverse(); for r in run { r.rev = !r.rev; } }
+pub(crate) fn turn_back(run: &mut [Rim]) { run.reverse(); for r in run { r.rev = !r.rev; } }
 
 /// Twice the area that a run goes around, square to it.
 fn around(run: &[Rim]) -> Vec3 {
@@ -176,10 +176,10 @@ impl Chart {
     }
 }
 
-fn curve2(s: fit::Spline) -> Res<HCurve2d> { Ok(Arc::new(Curve2d::BSpline(BSplineCurve2d::new(s.poles.iter().map(|p| Pnt2d::new(p.x, p.y)).collect(), s.knots.at, s.knots.times, fit::DEGREE as i32, false).because(WHAT)?))) }
+pub(crate) fn curve2(s: fit::Spline) -> Res<HCurve2d> { Ok(Arc::new(Curve2d::BSpline(BSplineCurve2d::new(s.poles.iter().map(|p| Pnt2d::new(p.x, p.y)).collect(), s.knots.at, s.knots.times, fit::DEGREE as i32, false).because(WHAT)?))) }
 
 /// The face on a surface inside the run. `flat` lays edge by edge into it.
-fn bounded(run: &[Rim], s: Option<(HSurface, Location)>, on: &Surface2<'_>, tol: f64) -> Res<Face> {
+pub(crate) fn bounded(run: &[Rim], s: Option<(HSurface, Location)>, on: &Surface2<'_>, tol: f64) -> Res<Face> {
     let (s, l) = s.because(WHAT)?;
     let face = Builder.make_face_loc(Some(s.clone()), &l, 1e-7);
     let n = run.len();
@@ -207,7 +207,7 @@ fn bounded(run: &[Rim], s: Option<(HSurface, Location)>, on: &Surface2<'_>, tol:
     Builder.add(face.as_shape(), profile::close(&edges)?.as_shape()).because(WHAT)?;
     Ok(face)
 }
-type Surface2<'a> = Option<&'a dyn Fn(usize) -> Res<HCurve2d>>;
+pub(crate) type Surface2<'a> = Option<&'a dyn Fn(usize) -> Res<HCurve2d>>;
 
 /// The surface around a hole in it, going on over the hole.
 fn healed(run: &[Rim]) -> Option<Face> {

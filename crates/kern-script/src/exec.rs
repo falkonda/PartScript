@@ -170,6 +170,14 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             let v: Vec<(&K::Body, &[usize])> = v.iter().map(|(b, e)| (*b, &e[..])).collect();
             Val::Body(Arc::new(k.patch(cx, &v, &lines.iter().map(|p| (**p).clone()).collect::<Vec<_>>(), *smooth, *bulge)?))
         }
+        Op::Ruled { sel, d, angle, along, other } => {
+            let t = topology(&input[1])?;
+            let hit = match sel { Some(s) => pick(s, t, What::Edges)?, None => (0..t.edges.len()).filter(|e| t.edges[*e].faces[0] == t.edges[*e].faces[1]).collect() };
+            if sel.is_none() && hit.is_empty() { return Err(Fail::op("the body has no open edge", "choose edges, such as ruled(b.edges(top),10)")); }
+            let mut v = vec![];
+            for (b, e) in bodies(&input[0])?.iter().zip(split(t, &hit, What::Edges)) { if !e.is_empty() { v.extend(k.ruled(cx, b, &e, *along, *d, *angle, *other)?); } }
+            Val::Body(Arc::new(v))
+        }
         Op::Section(plane) => {
             let v: Vec<Vec<K::Body>> = body()?.par_iter().map(|b| k.section(cx, b, plane)).collect::<KResult<_>>()?;
             let v: Vec<K::Body> = v.into_iter().flatten().collect();

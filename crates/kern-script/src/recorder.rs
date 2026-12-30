@@ -362,6 +362,15 @@ impl Kernel for Recorder {
             Ok(vec![s])
         })
     }
+    fn ruled(&self, cx: &Ctx, b: &Solid, e: &[usize], along: Option<Vec3>, d: f64, angle: f64, other: bool) -> KResult<Vec<Solid>> {
+        self.op(cx, || {
+            let x = e.iter().map(|i| b.edges[*i].bounds).fold(Aabb3::EMPTY, Aabb3::union).inflate(d);
+            let what = (e, along.map(|v| [v.x, v.y, v.z]), d, angle, other);
+            let mut s = sheet(cx, "ruled", &what, x);
+            s.log = log(cx, "ruled", &what, &[b]);
+            Ok(vec![s])
+        })
+    }
     fn sew(&self, cx: &Ctx, b: &[&Solid], gap: f64) -> KResult<Vec<Solid>> { self.op(cx, || { let x = b.iter().fold(Aabb3::EMPTY, |x, s| x.union(s.bounds)); let mut s = sheet(cx, "sew", gap, x); s.log = log(cx, "sew", gap, b); Ok(vec![s]) }) }
     fn boolean(&self, cx: &Ctx, op: BoolOp, targets: &[&Solid], tools: &[&Solid]) -> KResult<Vec<Solid>> {
         self.op(cx, || {
