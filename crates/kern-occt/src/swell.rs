@@ -230,18 +230,20 @@ impl<'a> Whole<'a> {
 
 /// A smooth run of edges as a radius that changes sees it: where it starts, which way it goes, and how long it is.
 pub struct Course { pub closed: bool, /// In their order along the run.
-    pub edges: Vec<usize>, pub len: f64, parts: Vec<Part> }
+    pub edges: Vec<usize>, pub len: f64, parts: Vec<Part>, inner: bool }
 
 /// A place of a run.
 pub struct Stand { pub at: Vec3, pub along: Vec3, /// Into both faces, square to the edge.
-    pub into: [Vec3; 2] }
+    pub into: [Vec3; 2], /// Halfway between the faces, on the side without material.
+    pub out: Vec3 }
 
 impl Course {
     /// The place at a part of the length, from 0 to 1.
     pub fn at(&self, x: f64) -> Option<Stand> {
         let p = self.parts.iter().find(|p| x <= p.place(p.p[1])).or(self.parts.last())?;
         let s = p.spot(p.find(x).clamp(p.p[0], p.p[1]))?;
-        Some(Stand { at: s.p, along: s.t, into: s.into })
+        let open = (s.into[0] + s.into[1]).normalized().unwrap_or(s.into[0]);
+        Some(Stand { at: s.p, along: s.t, into: s.into, out: if self.inner { open } else { -open } })
     }
 
     /// The part of the length that comes closest to a point.
@@ -259,11 +261,11 @@ impl Course {
 
 /// The smooth runs that edges belong to.
 pub fn courses(b: &Body, edges: &[usize]) -> Res<Vec<Course>> {
-    let w = Whole::of(b)?;
+    let (w, info) = (Whole::of(b)?, b.edges()?);
     let plain = Radius { x: vec![0.0, 1.0], r: vec![1.0; 2], d: vec![0.0; 2], smooth: true };
     runs(b, edges)?.into_iter().map(|r| {
         let parts = parts(&w, &r, &plain).map_err(|e| match e { Stop::Other(e) => e, Stop::Big(m) | Stop::Never(m) => KernelError::failed(m) })?;
-        Ok(Course { closed: r.closed, edges: r.links.iter().map(|l| l.edge).collect(), len: parts.first().map_or(0.0, |p| p.whole), parts })
+        Ok(Course { inner: info[r.links[0].edge].bend == Bend::Concave, closed: r.closed, edges: r.links.iter().map(|l| l.edge).collect(), len: parts.first().map_or(0.0, |p| p.whole), parts })
     }).collect()
 }
 
