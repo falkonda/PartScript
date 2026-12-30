@@ -21,7 +21,7 @@ use occt_classify::brep_class::FaceClassifier;
 use occt_geom::{GeomSurface, HSurface, Surface};
 use occt_gp::Pnt2d;
 use occt_topo::brep::tool as bt;
-use occt_topo::{Edge, Face, Orientation, Shape, ShapeEnum, State};
+use occt_topo::{Builder, Edge, Face, Orientation, Shape, ShapeEnum, State};
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
@@ -128,12 +128,12 @@ impl Net {
 
 const NEVER: f64 = 1e200;
 
-struct Split<'a> { gf: &'a Splitter, /// Pieces that are in the result.
-    on: HashMap<ShapeKey, ()>, /// Pieces of sheets, for the faces they go on from.
+struct Split<'a> { gf: &'a Splitter, /// Pieces that are in the result, and how they stand there.
+    on: HashMap<ShapeKey, Shape>, /// Pieces of sheets, for the faces they go on from.
     more: Vec<(Shape, Vec<Shape>)> }
 impl History for Split<'_> {
     fn modified(&mut self, s: &Shape) -> Vec<Shape> {
-        let mut v: Vec<Shape> = self.gf.modified(s).iter().filter(|x| x.shape_type() != ShapeEnum::Face || self.on.contains_key(&ShapeKey((*x).clone()))).cloned().collect();
+        let mut v: Vec<Shape> = self.gf.modified(s).iter().filter_map(|x| if x.shape_type() == ShapeEnum::Face { self.on.get(&ShapeKey(x.clone())).cloned() } else { Some(x.clone()) }).collect();
         if let Some(m) = self.more.iter().find(|m| m.0.is_same(s)) { for x in &m.1 { if !v.iter().any(|y| y.is_same(x)) { v.push(x.clone()); } } }
         v
     }
@@ -267,17 +267,36 @@ fn within(cx: &Ctx, b: &Body, off: &[bool], sheets: &[Sheet], room: &Aabb3, keep
     Err(KernelError::failed(WHAT))
 }
 
+/// A piece without the cuts that end inside it: a sheet that stops at the edge of the room leaves them behind.
+fn clean(f: &Shape) -> Res<Shape> {
+    let base = f.oriented(Orientation::Forward);
+    let loose = |e: &Shape| matches!(e.orientation(), Orientation::Internal | Orientation::External);
+    let wires = children(&base);
+    if !wires.iter().any(|w| loose(w) || children(&w.oriented(Orientation::Forward)).iter().any(loose)) { return Ok(f.clone()); }
+    let out = base.empty_copied();
+    for w in wires.iter().filter(|w| !loose(w)) {
+        let run: Vec<Shape> = children(&w.oriented(Orientation::Forward)).into_iter().filter(|e| !loose(e)).collect();
+        if run.is_empty() { continue; }
+        let made = w.oriented(Orientation::Forward).empty_copied();
+        for e in &run { Builder.add(&made, e).because(WHAT)?; }
+        made.set_closed(true);
+        Builder.add(&out, &made.oriented(w.orientation())).because(WHAT)?;
+    }
+    Ok(out.oriented(f.orientation()))
+}
+
 fn build(cx: &Ctx, b: &Body, gf: &Splitter, wide: &[Face], sheets: &[Sheet], on: &[&Piece], full: &[bool]) -> Res<Vec<Body>> {
+    let keys: HashMap<ShapeKey, Shape> = on.iter().map(|p| Ok((ShapeKey(p.face.clone()), clean(&p.face)?))).collect::<Res<_>>()?;
+    let face = |p: &Piece| keys[&ShapeKey(p.face.clone())].clone();
     let mut bs = BuilderSolid::new();
-    bs.set_shapes(on.iter().map(|p| p.face.oriented(if full[p.behind] { Orientation::Forward } else { Orientation::Reversed })).collect());
+    bs.set_shapes(on.iter().map(|p| face(p).oriented(if full[p.behind] { Orientation::Forward } else { Orientation::Reversed })).collect());
     bs.perform();
     if bs.has_errors() { note("heal build", bs.report()); return Err(KernelError::failed(WHAT)); }
-    let keys: HashMap<ShapeKey, ()> = on.iter().map(|p| (ShapeKey(p.face.clone()), ())).collect();
     let mut more: Vec<(Shape, Vec<Shape>)> = vec![];
     for (k, s) in sheets.iter().enumerate() {
         let Some(i) = s.of else { continue };
         let _ = &wide[k];
-        more.push((b.parts.faces[i].as_shape().clone(), on.iter().filter(|p| p.sheets.contains(&k) && p.area_of.is_empty()).map(|p| p.face.clone()).collect()));
+        more.push((b.parts.faces[i].as_shape().clone(), on.iter().filter(|p| p.sheets.contains(&k) && p.area_of.is_empty()).map(|p| face(p)).collect()));
     }
     let mut h = Split { gf, on: keys, more };
     let out: Vec<Body> = bs.areas().iter().map(|s| trace(s.clone(), &[b], &mut h, cx.feature)).collect();

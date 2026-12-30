@@ -203,3 +203,15 @@ fn a_face_goes_level_with_another_of_its_body() {
         assert_eq!(Occt.faces(&v2[0]).unwrap().len(), faces);
     }
 }
+
+#[test]
+fn a_boss_goes_level_with_its_neighbour() {
+    for (more, v) in [("cylinder(4,14).at(15,0,20)", 224.0 * PI), ("box(8,8,14).at(15,0,20)", 896.0), ("cylinder(8,14).at(20,10,20)", 896.0 * PI)] {
+        let b = bodies(&format!("b=box(60,40,20)+box(10,10,6).at(-15,0,20)+{more}"), "b").remove(0);
+        let f = Occt.faces(&b).unwrap();
+        let find = |z: f64| f.iter().position(|f| top(f) && (f.bounds.max.z - z).abs() < 1e-6);
+        let low = find(26.0).unwrap();
+        let v2 = Occt.replace(&cx(), &b, &[low], &By::Faces(&b, &[find(34.0).unwrap()]));
+        near(volume(&v2.unwrap_or_else(|e| panic!("{more}: {e:?}"))[0]), 48000.0 + 1400.0 + v, 1e-9, more);
+    }
+}
