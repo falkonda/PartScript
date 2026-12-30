@@ -16,6 +16,8 @@ mod make;
 mod merge;
 mod measure;
 mod miss;
+mod patch;
+mod plate;
 mod profile;
 pub mod show;
 mod skin;
@@ -76,6 +78,7 @@ impl kern_script::Kernel for Occt {
     fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { if b.sheet { skin::offset(cx, b, d) } else { change::offset(cx, b, d) } }
     fn split(&self, cx: &Ctx, b: &Body, by: &By<'_, Body>) -> Res<[Vec<Body>; 2]> { cleave::split(cx, b, by) }
     fn extend(&self, cx: &Ctx, b: &Body, edges: &[usize], d: f64) -> Res<Body> { skin::extend(cx, b, edges, d) }
+    fn patch(&self, cx: &Ctx, edges: &[(&Body, &[usize])], lines: &[Path], smooth: bool, full: f64) -> Res<Vec<Body>> { patch::over(cx, edges, lines, smooth, full) }
     fn remove(&self, cx: &Ctx, b: &Body, f: &[usize]) -> Res<Vec<Body>> { change::remove(cx, b, f) }
     fn replace(&self, cx: &Ctx, b: &Body, f: &[usize], by: &By<'_, Body>) -> Res<Vec<Body>> { change::replace(cx, b, f, by) }
     fn draft(&self, cx: &Ctx, b: &Body, f: &[usize], neutral: &Frame, angle: f64) -> Res<Body> { change::draft(cx, b, f, neutral, angle) }

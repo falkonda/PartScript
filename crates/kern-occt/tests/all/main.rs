@@ -9,6 +9,7 @@ mod known;
 mod mirrored;
 mod offset;
 mod parts;
+mod patch;
 mod promises;
 mod stock;
 mod sheet;

@@ -340,6 +340,10 @@ pub trait Kernel: Send + Sync {
     /// A surface that goes on by `d` beyond some of its open edges, or beyond all of them without `edges`; a negative `d` takes as much away.
     fn extend(&self, cx: &Ctx, body: &Self::Body, edges: &[usize], d: f64) -> KResult<Self::Body>;
 
+    /// Surfaces over closed runs of edges and lines, one for each run. A `smooth` one goes over into the faces beside its edges without a
+    /// kink, and `full` says how far it bulges then, 1 being round.
+    fn patch(&self, cx: &Ctx, edges: &[(&Self::Body, &[usize])], lines: &[Path], smooth: bool, full: f64) -> KResult<Vec<Self::Body>>;
+
     /// Joins surfaces along edges closer than `gap`. What is closed then comes back solid.
     fn sew(&self, cx: &Ctx, bodies: &[&Self::Body], gap: f64) -> KResult<Vec<Self::Body>>;
 

@@ -944,6 +944,24 @@ impl<K: Kernel> Eval<'_, K> {
                 if v.is_empty() { return err(line, "sew needs surfaces", "sew(a, b, c)"); }
                 Ok(Value::Body(self.push(line, Op::Sew(gap), v)?))
             }
+            "patch" => {
+                let smooth = self.switch(line, b, "smooth")?;
+                let bulge = match self.opt_num(line, b, "bulge")? { Some(x) => self.positive(line, x, "bulge")?, None => 1.0 };
+                let (mut lines, mut sels, mut from) = (vec![], vec![], vec![]);
+                let mut todo: Vec<Value> = std::mem::take(&mut b.rest).into_iter().rev().collect();
+                while let Some(v) = todo.pop() {
+                    self.charge(line, 1)?;
+                    match v {
+                        Value::Path(p) => lines.push(p),
+                        Value::List(l) => todo.extend(l.items.iter().rev().cloned()),
+                        Value::Pick(p) if p.what == What::Edges => { let (t, s) = self.resolve(line, &p.sel, p.body, What::Edges, &p.text)?; from.extend([p.body, t]); sels.push(Some(s)); }
+                        Value::Body(n) => { let t = self.topo(line, n)?; from.extend([n, t]); sels.push(None); }
+                        v => return err(line, format!("patch takes edges, surfaces and paths, not {}", self.what(&v)), "patch(tube.edges(top))"),
+                    }
+                }
+                if lines.is_empty() && sels.is_empty() { return err(line, "patch needs something to fill", "patch(tube.edges(top)) or patch(path) with a closed path"); }
+                Ok(Value::Body(self.push(line, Op::Patch { sels, lines, smooth, bulge }, from)?))
+            }
             "union" => { let rest = std::mem::take(&mut b.rest); self.join(line, rest, "an argument of union") }
             "load" => {
                 let Some(Value::Str(n)) = b.take("name") else { return err(line, "load needs a name", "load(\"motor.step\")") };

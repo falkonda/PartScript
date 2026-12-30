@@ -153,6 +153,7 @@ ellipse_arc(center:list,a:list,b:list,end:list) elem
 helix(r:num,pitch:num,turns:num,grow:num=) path
 loft(*shapes:shape|path|list,ruled:bool=) body
 sew(*bodies:body|list,gap:num=) body
+patch(*rims:body|pick|path|list,smooth:bool=,bulge:num=) body
 union(*bodies:body|shape|list) body|shape
 load(name:str,layer:str=) body|shape|list
 table(name:str) list

@@ -66,6 +66,8 @@ pub enum Op {
     Thicken(f64, f64),
     /// Joins surfaces along edges closer than this. All inputs are bodies.
     Sew(f64),
+    /// Fills closed runs of edges and lines. Inputs: a body and its topology for each selector; without one all its open edges count.
+    Patch { sels: Vec<Option<Sel<Ids>>>, lines: Vec<Arc<Path>>, smooth: bool, bulge: f64 },
     Section(Frame),
     /// What lies on one side of the plane: `above` is the side its normal points to.
     Half { plane: Frame, above: bool },
@@ -174,6 +176,11 @@ impl Op {
             Op::Flat(p) => { h.u64(124); feed_profile(h, p); }
             Op::Thicken(a, b) => { h.u64(125).f64(*a).f64(*b); }
             Op::Sew(gap) => { h.u64(126).f64(*gap); }
+            Op::Patch { sels, lines, smooth, bulge } => {
+                h.u64(130).u64(u64::from(*smooth)).f64(*bulge).u64(sels.len() as u64);
+                for s in sels { h.u64(u64::from(s.is_some())); s.iter().for_each(|s| s.feed(h)); }
+                lines.iter().for_each(|p| feed_path(h, p));
+            }
             Op::Load { bytes: _, digest } => { h.u64(10).u128(*digest); }
             Op::Bool(op) => { h.u64(11).u64(*op as u64); }
             Op::Move(t) => { h.u64(12).f64(t.scale()); for v in [Vec3::X, Vec3::Y, Vec3::Z] { feed3(h, t.direction(v)); } feed3(h, t.point(Vec3::ZERO)); }
@@ -236,6 +243,7 @@ impl Op {
             Op::Flat(_) | Op::Take(_) => "surface",
             Op::Thicken(..) => "thicken",
             Op::Sew(_) => "sew",
+            Op::Patch { .. } => "patch",
             Op::Load { .. } => "load",
             Op::Bool(BoolOp::Union) => "union",
             Op::Bool(BoolOp::Difference) => "cut",

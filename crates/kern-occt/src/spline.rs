@@ -7,14 +7,14 @@ use occt_geom::{BSplineSurface, GeomSurface, Surface as OSurface};
 const MOST: usize = 26;
 
 /// The base functions that are not zero at a parameter, and their first and second derivatives.
-pub struct Base { first: usize, f: [f64; MOST], d: [f64; MOST], dd: [f64; MOST] }
+pub struct Base { pub first: usize, pub f: [f64; MOST], pub d: [f64; MOST], pub dd: [f64; MOST] }
 
-/// `over` holds 1 / (length from a knot to the one `j` further on), for `j` from 1 to the degree.
+/// One parameter of a spline surface. `over` holds 1 / (length from a knot to the one `j` further on), for `j` from 1 to the degree.
 #[derive(Debug)]
-struct Axis { p: usize, knots: Vec<f64>, over: Vec<f64>, period: Option<(f64, f64)> }
+pub struct Axis { p: usize, knots: Vec<f64>, over: Vec<f64>, period: Option<(f64, f64)> }
 
 impl Axis {
-    fn new(p: i32, at: &[f64], times: &[i32], period: Option<(f64, f64)>) -> Self {
+    pub fn new(p: i32, at: &[f64], times: &[i32], period: Option<(f64, f64)>) -> Self {
         let (p, knots) = (p as usize, at.iter().zip(times).flat_map(|(k, n)| std::iter::repeat_n(*k, *n as usize)).collect::<Vec<f64>>());
         let over = (1..=p).flat_map(|j| (0..knots.len()).map(move |i| (i, j))).map(|(i, j)| knots.get(i + j).map_or(0.0, |k| 1.0 / (k - knots[i]))).collect();
         Self { p, knots, over, period }
@@ -24,7 +24,7 @@ impl Axis {
     fn over(&self, i: usize, j: usize) -> &[f64] { &self.over[(j - 1) * self.knots.len() + i + 1 - j..][..j] }
 
     /// Beyond the ends the last piece goes on. Second derivatives only if there is `more` to do.
-    fn at(&self, mut t: f64, more: bool) -> Base {
+    pub fn at(&self, mut t: f64, more: bool) -> Base {
         if let Some((a, b)) = self.period && (t < a || t > b) { t = a + (t - a).rem_euclid(b - a); }
         let (p, k) = (self.p, &self.knots[..]);
         let n = k.len() - p - 1;
