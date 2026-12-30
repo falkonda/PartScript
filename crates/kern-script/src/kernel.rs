@@ -335,6 +335,10 @@ pub trait Kernel: Send + Sync {
     fn take(&self, cx: &Ctx, body: &Self::Body, faces: &[usize]) -> KResult<Vec<Self::Body>>;
     /// Makes a surface solid: `front` thick on the side its first face looks to, and `back` on the other.
     fn thicken(&self, cx: &Ctx, body: &Self::Body, front: f64, back: f64) -> KResult<Self::Body>;
+    /// Cuts a body in two with a surface: the parts behind it, and those on the side its faces look to. What it does not touch is on one of them.
+    fn split(&self, cx: &Ctx, body: &Self::Body, by: &By<'_, Self::Body>) -> KResult<[Vec<Self::Body>; 2]>;
+    /// A surface that goes on by `d` beyond some of its open edges, or beyond all of them without `edges`; a negative `d` takes as much away.
+    fn extend(&self, cx: &Ctx, body: &Self::Body, edges: &[usize], d: f64) -> KResult<Self::Body>;
 
     /// Joins surfaces along edges closer than `gap`. What is closed then comes back solid.
     fn sew(&self, cx: &Ctx, bodies: &[&Self::Body], gap: f64) -> KResult<Vec<Self::Body>>;

@@ -259,14 +259,17 @@ impl Skin {
         c.perform(&self.face, &Pnt2d::new(q.x, q.y), 1e-9, false, 0.1).is_ok() && matches!(c.state(), State::In | State::On)
     }
 
-    /// Integral over the face, positions relative to `o`.
-    fn sum(&self, o: Vec3) -> Sum {
+    /// Integral over the face, positions relative to `o`. For a surface the moment is that of its area.
+    fn sum(&self, o: Vec3, sheet: bool) -> Sum {
         let f = |(p, a, b): (Vec3, Vec3, Vec3)| {
             let (p, n) = (p - o, a.cross(b));
             let h = p.dot(n);
-            Sum { area: n.norm(), flux: h, moment: p * h }
+            let a = n.norm();
+            Sum { area: a, flux: h, moment: p * if sheet { a } else { h } }
         };
         let (nu, nv) = self.surf.points();
+        // The area of a free form has a root in it.
+        let (nu, nv) = if sheet && matches!(self.surf.kind, SurfKind::Other) { (24, 24) } else { (nu, nv) };
         let v0 = self.passes.iter().map(|p| (p.at(p.a), p.at(p.b))).find(|(a, b)| (a.y - b.y).abs() < 1e-12 && (a.x - b.x).abs() > 1e-9).map_or(self.uv[2], |p| p.0.y);
         // The points of whole pieces along v serve every u.
         let known: RefCell<HashMap<(u64, u64), Rc<Vec<(Base, f64)>>>> = RefCell::default();
@@ -359,7 +362,8 @@ impl Skin {
                 }
             }
         }
-        if self.turned { out.flux = -out.flux; out.moment = -out.moment; }
+        if self.turned { out.flux = -out.flux; }
+        if if sheet { out.area < 0.0 } else { self.turned } { out.moment = -out.moment; }
         out.area = out.area.abs();
         out
     }
@@ -511,7 +515,7 @@ impl Ready {
         // For a flat face also which of its loops are holes.
         let summed = |i: usize| -> (Sum, Vec<usize>) {
             let s = &skins[i];
-            let (SurfKind::Plane, Some(n)) = (s.surf.kind, s.normal(0.0, 0.0)) else { return (s.sum(o), vec![]) };
+            let (SurfKind::Plane, Some(n)) = (s.surf.kind, s.normal(0.0, 0.0)) else { return (s.sum(o, body.sheet), vec![]) };
             let (ex, base) = (s.surf.at.x, of_face[i].first().and_then(|(e, _)| curves[*e].as_ref()).map_or(s.surf.at.o, |c| c.d0(c.a)));
             let ey = n.cross(ex);
             let mut wires: Vec<(usize, f64, f64, f64)> = vec![];
@@ -702,7 +706,7 @@ mod tests {
             let ring = Circle2d::new(&Ax2d::new(Pnt2d::new(c, d), Dir2d::new(1.0, 0.0).unwrap()), r, true).unwrap();
             let skin = Skin { surf: Surf::of(&face).unwrap(), turned: false, face, passes: vec![Pass { pc: std::sync::Arc::new(Curve2d::Circle(ring)), a: 0.0, b: TAU, reversed: false }], uv: [c - r, c + r, d - r, d + r], rect: false };
             assert!(Strips::new(&skin, skin.surf.fast().unwrap(), d - r, 2 * p + 1).is_some());
-            let (got, a) = (skin.sum(Vec3::ZERO), r * r * std::f64::consts::PI);
+            let (got, a) = (skin.sum(Vec3::ZERO, false), r * r * std::f64::consts::PI);
             let flux = -c * d * a;
             let moment = Vec3::new(-d * (c * c + r * r / 4.0) * a, -c * (d * d + r * r / 4.0) * a, 0.0);
             assert!((got.flux - flux).abs() < 1e-7 * flux.abs(), "{p} {q}: {} {flux}", got.flux);

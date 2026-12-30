@@ -3,7 +3,7 @@ use crate::common::Body;
 use kern_math::{Frame, Vec3};
 use kern_occt::Occt;
 use kern_script::Kernel;
-use kern_script::kernel::{Cancel, Ctx, FaceKind, Format, Part, Path, Seg3};
+use kern_script::kernel::{By, Cancel, Ctx, FaceKind, Format, Part, Path, Seg3};
 use std::f64::consts::{PI, TAU};
 
 fn cx() -> Ctx { Ctx::new(5, Cancel::default()) }
@@ -199,4 +199,124 @@ fn surfaces_are_sewn() {
     sound("dome", &sew(&[&spin(&path(vec![arc(v(20.0, 0.0, 0.0), v(r, 0.0, r), v(0.0, 0.0, 20.0))])), &disc(0.0)], 1e-3).unwrap()[0], 16000.0 / 3.0 * PI);
     assert_eq!(sew(&[&six[0], &six[5]], 1e-3).err().unwrap().message, "no two of the surfaces meet in an edge");
     assert!(sew(&[&six[0], &Occt.sphere(&cx(), &Frame::WORLD, 5.0).unwrap()], 1e-3).err().unwrap().message.contains("number 2 is solid"));
+}
+
+/// The edge whose middle is there.
+fn edge(b: &Body, p: Vec3) -> usize { let e = Occt.edges(b).unwrap(); (0..e.len()).min_by(|i, j| e[*i].mid.dist(p).total_cmp(&e[*j].mid.dist(p))).unwrap() }
+fn bow() -> Body {
+    let c = |z: f64, h: f64| path(vec![Seg3::Spline(vec![v(0.0, 0.0, z), v(10.0, h, z), v(20.0, -3.0, z), v(30.0, 4.0, z)])]);
+    Occt.stretch(&cx(), &[c(0.0, 6.0), c(20.0, 2.0), c(40.0, 5.0)], false).unwrap()
+}
+
+#[test]
+fn a_surface_is_moved_aside() {
+    let o = |b: &Body, d: f64| Occt.offset(&cx(), b, d);
+    // a half pipe, both ways, and an angle whose edge stays sharp
+    let half = Occt.pull(&cx(), &path(vec![arc(v(10.0, 0.0, 0.0), v(0.0, 10.0, 0.0), v(-10.0, 0.0, 0.0))]), v(0.0, 0.0, 20.0)).unwrap();
+    let (a, b) = (o(&half, 2.0).unwrap(), o(&half, -2.0).unwrap());
+    let s = if Occt.mass(&a).unwrap().area > 200.0 * PI { 1.0 } else { -1.0 };
+    is(&a, 20.0 * PI * (10.0 + 2.0 * s), 1);
+    is(&b, 20.0 * PI * (10.0 - 2.0 * s), 1);
+    let l = Occt.pull(&cx(), &lines(&[v(0.0, 0.0, 0.0), v(30.0, 0.0, 0.0), v(30.0, 20.0, 0.0)]), v(0.0, 0.0, 10.0)).unwrap();
+    let (a, b) = (Occt.mass(&o(&l, 3.0).unwrap()).unwrap().area, Occt.mass(&o(&l, -3.0).unwrap()).unwrap().area);
+    assert!((a.max(b) - 560.0).abs() < 1e-6 && (a.min(b) - 440.0).abs() < 1e-6, "{a} {b}");
+    // a dish: a flat round with a wall
+    let d = Occt.spin(&cx(), &lines(&[v(0.0, 0.0, 0.0), v(20.0, 0.0, 0.0), v(20.0, 0.0, 10.0)]), Vec3::ZERO, Vec3::Z, TAU).unwrap();
+    let (a, b) = (Occt.mass(&o(&d, 1.0).unwrap()).unwrap().area, Occt.mass(&o(&d, -1.0).unwrap()).unwrap().area);
+    assert!((a.max(b) - PI * (441.0 + 42.0 * 11.0)).abs() < 1e-6 && (a.min(b) - PI * (361.0 + 38.0 * 9.0)).abs() < 1e-6, "{a} {b}");
+    // a free one: there and back again
+    let f = bow();
+    let there = o(&f, 1.5).unwrap();
+    assert!(Occt.check(&there).unwrap().is_empty());
+    let back = Occt.mass(&o(&there, -1.5).unwrap()).unwrap();
+    let was = Occt.mass(&f).unwrap();
+    assert!((back.area - was.area).abs() < 1e-5 * was.area && back.center.dist(was.center) < 1e-5, "{back:?} {was:?}");
+    let e = o(&half, 10.0 * -s).err().unwrap().message;
+    assert_eq!(e, "a round or pin is used up near [10,0,10]");
+}
+
+#[test]
+fn a_surface_goes_on() {
+    let x = |b: &Body, e: &[usize], d: f64| Occt.extend(&cx(), b, e, d);
+    let l = Occt.pull(&cx(), &lines(&[v(0.0, 0.0, 0.0), v(30.0, 0.0, 0.0)]), v(0.0, 0.0, 10.0)).unwrap();
+    is(&x(&l, &[], 2.0).unwrap(), 34.0 * 14.0, 1);
+    is(&x(&l, &[], -2.0).unwrap(), 26.0 * 6.0, 1);
+    is(&x(&l, &[edge(&l, v(30.0, 0.0, 5.0))], 5.0).unwrap(), 350.0, 1);
+    // around the cylinder and up along it, and the edge between two faces goes along
+    let half = Occt.pull(&cx(), &path(vec![arc(v(10.0, 0.0, 0.0), v(0.0, 10.0, 0.0), v(-10.0, 0.0, 0.0))]), v(0.0, 0.0, 20.0)).unwrap();
+    is(&x(&half, &[edge(&half, v(0.0, 10.0, 20.0))], 5.0).unwrap(), 250.0 * PI, 1);
+    let side = x(&half, &[edge(&half, v(10.0, 0.0, 10.0))], 3.0).unwrap();
+    is(&side, 200.0 * PI + 20.0 * 10.0 * (0.3f64).asin(), 1);
+    let a = Occt.pull(&cx(), &lines(&[v(0.0, 0.0, 0.0), v(30.0, 0.0, 0.0), v(30.0, 20.0, 0.0)]), v(0.0, 0.0, 10.0)).unwrap();
+    is(&x(&a, &[edge(&a, v(15.0, 0.0, 10.0)), edge(&a, v(30.0, 10.0, 10.0))], 4.0).unwrap(), 700.0, 2);
+    // a free one goes on smoothly, and comes back to what it was
+    let f = bow();
+    let was = Occt.mass(&f).unwrap();
+    let far = x(&f, &[edge(&f, v(15.0, 1.0, 40.0))], 6.0).unwrap();
+    assert!(Occt.check(&far).unwrap().is_empty());
+    let m = Occt.mass(&far).unwrap();
+    assert!(m.area > 1.1 * was.area && m.area < 1.3 * was.area, "{} {}", m.area, was.area);
+    let e = edge(&a, v(30.0, 0.0, 5.0));
+    assert_eq!(x(&a, &[e], 2.0).err().unwrap().message, "the edge at [30,0,5] is not open, two faces meet there");
+}
+
+fn parts(b: &Body, by: &By<'_, Body>) -> [Vec<Body>; 2] { Occt.split(&cx(), b, by).unwrap() }
+fn all_of(b: &Body) -> Vec<usize> { (0..Occt.faces(b).unwrap().len()).collect() }
+fn volume(v: &[Body]) -> f64 { v.iter().map(|b| { assert!(Occt.check(b).unwrap().is_empty()); Occt.mass(b).unwrap().volume }).sum() }
+
+#[test]
+fn a_surface_splits_a_solid() {
+    let block = Occt.cuboid(&cx(), &Frame::WORLD, v(40.0, 20.0, 10.0)).unwrap();
+    // an arch over the block, wider than it: behind and before it
+    let arch = Occt.pull(&cx(), &path(vec![arc(v(0.0, -5.0, 0.0), v(20.0, -5.0, 8.0), v(40.0, -5.0, 0.0))]), v(0.0, 30.0, 0.0)).unwrap();
+    let r = (400.0 + 64.0) / 16.0;
+    let half = (20.0f64 / r).asin();
+    let under = 20.0 * (r * r * half - 20.0 * (r - 8.0));
+    let [a, b] = parts(&block, &By::Faces(&arch, &all_of(&arch)));
+    let (a, b) = (volume(&a), volume(&b));
+    assert!((a + b - 8000.0).abs() < 1e-6 && (a - under).abs().min((b - under).abs()) < 1e-6 * under, "{a} {b} {under}");
+    // a step made of two faces, and a plane
+    let step = Occt.pull(&cx(), &lines(&[v(-1.0, -1.0, 4.0), v(15.0, -1.0, 4.0), v(15.0, -1.0, 11.0)]), v(0.0, 22.0, 0.0)).unwrap();
+    let [a, b] = parts(&block, &By::Faces(&step, &all_of(&step)));
+    assert!((volume(&a).min(volume(&b)) - 15.0 * 20.0 * 6.0).abs() < 1e-6 && a.len() + b.len() == 2);
+    let [a, b] = parts(&block, &By::Plane(Frame::WORLD.with_origin(v(0.0, 0.0, 3.0))));
+    assert!((volume(&a) - 2400.0).abs() < 1e-6 && (volume(&b) - 5600.0).abs() < 1e-6);
+    // what lies beside it stays whole, on its side
+    let [a, b] = parts(&block, &By::Plane(Frame::WORLD.with_origin(v(0.0, 0.0, 30.0))));
+    assert!(a.len() == 1 && b.is_empty());
+    // a free one
+    let f = bow();
+    let far = Occt.cuboid(&cx(), &Frame::WORLD.with_origin(v(5.0, -20.0, 5.0)), v(20.0, 40.0, 30.0)).unwrap();
+    let [a, b] = parts(&far, &By::Faces(&f, &all_of(&f)));
+    assert!((volume(&a) + volume(&b) - 24000.0).abs() < 1e-3 && a.len() == 1 && b.len() == 1);
+    let short = Occt.pull(&cx(), &lines(&[v(-1.0, -1.0, 4.0), v(15.0, -1.0, 4.0)]), v(0.0, 22.0, 0.0)).unwrap();
+    let e = Occt.split(&cx(), &block, &By::Faces(&short, &[0])).err().unwrap();
+    assert_eq!(e.message, "the surface ends inside the body near [15,10,4]");
+}
+
+#[test]
+fn a_surface_is_trimmed() {
+    let area = |v: &[Body]| v.iter().map(|b| { assert!(b.sheet && Occt.check(b).unwrap().is_empty()); Occt.mass(b).unwrap().area }).sum::<f64>();
+    // a tube, cut by a plane across it and by one along it
+    let tube = Occt.spin(&cx(), &lines(&[v(10.0, 0.0, 0.0), v(10.0, 0.0, 20.0)]), Vec3::ZERO, Vec3::Z, TAU).unwrap();
+    let [a, b] = parts(&tube, &By::Plane(Frame::WORLD.with_origin(v(0.0, 0.0, 5.0))));
+    assert!((area(&a) - 100.0 * PI).abs() < 1e-6 && (area(&b) - 300.0 * PI).abs() < 1e-6);
+    let [a, b] = parts(&tube, &By::Plane(Frame::new(v(5.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap()));
+    assert!((area(&b) - 400.0 * PI / 3.0).abs() < 1e-6 && (area(&a) - 800.0 * PI / 3.0).abs() < 1e-6);
+    // two pipes that meet: each is cut where it runs into the other
+    let small = Occt.spin(&cx(), &lines(&[v(6.0, 0.0, 0.0), v(6.0, 0.0, 30.0)]), Vec3::ZERO, Vec3::Z, TAU).unwrap();
+    let small = Occt.transform(&cx(), &small, &kern_math::Transform::rotation(Vec3::ZERO, Vec3::Y, PI / 2.0).unwrap(), &[(5, 5)]).unwrap();
+    let small = Occt.transform(&cx(), &small, &kern_math::Transform::translation(v(0.0, 0.0, 10.0)), &[(5, 5)]).unwrap();
+    let [a, b] = parts(&small, &By::Faces(&tube, &[0]));
+    assert_eq!((a.len(), b.len()), (1, 1));
+    let [c, d] = parts(&tube, &By::Faces(&small, &[0]));
+    assert_eq!((c.len(), d.len()), (1, 1));
+    assert!((area(&a) + area(&b) - 360.0 * PI).abs() < 1e-3 && (area(&c) + area(&d) - 400.0 * PI).abs() < 1e-3);
+    // a free one by a plane, and one that ends within
+    let f = bow();
+    let [a, b] = parts(&f, &By::Plane(Frame::new(v(12.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap()));
+    assert!((area(&a) + area(&b) - Occt.mass(&f).unwrap().area).abs() < 1e-3 && a.len() == 1 && b.len() == 1);
+    let l = Occt.pull(&cx(), &lines(&[v(0.0, 0.0, 0.0), v(30.0, 0.0, 0.0)]), v(0.0, 0.0, 10.0)).unwrap();
+    let k = Occt.pull(&cx(), &lines(&[v(15.0, -5.0, -1.0), v(15.0, 5.0, -1.0)]), v(0.0, 0.0, 6.0)).unwrap();
+    assert!(Occt.split(&cx(), &l, &By::Faces(&k, &[0])).err().unwrap().message.starts_with("the surface ends inside"));
 }

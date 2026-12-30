@@ -207,13 +207,14 @@ body|pick|shape|list.chamfer(d:num,*sel:sel,d2:num=,on:sel=) same
 shape|pick.surface() body
 shape.outline() path|list
 body.thicken(t:num,center:bool=) body
+body.extend(d:num,*sel:sel) body
 body|pick.shell(t:num,*sel:sel) body
 body|pick.draft(deg:num,*sel:sel,pull:list=,at:list=) body
 body|pick.remove(*sel:sel) body
 body|pick.replace(by:pick|body|shape,*sel:sel) body
 body|shape|list.offset(d:num) same
 body.section(normal:list,pos:num=) body
-body.split(normal:list,pos:num=) list
+body.split(normal:list|body|pick|shape,pos:num=) list
 body|shape.cut(*tools:body|shape|list) same
 body|shape.union(*bodies:body|shape|list) same
 body|shape.intersect(b:body|shape|list) same

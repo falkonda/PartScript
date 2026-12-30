@@ -3,7 +3,7 @@
 use crate::body::{Body, Parts, all, compound};
 use crate::boolean::{History, sheets, trace};
 use crate::fail::{Explain, Res, guard, note, short};
-use crate::grow::thick::{Way, thick};
+use crate::grow::thick::{Way, likeness, thick};
 use crate::geom::{Curve, ax1, gauss, ovec};
 use crate::merge::merge;
 use crate::profile::Outline;
@@ -180,15 +180,62 @@ pub fn thicken(cx: &Ctx, b: &Body, front: f64, back: f64) -> Res<Body> {
     let t = front + back;
     if t.abs() < 1e-6 { return Err(KernelError::failed("the thickness has to be more than zero")); }
     guard(what, || {
-        let s = shell(&b.parts.faces.iter().map(|f| f.as_shape().clone()).collect::<Vec<_>>(), what)?;
-        let s = compound(all(&s, ShapeEnum::Face))?;
-        let (p, f, e) = (Parts::of(&s), b.parts.face_index(), b.parts.edge_index());
-        let ft = p.faces.iter().map(|x| f.get(x.as_shape()).map(|i| b.face_tags[i].clone()).unwrap_or_else(|| vec![cx.feature])).collect();
-        let et = p.edges.iter().map(|x| e.get(x.edge.as_shape()).map(|i| b.edge_tags[i].clone()).unwrap_or_else(|| vec![cx.feature])).collect();
-        let s = Body::new(s, p, ft, et);
+        let s = one_way(cx, b, what)?;
         let one = |way: Way| { let m = thick(&s, front, back, way, cx.feature).map_err(|e| if e.message.contains("used up") { too_thick() } else { e })?; filled(&s, &m, front, back)?; Ok(merge(m)) };
         one(Way::Near).or_else(|e| one(Way::Other).or_else(|_| one(Way::Lean)).map_err(|_| e))
     })
+}
+
+/// The same surface with all of its faces looking to the side of the first one.
+fn one_way(cx: &Ctx, b: &Body, what: &str) -> Res<Body> {
+    let s = shell(&b.parts.faces.iter().map(|f| f.as_shape().clone()).collect::<Vec<_>>(), what)?;
+    let s = compound(all(&s, ShapeEnum::Face))?;
+    let (p, f, e) = (Parts::of(&s), b.parts.face_index(), b.parts.edge_index());
+    let ft = p.faces.iter().map(|x| f.get(x.as_shape()).map(|i| b.face_tags[i].clone()).unwrap_or_else(|| vec![cx.feature])).collect();
+    let et = p.edges.iter().map(|x| e.get(x.edge.as_shape()).map(|i| b.edge_tags[i].clone()).unwrap_or_else(|| vec![cx.feature])).collect();
+    Ok(Body::new(s, p, ft, et))
+}
+
+/// The likeness of a surface at `d` before it, or behind it if that is negative.
+pub fn offset(cx: &Ctx, b: &Body, d: f64) -> Res<Body> {
+    let what = "the surface cannot be moved that far";
+    if d.abs() < 1e-6 { return Err(KernelError::failed("the offset has to be more than zero")); }
+    guard(what, || alike(cx, b, d, &[], what))
+}
+
+/// The surface goes on by `d` beyond some of its open edges, or beyond all of them without `edges`; a negative `d` takes as much away.
+/// Flat and round faces go on as they are, free ones as they bend at the edge.
+pub fn extend(cx: &Ctx, b: &Body, edges: &[usize], d: f64) -> Res<Body> {
+    let what = "the surface cannot go on that far";
+    if !b.sheet { return Err(KernelError::failed("only a surface can be extended").hint("a face of a solid is moved with .extrude()")); }
+    if d.abs() < 1e-6 { return Err(KernelError::failed("the length has to be more than zero")); }
+    let open: Vec<usize> = (0..b.parts.edges.len()).filter(|i| b.parts.edges[*i].sides.len() == 1).collect();
+    if let Some(e) = edges.iter().find(|e| !open.contains(e)) { let m = b.edges()?.get(*e).map_or(Vec3::ZERO, |e| e.mid); return Err(KernelError::failed(format!("the edge at {} is not open, two faces meet there", say(m))).hint("choose edges at the rim")); }
+    let more: Vec<(usize, f64)> = if edges.is_empty() { &open } else { edges }.iter().map(|e| (*e, d)).collect();
+    if more.is_empty() { return Err(KernelError::failed("the surface has no open edge")); }
+    guard(what, || {
+        // The edges get other numbers when faces are turned.
+        let s = one_way(cx, b, what)?;
+        let at = s.parts.edge_index();
+        let more = more.iter().map(|(e, d)| Ok((at.get(b.edge(*e)?.as_shape()).because(what)?, *d))).collect::<Res<Vec<_>>>()?;
+        let out = alike(cx, &s, 0.0, &more, what)?;
+        let (was, is) = (b.mass()?.area, out.mass()?.area);
+        if (is - was) * d <= 0.0 { note(what, &(was, is)); return Err(KernelError::failed(what)); }
+        Ok(out)
+    })
+}
+
+fn alike(cx: &Ctx, b: &Body, d: f64, more: &[(usize, f64)], what: &str) -> Res<Body> {
+    let s = if more.is_empty() { one_way(cx, b, what)? } else { b.clone() };
+    let one = |way: Way| {
+        let (m, room, [front, back]) = likeness(&s, d, more, way, cx.feature)?;
+        // A rim that is pulled back can take the middle of a face with it.
+        if more.iter().all(|m| m.1 > 0.0) { filled(&s, &room, front, back).map_err(|_| KernelError::failed(what).hint(if more.is_empty() { "it is bent too tightly for that, or would run into itself" } else { "choose a shorter length" }))?; }
+        let bad = crate::ask::check(&m)?;
+        if !bad.is_empty() { note(what, &bad); return Err(KernelError::failed(what)); }
+        Ok(merge(m))
+    };
+    one(Way::Near).or_else(|e| one(Way::Other).or_else(|_| one(Way::Lean)).map_err(|_| e))
 }
 
 fn too_thick() -> KernelError { KernelError::failed("the surface is bent too tightly for this thickness, or would run into itself").hint("make it thinner, or thicken it to the other side") }
