@@ -92,7 +92,7 @@ around shapes or points. `+` `-` `&` as above. `.fillet` `.chamfer` `.offset` wo
 here too, exact and faster than on upright edges of a body; a wall is `s-s.offset(-2)`. Then
 `.extrude(h)` (also `[x,y,z]`, `center=True`, `twist=deg`), `.revolve(deg)` about z with x as radius and y as
 height, `.sweep(path)`, `loft(s,t.at(0,0,9),...,ruled=True)`. Paths: `path([x,y,z],...,r=)`
-`helix(r,pitch,turns)`. Among the points of `poly` and `path`: `arc([mid],[end])`
+`helix(r,pitch,turns)`, with `grow=` radius per turn: cone, or spiral at pitch 0. Among the points of `poly` and `path`: `arc([mid],[end])`
 `arc([end],r=5)` `spline([x,y],...)`, `arc([end])`, which goes on smoothly, and exact:
 `nurbs([x,y],...,degree=3,knots=,weights=)` with the item before as first pole,
 `ellipse_arc([center],[a],[b],[end])` with half axes a, b.
