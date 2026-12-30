@@ -137,3 +137,40 @@ fn strong_weights() {
     }
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+/// Whole curves that come back to where they began, on a round face: a drop cut out of a lying cylinder and out of a ball.
+#[test]
+fn a_drop_on_a_round_face() {
+    // one of three pieces, and one in a single piece, whose ends alone say nothing about it
+    for d in [drop(), Nurbs { degree: 3, knots: vec![0., 0., 0., 0., 1., 1., 1., 1.], poles: vec![p(0., 0.), p(50., -30.), p(50., 30.), p(0., 0.)], weights: vec![] }] {
+    let (n, r, end) = (d.degree, 60.0f64, d.knots[d.knots.len() - 1]);
+    // By Green's theorem along the drop, whose pieces are polynomials: x and x' at a parameter by de Boor.
+    let at = |t: f64| -> (Vec2, Vec2) {
+        let k = (n..d.poles.len()).rev().find(|k| d.knots[*k] <= t).unwrap();
+        let (mut q, mut s): (Vec<Vec2>, Vec<Vec2>) = ((0..=n).map(|i| d.poles[k - n + i]).collect(), vec![Vec2::ZERO; n + 1]);
+        for j in 1..=n { for i in (j..=n).rev() {
+            let (a, b) = (d.knots[i + k - n], d.knots[i + 1 + k - j]);
+            let w = (t - a) / (b - a);
+            s[i] = s[i - 1] * (1.0 - w) + s[i] * w + (q[i] - q[i - 1]) * (1.0 / (b - a));
+            q[i] = q[i - 1] * (1.0 - w) + q[i] * w;
+        } }
+        (q[n], s[n])
+    };
+    let around = |f: &dyn Fn(Vec2) -> f64| -> f64 {
+        let m = 400;
+        (0..3 * m).flat_map(|i| crate::common::GAUSS.map(|(x, w)| (end * (i as f64 + x) / (3 * m) as f64, end * w / (3 * m) as f64))).map(|(t, w)| { let (p, v) = at(t); f(p) * v.y * w }).sum::<f64>().abs()
+    };
+    let prism = up(&flat(vec![Seg2::Nurbs(d.clone())], vec![]), 100.0);
+    let cut = |b: &Body| { let v = Occt.boolean(&cx(5), BoolOp::Intersection, &[b], &[&prism]).unwrap(); assert_eq!(v.len(), 1); v.into_iter().next().unwrap() };
+    // the height over the drop is that of the cylinder at y, whatever x is
+    let lying = Occt.cylinder(&cx(2), &Frame::new(Vec3::X * -100.0, Vec3::X, Vec3::Y).unwrap(), r, 200.0).unwrap();
+    let want = around(&|p| p.x * (r * r - p.y * p.y).sqrt());
+    let b = cut(&lying);
+    volume(&b, want, 1e-7);
+    // the integral of the height of a ball along x, from the plane through its middle
+    let ball = Occt.sphere(&cx(3), &Frame::WORLD, r).unwrap();
+    let want = around(&|p| { let c = r * r - p.y * p.y; 0.5 * (p.x * (c - p.x * p.x).sqrt() + c * (p.x / c.sqrt()).asin()) });
+    let c = cut(&ball);
+    volume(&c, want, 1e-7);
+    }
+}

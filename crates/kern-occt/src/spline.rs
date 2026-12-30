@@ -6,8 +6,8 @@ use occt_geom::{BSplineSurface, GeomSurface, Surface as OSurface};
 /// More than the highest degree of the port.
 const MOST: usize = 26;
 
-/// The base functions that are not zero at a parameter, and their first and second derivatives.
-pub struct Base { first: usize, f: [f64; MOST], d: [f64; MOST], dd: [f64; MOST] }
+/// The base functions that are not zero at a parameter, and their derivatives.
+pub struct Base { first: usize, f: [f64; MOST], d: [f64; MOST] }
 
 /// `over` holds 1 / (length from a knot to the one `j` further on), for `j` from 1 to the degree.
 #[derive(Debug)]
@@ -23,36 +23,39 @@ impl Axis {
     /// `1 / length` for the `j` lengths that `j` knots before and after the piece `i` make.
     fn over(&self, i: usize, j: usize) -> &[f64] { &self.over[(j - 1) * self.knots.len() + i + 1 - j..][..j] }
 
-    /// Beyond the ends the last piece goes on. Second derivatives only if there is `more` to do.
-    fn at(&self, mut t: f64, more: bool) -> Base {
+    /// Beyond the ends the last piece goes on. Second derivatives only if there is room for them.
+    fn at(&self, mut t: f64, mut more: Option<&mut [f64; MOST]>) -> Base {
         if let Some((a, b)) = self.period && (t < a || t > b) { t = a + (t - a).rem_euclid(b - a); }
         let (p, k) = (self.p, &self.knots[..]);
         let n = k.len() - p - 1;
         let mut i = p + k[p + 1..n].partition_point(|x| *x <= t);
         while i > p && k[i] == k[i + 1] { i -= 1; }
         while i + 1 < n && k[i] == k[i + 1] { i += 1; }
-        let mut b = Base { first: i - p, f: [0.0; MOST], d: [0.0; MOST], dd: [0.0; MOST] };
+        let mut b = Base { first: i - p, f: [0.0; MOST], d: [0.0; MOST] };
         let f = &mut b.f;
         f[0] = 1.0;
         for j in 1..=p {
             if j == p { b.d[..p].copy_from_slice(&f[..p]); }
-            if more && j + 1 == p { b.dd[..j].copy_from_slice(&f[..j]); }
+            if let Some(dd) = &mut more && j + 1 == p { dd[..j].copy_from_slice(&f[..j]); }
             let mut left = 0.0;
-            for (((f, lo), hi), over) in f.iter_mut().zip(&k[i + 1 - j..=i]).zip(&k[i + 1..=i + j]).zip(self.over(i, j)) {
-                let x = *f * over;
-                *f = left + (hi - t) * x;
-                left = (t - lo) * x;
+            // (plain loops: this runs a hundred million times for a large file)
+            let (g, lo, hi, over) = (&mut f[..j], &k[i + 1 - j..][..j], &k[i + 1..][..j], self.over(i, j));
+            for r in 0..j {
+                let x = g[r] * over[r];
+                g[r] = left + (hi[r] - t) * x;
+                left = (t - lo[r]) * x;
             }
             f[j] = left;
         }
         // From functions of one degree less to the derivatives of these.
         let slope = |g: &mut [f64; MOST], j: usize| {
             let mut left = 0.0;
-            for (g, over) in g.iter_mut().zip(self.over(i, j)) { let x = j as f64 * *g * over; *g = left - x; left = x; }
+            let (h, over) = (&mut g[..j], self.over(i, j));
+            for r in 0..j { let x = j as f64 * h[r] * over[r]; h[r] = left - x; left = x; }
             g[j] = left;
         };
         slope(&mut b.d, p);
-        if more && p > 1 { slope(&mut b.dd, p - 1); slope(&mut b.dd, p); }
+        if let Some(dd) = more && p > 1 { slope(dd, p - 1); slope(dd, p); }
         b
     }
 }
@@ -96,8 +99,9 @@ impl Fast {
     }
 
     /// Point and both derivatives.
-    pub fn d1(&self, u: f64, v: f64) -> (Vec3, Vec3, Vec3) {
-        let (a, b) = (self.u.at(u, false), self.v.at(v, false));
+    pub fn d1(&self, u: f64, v: f64) -> (Vec3, Vec3, Vec3) { self.d1_at(&self.u.at(u, None), v) }
+    fn d1_at(&self, a: &Base, v: f64) -> (Vec3, Vec3, Vec3) {
+        let b = self.v.at(v, None);
         let (mut s, mut su, mut sv) = ([0.0; 4], [0.0; 4], [0.0; 4]);
         for i in 0..=self.u.p {
             let start = (a.first + i) * self.across + b.first;
@@ -110,13 +114,14 @@ impl Fast {
 
     /// Point, first derivatives by `u` and `v`, and second ones by `u`, both and `v`.
     pub fn d2(&self, u: f64, v: f64) -> [Vec3; 6] {
-        let (a, b) = (self.u.at(u, true), self.v.at(v, true));
+        let (mut udd, mut vdd) = ([0.0; MOST], [0.0; MOST]);
+        let (a, b) = (self.u.at(u, Some(&mut udd)), self.v.at(v, Some(&mut vdd)));
         let mut s = [[0.0; 4]; 6];
         for i in 0..=self.u.p {
             let start = (a.first + i) * self.across + b.first;
             let mut r = [[0.0; 4]; 3];
-            for (((p, f), d), dd) in self.poles[start..=start + self.v.p].iter().zip(&b.f).zip(&b.d).zip(&b.dd) { for x in 0..4 { r[0][x] += p[x] * f; r[1][x] += p[x] * d; r[2][x] += p[x] * dd; } }
-            let (f, d, dd) = (a.f[i], a.d[i], a.dd[i]);
+            for (((p, f), d), dd) in self.poles[start..=start + self.v.p].iter().zip(&b.f).zip(&b.d).zip(&vdd) { for x in 0..4 { r[0][x] += p[x] * f; r[1][x] += p[x] * d; r[2][x] += p[x] * dd; } }
+            let (f, d, dd) = (a.f[i], a.d[i], udd[i]);
             for x in 0..4 { s[0][x] += f * r[0][x]; s[1][x] += d * r[0][x]; s[2][x] += f * r[1][x]; s[3][x] += dd * r[0][x]; s[4][x] += d * r[1][x]; s[5][x] += f * r[2][x]; }
         }
         if !self.rational { return s.map(|s| vec(&s)); }
@@ -128,10 +133,18 @@ impl Fast {
         [p, u, v, (puu - u * (2.0 * wu) - p * wuu) * w, (puv - u * wv - v * wu - p * wuv) * w, (pvv - v * (2.0 * wv) - p * wvv) * w]
     }
 
-    pub fn base(&self, v: f64) -> Base { self.v.at(v, false) }
+    pub fn base(&self, v: f64) -> Base { self.v.at(v, None) }
+
+    fn sum(&self, poles: &[[f64; 8]], b: &Base) -> (Vec3, Vec3, Vec3) {
+        let (mut s, mut sv) = ([0.0; 8], [0.0; 4]);
+        for (i, p) in poles.iter().enumerate() { let (f, d) = (b.f[i], b.d[i]); for x in 0..8 { s[x] += p[x] * f; } for x in 0..4 { sv[x] += p[x] * d; } }
+        self.result(&s[..4], &s[4..], &sv)
+    }
+
+    pub fn short(&self, u: f64) -> Short<'_> { Short { of: self, u: self.u.at(u, None), first: usize::MAX, poles: [[0.0; 8]; MOST] } }
 
     pub fn row(&self, u: f64) -> Row<'_> {
-        let a = self.u.at(u, false);
+        let a = self.u.at(u, None);
         let mut poles = vec![[0.0; 8]; self.across];
         for i in 0..=self.u.p {
             let start = (a.first + i) * self.across;
@@ -141,12 +154,27 @@ impl Fast {
     }
 }
 
-impl Row<'_> {
-    pub fn at(&self, b: &Base) -> (Vec3, Vec3, Vec3) {
-        let (mut s, mut sv) = ([0.0; 8], [0.0; 4]);
-        for ((p, f), d) in self.poles[b.first..=b.first + self.of.v.p].iter().zip(&b.f).zip(&b.d) { for x in 0..8 { s[x] += p[x] * f; } for x in 0..4 { sv[x] += p[x] * d; } }
-        self.of.result(&s[..4], &s[4..], &sv)
+/// The same line, but only the piece of it between two knots.
+pub struct Short<'a> { of: &'a Fast, u: Base, first: usize, poles: [[f64; 8]; MOST] }
+
+impl Short<'_> {
+    pub fn at(&mut self, v: f64) -> (Vec3, Vec3, Vec3) {
+        let b = self.of.v.at(v, None);
+        let n = self.of.v.p + 1;
+        if b.first != self.first {
+            self.first = b.first;
+            self.poles[..n].fill([0.0; 8]);
+            for i in 0..=self.of.u.p {
+                let start = (self.u.first + i) * self.of.across + b.first;
+                for (q, p) in self.poles[..n].iter_mut().zip(&self.of.poles[start..start + n]) { for x in 0..4 { q[x] += self.u.f[i] * p[x]; q[x + 4] += self.u.d[i] * p[x]; } }
+            }
+        }
+        self.of.sum(&self.poles[..n], &b)
     }
+}
+
+impl Row<'_> {
+    pub fn at(&self, b: &Base) -> (Vec3, Vec3, Vec3) { self.of.sum(&self.poles[b.first..=b.first + self.of.v.p], b) }
 }
 
 #[cfg(test)]
@@ -194,7 +222,7 @@ mod tests {
                             assert!(x.dist(r) < 1e-9 * (1.0 + r.norm()), "degrees {p} {q}, periodic {round:?}, open {open}, rational {rational}, knots {ku:?} {mu:?} {kv:?} {mv:?}, at {u} {v}: {x:?} {r:?}");
                         }
                         let row = f.row(u);
-                        for (x, xu, xv) in [(x, xu, xv), row.at(&f.base(v))] {
+                        for (x, xu, xv) in [(x, xu, xv), row.at(&f.base(v)), f.short(u).at(v)] {
                             let off = x.dist(at(&r.p)).max(xu.dist(of_vec(&r.d1u)) / (1.0 + xu.norm())).max(xv.dist(of_vec(&r.d1v)) / (1.0 + xv.norm()));
                             assert!(off < 1e-9, "degrees {p} {q}, periodic {round:?}, open {open}, rational {rational}, at {u} {v}: off by {off}");
                         }

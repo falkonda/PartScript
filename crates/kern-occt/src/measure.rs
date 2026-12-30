@@ -2,12 +2,12 @@
 //!
 //! Volume, area and centroid are integrals over the boundary of every face (Green's
 //! theorem), so they cost one line integral per edge and are exact for elementary faces.
-use crate::body::{Body, Side, all};
+use crate::body::{Body, Side, all, moved_box};
 use crate::fail::{Explain, Res, note};
 use crate::geom::{Curve, CurveKind, Surf, SurfKind, at, coord, gauss};
 use crate::spline::{Base, Fast};
-use kern_math::{Aabb3, Point2, Vec3};
-use kern_script::kernel::{Bend, EdgeInfo, EdgeKind, FaceInfo, FaceKind, Mass, Origin};
+use kern_math::{Aabb3, Point2, Transform, Vec3};
+use kern_script::kernel::{Bend, EdgeInfo, EdgeKind, FaceInfo, FaceKind, KernelError, Mass, Origin};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_gp::Pnt2d;
 use occt_topo::brep::tool as bt;
@@ -17,12 +17,32 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 pub struct Info {
     pub faces: Vec<FaceInfo>,
     pub edges: Vec<EdgeInfo>,
     pub mass: Mass,
     pub bounds: Aabb3,
+}
+
+impl Info {
+    /// The same for `b`, which stands `t` from here and is turned by quarters only.
+    pub fn moved(&self, t: &Transform, b: &Body) -> Self {
+        let (p, d) = (|v: Vec3| t.point(v), |v: Vec3| t.direction(v));
+        let of = |t: &[u32]| (Origin { feature: t[0], role: 0 }, t[1..].to_vec());
+        let faces = self.faces.iter().zip(&b.face_tags).map(|(f, tags)| {
+            let kind = match f.kind { FaceKind::Flat { normal } => FaceKind::Flat { normal: d(normal) }, FaceKind::Cylinder { axis, r } => FaceKind::Cylinder { axis: d(axis), r }, FaceKind::Cone { axis, half_angle } => FaceKind::Cone { axis: d(axis), half_angle }, k => k };
+            let (origin, also) = of(tags);
+            FaceInfo { kind, bounds: moved_box(f.bounds, t), mid: p(f.mid), area: f.area, convex: f.convex, origin, also }
+        }).collect();
+        let edges = self.edges.iter().zip(&b.edge_tags).map(|(e, tags)| {
+            let kind = match e.kind { EdgeKind::Line { dir } => EdgeKind::Line { dir: d(dir) }, EdgeKind::Circle { center, axis, r } => EdgeKind::Circle { center: p(center), axis: d(axis), r }, k => k };
+            let (origin, also) = of(tags);
+            EdgeInfo { kind, bounds: moved_box(e.bounds, t), mid: p(e.mid), origin, also, ..e.clone() }
+        }).collect();
+        Self { faces, edges, mass: Mass { center: p(self.mass.center), ..self.mass }, bounds: moved_box(self.bounds, t) }
+    }
 }
 
 /// Coordinates that only rounding keeps from zero, next to a body of this size.
@@ -43,9 +63,11 @@ struct Pass { pc: HCurve2d, a: f64, b: f64, reversed: bool }
 impl Pass {
     fn at(&self, t: f64) -> Point2 { self.pc.d0(t).map_or(Point2::new(f64::NAN, f64::NAN), |p| Point2::new(p.x(), p.y())) }
     fn line(&self) -> bool { crate::geom::straight(&self.pc) }
+    fn basis(&self) -> &Curve2d { let mut c: &Curve2d = &self.pc; while let Curve2d::Trimmed(t) = c { c = t.basis_curve(); } c }
+    /// That of a spline whose places are polynomials. With weights they are not, and no few points are enough.
+    fn degree(&self) -> Option<usize> { if let Curve2d::BSpline(s) = self.basis() && s.weights_opt().is_none() { Some(s.degree() as usize) } else { None } }
     fn breaks(&self) -> Vec<f64> {
-        let mut c: &Curve2d = &self.pc;
-        while let Curve2d::Trimmed(t) = c { c = t.basis_curve(); }
+        let c = self.basis();
         let mut v = vec![self.a];
         match c {
             Curve2d::BSpline(s) => v.extend(s.knots().iter().copied().filter(|k| *k > self.a + 1e-12 && *k < self.b - 1e-12)),
@@ -54,6 +76,76 @@ impl Pass {
         }
         v.push(self.b);
         v
+    }
+}
+
+/// Integrals along `v` over a surface of many pieces. A curve that runs across it asks for them at thousands of places, and
+/// each time nearly all of it goes over whole pieces. Those are smooth in `u` from one knot to the next, so they are worked
+/// out once at a few places of each such strip, and a polynomial gives them everywhere else.
+struct Strips<'a> { surf: &'a Surf, fast: &'a Fast, us: Vec<f64>, vs: Vec<f64>, zero: usize, n: usize, /** From -1 to 1 in each strip, and the weights in the polynomial. */ places: Vec<(f64, f64)>, made: RefCell<HashMap<usize, Strip>> }
+
+/// How often it was asked for, and then the integrals from `v0` to every knot, for each of its places.
+#[derive(Default)]
+struct Strip { asked: usize, sums: Vec<Vec<Sum>> }
+
+impl<'a> Strips<'a> {
+    fn new(s: &'a Skin, fast: &'a Fast, v0: f64, nu: usize) -> Option<Self> {
+        let [u0, u1, lo, hi] = s.uv;
+        let mut vs = s.surf.v_breaks(lo.min(v0), hi.max(v0));
+        if !vs.contains(&v0) { vs.push(v0); vs.sort_by(f64::total_cmp); }
+        let zero = vs.iter().position(|v| *v == v0)?;
+        let n = (2 * nu + 2).clamp(16, 34);
+        let places = (0..n).map(|j| { let (s, c) = ((2 * j + 1) as f64 * std::f64::consts::PI / (2 * n) as f64).sin_cos(); (c, if j % 2 == 0 { s } else { -s }) }).collect();
+        Some(Self { surf: &s.surf, fast, us: s.surf.u_breaks(u0, u1), vs, zero, n, places, made: RefCell::default() })
+    }
+
+    /// Nothing for whole pieces of a strip that is seldom asked for: there going over them is quicker.
+    fn inner(&self, u: f64, v: f64, nv: usize, f: &impl Fn((Vec3, Vec3, Vec3)) -> Sum) -> Option<Sum> {
+        let i = self.us.partition_point(|x| *x <= u).clamp(1, self.us.len() - 1) - 1;
+        let (a, b) = (self.us[i], self.us[i + 1]);
+        if !(a..=b).contains(&u) { return None; }
+        // The last knot on the way. What is left from there is done for itself.
+        let k = if v >= self.vs[self.zero] { self.vs.partition_point(|x| *x <= v) - 1 } else { self.vs.partition_point(|x| *x < v) };
+        let mut s = Sum::default();
+        if k != self.zero { s = self.whole(i, k, u, nv, f)?; }
+        let (from, sign) = (self.vs[k], if v < self.vs[k] { -1.0 } else { 1.0 });
+        if (v - from).abs() > 1e-15 {
+            // (between two knots there is no other one; only beyond the ends there may be)
+            let inside = v >= self.vs[0] && v <= self.vs[self.vs.len() - 1];
+            let mut line = self.fast.short(u);
+            let mut part = |a: f64, b: f64| { let (m, h) = (0.5 * (a + b), 0.5 * (b - a)); for (x, g) in gauss(nv) { s.add(f(line.at(m + h * x)), g * h * sign); } };
+            if inside { part(from.min(v), from.max(v)); } else { for w in self.surf.v_breaks(from.min(v), from.max(v)).windows(2) { part(w[0], w[1]); } }
+        }
+        Some(s)
+    }
+
+    /// From the start to the knot `k` in the strip `i`.
+    fn whole(&self, i: usize, k: usize, u: f64, nv: usize, f: &impl Fn((Vec3, Vec3, Vec3)) -> Sum) -> Option<Sum> {
+        let (a, b) = (self.us[i], self.us[i + 1]);
+        let mut made = self.made.borrow_mut();
+        let strip = made.entry(i).or_default();
+        strip.asked += 1;
+        if strip.asked <= self.n { return None; }
+        let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
+        if strip.sums.is_empty() {
+            let bases: Vec<Vec<(Base, f64)>> = self.vs.windows(2).map(|w| gauss(nv).iter().map(|(x, g)| (self.fast.base(0.5 * (w[0] + w[1]) + 0.5 * (w[1] - w[0]) * x), g * 0.5 * (w[1] - w[0]))).collect()).collect();
+            strip.sums = (0..self.n).map(|j| {
+                let row = self.fast.row(m + h * self.places[j].0);
+                let mut all = vec![Sum::default()];
+                for l in &bases { let mut s = all[all.len() - 1]; for (b, g) in l { s.add(f(row.at(b)), *g); } all.push(s); }
+                let from = all[self.zero];
+                for s in &mut all { s.add(from, -1.0); }
+                all
+            }).collect();
+        }
+        let (mut s, x) = (Sum::default(), (u - m) / h);
+        let near = (0..self.n).find(|j| (x - self.places[*j].0).abs() < 1e-14);
+        if let Some(j) = near { s = strip.sums[j][k]; } else {
+            let mut all = 0.0;
+            for (j, l) in strip.sums.iter().enumerate() { let (at, w) = self.places[j]; let w = w / (x - at); all += w; s.add(l[k], w); }
+            s = Sum { area: s.area / all, flux: s.flux / all, moment: s.moment / all };
+        }
+        Some(s)
     }
 }
 
@@ -184,10 +276,12 @@ impl Skin {
             if known.borrow().len() < 1024 { known.borrow_mut().insert(key, made.clone()); }
             made
         };
+        let strips = self.surf.fast().and_then(|fast| Strips::new(self, fast, v0, nu));
         // Integral along v from v0.
         let inner = |u: f64, v: f64| {
             let mut s = Sum::default();
             if (v - v0).abs() < 1e-15 { return s; }
+            if let Some(s) = strips.as_ref().and_then(|s| s.inner(u, v, nv, &f)) { return s; }
             let k = self.surf.v_breaks(v0.min(v), v0.max(v));
             let sign = if v < v0 { -1.0 } else { 1.0 };
             if let Some(fast) = self.surf.fast() {
@@ -202,6 +296,9 @@ impl Skin {
             s
         };
         let mut out = Sum::default();
+        let (us, vs) = (self.surf.u_breaks(self.uv[0], self.uv[1]), self.surf.v_breaks(self.uv[2], self.uv[3]));
+        // How much of a piece of the surface lies between two places.
+        let share = |k: &[f64], a: f64, b: f64| { let i = k.partition_point(|x| *x <= 0.5 * (a + b)).clamp(1, k.len() - 1); (a - b).abs() / (k[i] - k[i - 1]).max(1e-300) };
         for p in &self.passes {
             let line = p.line();
             let sign = if p.reversed { 1.0 } else { -1.0 };
@@ -215,27 +312,45 @@ impl Skin {
             } else {
                 // Also where the curve crosses a grid line of the surface.
                 let mut more = vec![];
+                let mut a = p.at(k[0]);
                 for w in k.windows(2) {
-                    let n = 4;
-                    let t: Vec<f64> = (0..=n).map(|i| w[0] + (w[1] - w[0]) * i as f64 / n as f64).collect();
-                    for s in t.windows(2) {
-                        let (a, b) = (p.at(s[0]).x, p.at(s[1]).x);
-                        if (a - b).abs() < 1e-12 { continue; }
-                        let grid = self.surf.u_breaks(a.min(b), a.max(b));
-                        for u in &grid[1..grid.len() - 1] {
-                            let (mut l, mut r) = (s[0], s[1]);
-                            for _ in 0..50 { let m = 0.5 * (l + r); if (p.at(m).x < *u) == (a < b) { l = m } else { r = m } }
-                            more.push(0.5 * (l + r));
+                    let mut b = p.at(w[1]);
+                    let n = if share(&us, a.x, b.x).max(share(&vs, a.y, b.y)) < 0.05 { 1 } else { 4 };
+                    let mut l0 = w[0];
+                    for i in 1..=n {
+                        let r0 = if i == n { w[1] } else { w[0] + (w[1] - w[0]) * i as f64 / n as f64 };
+                        if i < n { b = p.at(r0); } else if n > 1 { b = p.at(w[1]); }
+                        let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+                        let e = 1e-9 * (hi - lo);
+                        if hi - lo >= 1e-12 {
+                            for u in us.iter().skip(us.partition_point(|x| *x <= lo + e)).take_while(|x| **x < hi - e) {
+                                let (mut l, mut r) = (l0, r0);
+                                for _ in 0..50 { let m = 0.5 * (l + r); if (p.at(m).x < *u) == (a.x < b.x) { l = m } else { r = m } }
+                                more.push(0.5 * (l + r));
+                            }
                         }
+                        (l0, a) = (r0, b);
                     }
                 }
                 k.extend(more);
                 k.sort_by(f64::total_cmp);
             }
-            let n = if line { nu } else { nu.max(10) };
+            let full = if line { nu } else { nu.max(10) };
+            let least = p.degree().map(|p| p / 2 + 1);
             for w in k.windows(2) {
                 let (m, h) = (0.5 * (w[0] + w[1]), 0.5 * (w[1] - w[0]));
                 if h <= 0.0 { continue; }
+                // The curves of a file come in hundreds of short pieces. The shorter, the straighter is all that lies along them.
+                let n = match least {
+                    Some(least) if !line => {
+                        // (the ends alone say little: a bow may come back to where it began)
+                        let at = [-1.0, -0.5, 0.0, 0.5, 1.0].map(|x| p.at(m + h * x));
+                        let reach = |k: &[f64], x: [f64; 5]| share(k, x.iter().copied().fold(f64::MAX, f64::min), x.iter().copied().fold(f64::MIN, f64::max));
+                        let r = reach(&us, at.map(|p| p.x)).max(reach(&vs, at.map(|p| p.y)));
+                        (if r < 0.005 { 2 } else if r < 0.03 { 3 } else if r < 0.1 { 4 } else if r < 0.25 { 6 } else { full }).max(least).min(full)
+                    }
+                    _ => full,
+                };
                 for (x, g) in gauss(n) {
                     let Ok(r) = p.pc.d1(m + h * x) else { continue };
                     if r.d1.x() == 0.0 { continue; }
@@ -367,53 +482,83 @@ fn flat_pass(c: &Curve, s: &Side, o: Vec3, ex: Vec3, ey: Vec3, a: &mut f64, mx: 
     }
 }
 
-pub fn measure(body: &Body) -> Res<Info> {
+/// What a body needs to be measured.
+struct Ready { curves: Vec<Option<Curve>>, skins: Vec<Skin>, edge_box: Vec<Aabb3>, /** The edges of every face and which of their sides, so that a face does not search the whole list. */ of_face: Vec<Vec<(usize, usize)>> }
+
+impl Ready {
+    fn new(body: &Body) -> Res<Self> {
+        let parts = &body.parts;
+        let many = parts.faces.len() > MANY;
+        let curve = |e: &crate::body::RealEdge| Curve::of(&e.edge);
+        let curves: Vec<Option<Curve>> = if many { parts.edges.par_iter().map(curve).collect() } else { parts.edges.iter().map(curve).collect() };
+        if curves.iter().any(Option::is_none) { note("measure", &"an edge has no curve"); }
+        let edge_box: Vec<Aabb3> = curves.iter().map(|c| c.as_ref().map_or(Aabb3::EMPTY, Curve::bounds)).collect();
+        let skins: Vec<Skin> = if many { parts.faces.par_iter().map(Skin::of).collect::<Res<_>>()? } else { parts.faces.iter().map(Skin::of).collect::<Res<_>>()? };
+        let mut of_face: Vec<Vec<(usize, usize)>> = vec![vec![]; parts.faces.len()];
+        for (i, e) in parts.edges.iter().enumerate() { for (k, s) in e.sides.iter().enumerate() { of_face[s.face].push((i, k)); } }
+        Ok(Self { curves, skins, edge_box, of_face })
+    }
+
+    /// The integrals over all faces.
+    fn weigh(&self, body: &Body) -> Weight {
+        let Self { curves, skins, edge_box, of_face } = self;
+        let parts = &body.parts;
+        // (any place near the body will do to measure from, but it has to be the same one each time)
+        let around = edge_box.iter().fold(Aabb3::EMPTY, |a, b| a.union(*b));
+        let (o, size) = if around.is_empty() { (Vec3::ZERO, 0.0) } else { (around.center(), around.size().norm()) };
+
+        // For a flat face also which of its loops are holes.
+        let summed = |i: usize| -> (Sum, Vec<usize>) {
+            let s = &skins[i];
+            let (SurfKind::Plane, Some(n)) = (s.surf.kind, s.normal(0.0, 0.0)) else { return (s.sum(o), vec![]) };
+            let (ex, base) = (s.surf.at.x, of_face[i].first().and_then(|(e, _)| curves[*e].as_ref()).map_or(s.surf.at.o, |c| c.d0(c.a)));
+            let ey = n.cross(ex);
+            let mut wires: Vec<(usize, f64, f64, f64)> = vec![];
+            for (e, k) in &of_face[i] {
+                let side = &parts.edges[*e].sides[*k];
+                let w = match wires.iter().position(|w| w.0 == side.wire) { Some(p) => p, None => { wires.push((side.wire, 0.0, 0.0, 0.0)); wires.len() - 1 } };
+                let w = &mut wires[w];
+                if let Some(c) = &curves[*e] { flat_pass(c, side, base, ex, ey, &mut w.1, &mut w.2, &mut w.3); }
+            }
+            let (a, mx, my) = wires.iter().fold((0.0, 0.0, 0.0), |s, w| (s.0 + w.1, s.1 + w.2, s.2 + w.3));
+            let h = (base - o).dot(n);
+            // Position relative to `o`, integrated over the face.
+            let first = (base - o) * a + ex * mx + ey * my;
+            let sum = if body.sheet { Sum { area: a, flux: 0.0, moment: first } } else { Sum { area: a, flux: h * a, moment: first * h } };
+            (sum, wires.iter().filter(|w| w.1 < 0.0).map(|w| w.0).collect())
+        };
+        let sums: Vec<(Sum, Vec<usize>)> = if skins.len() > MANY { (0..skins.len()).into_par_iter().with_max_len(1).map(summed).collect() } else { (0..skins.len()).map(summed).collect() };
+
+        let mut total = Sum::default();
+        sums.iter().for_each(|s| total.add(s.0, 1.0));
+        let volume = if body.sheet { 0.0 } else { total.flux / 3.0 };
+        let center = if body.sheet { o + total.moment / total.area } else { o + total.moment / (4.0 * volume) };
+        let mass = Mass { volume, area: total.area, center: if center.is_finite() { tidy(center, size) } else { o } };
+        Weight { mass, faces: sums.into_iter().map(|(s, holes)| (s.area, holes)).collect() }
+    }
+}
+
+/// From so many faces on, a body is measured on all cores.
+const MANY: usize = 48;
+
+/// Volume, area and centre of a body, and of every face its area and which of its loops are holes.
+pub struct Weight { pub mass: Mass, faces: Vec<(f64, Vec<usize>)> }
+
+/// Volume, area and centre alone. Boxes, curvatures and how faces meet take about as long again.
+pub fn weigh(body: &Body) -> Res<Weight> { Ok(Ready::new(body)?.weigh(body)) }
+
+/// Everything. `weight` may be known already.
+pub fn measure(body: &Body, weight: &OnceLock<Res<Weight>>) -> Res<Info> {
     let parts = &body.parts;
-    let many = parts.faces.len() > 48;
-    let curve = |e: &crate::body::RealEdge| Curve::of(&e.edge);
-    let curves: Vec<Option<Curve>> = if many { parts.edges.par_iter().map(curve).collect() } else { parts.edges.iter().map(curve).collect() };
-    if curves.iter().any(Option::is_none) { note("measure", &"an edge has no curve"); }
-    let edge_box: Vec<Aabb3> = curves.iter().map(|c| c.as_ref().map_or(Aabb3::EMPTY, Curve::bounds)).collect();
-    let skins: Vec<Skin> = if many { parts.faces.par_iter().map(Skin::of).collect::<Res<_>>()? } else { parts.faces.iter().map(Skin::of).collect::<Res<_>>()? };
-
-    // Edges of every face, so that a face does not search the whole list.
-    let mut of_face: Vec<Vec<(usize, usize)>> = vec![vec![]; parts.faces.len()];
-    for (i, e) in parts.edges.iter().enumerate() { for (k, s) in e.sides.iter().enumerate() { of_face[s.face].push((i, k)); } }
-
+    let many = parts.faces.len() > MANY;
+    let ready = Ready::new(body)?;
+    let weight = weight.get_or_init(|| Ok(ready.weigh(body))).as_ref().map_err(KernelError::clone)?;
+    let Ready { curves, skins, edge_box, of_face } = &ready;
     let boxed = |i: usize| skins[i].bounds(of_face[i].iter().fold(Aabb3::EMPTY, |b, (e, _)| b.union(edge_box[*e])));
     let face_box: Vec<Aabb3> = if many { (0..skins.len()).into_par_iter().map(boxed).collect() } else { (0..skins.len()).map(boxed).collect() };
     let bounds = face_box.iter().fold(Aabb3::EMPTY, |a, b| a.union(*b));
-    let o = if bounds.is_empty() { Vec3::ZERO } else { bounds.center() };
     let size = if bounds.is_empty() { 0.0 } else { bounds.size().norm() };
     let bounds = tidy_box(bounds, size);
-
-    // For a flat face also which of its loops are holes.
-    let summed = |i: usize| -> (Sum, Vec<usize>) {
-        let s = &skins[i];
-        let (SurfKind::Plane, Some(n)) = (s.surf.kind, s.normal(0.0, 0.0)) else { return (s.sum(o), vec![]) };
-        let (ex, base) = (s.surf.at.x, of_face[i].first().and_then(|(e, _)| curves[*e].as_ref()).map_or(s.surf.at.o, |c| c.d0(c.a)));
-        let ey = n.cross(ex);
-        let mut wires: Vec<(usize, f64, f64, f64)> = vec![];
-        for (e, k) in &of_face[i] {
-            let side = &parts.edges[*e].sides[*k];
-            let w = match wires.iter().position(|w| w.0 == side.wire) { Some(p) => p, None => { wires.push((side.wire, 0.0, 0.0, 0.0)); wires.len() - 1 } };
-            let w = &mut wires[w];
-            if let Some(c) = &curves[*e] { flat_pass(c, side, base, ex, ey, &mut w.1, &mut w.2, &mut w.3); }
-        }
-        let (a, mx, my) = wires.iter().fold((0.0, 0.0, 0.0), |s, w| (s.0 + w.1, s.1 + w.2, s.2 + w.3));
-        let h = (base - o).dot(n);
-        // Position relative to `o`, integrated over the face.
-        let first = (base - o) * a + ex * mx + ey * my;
-        let sum = if body.sheet { Sum { area: a, flux: 0.0, moment: first } } else { Sum { area: a, flux: h * a, moment: first * h } };
-        (sum, wires.iter().filter(|w| w.1 < 0.0).map(|w| w.0).collect())
-    };
-    let sums: Vec<(Sum, Vec<usize>)> = if many { (0..skins.len()).into_par_iter().map(summed).collect() } else { (0..skins.len()).map(summed).collect() };
-
-    let mut total = Sum::default();
-    sums.iter().for_each(|s| total.add(s.0, 1.0));
-    let volume = if body.sheet { 0.0 } else { total.flux / 3.0 };
-    let center = if body.sheet { o + total.moment / total.area } else { o + total.moment / (4.0 * volume) };
-    let mass = Mass { volume, area: total.area, center: if center.is_finite() { tidy(center, size) } else { o } };
 
     let origin = |t: &[u32]| (Origin { feature: t[0], role: 0 }, t[1..].to_vec());
     let faces = skins.iter().enumerate().map(|(i, s)| {
@@ -424,14 +569,14 @@ pub fn measure(body: &Body) -> Res<Info> {
             mid = mid - normal * (mid - on).dot(normal);
         }
         let (origin, also) = origin(&body.face_tags[i]);
-        FaceInfo { kind, bounds: tidy_box(b, size), mid: tidy(mid, size), area: sums[i].0.area, convex: if matches!(kind, FaceKind::Flat { .. }) { None } else { s.convex() }, origin, also }
+        FaceInfo { kind, bounds: tidy_box(b, size), mid: tidy(mid, size), area: weight.faces[i].0, convex: if matches!(kind, FaceKind::Flat { .. }) { None } else { s.convex() }, origin, also }
     }).collect();
 
     let edge = |i: usize| -> EdgeInfo {
         let e = &parts.edges[i];
         let (origin, also) = origin(&body.edge_tags[i]);
         let sides = [e.sides.first().map_or(0, |s| s.face), e.sides.get(1).or(e.sides.first()).map_or(0, |s| s.face)];
-        let inner = e.sides.iter().any(|s| sums[s.face].1.contains(&s.wire));
+        let inner = e.sides.iter().any(|s| weight.faces[s.face].1.contains(&s.wire));
         let Some(c) = &curves[i] else { return EdgeInfo { kind: EdgeKind::Other, bounds: edge_box[i], len: 0.0, mid: edge_box[i].center(), bend: Bend::Smooth, inner, faces: sides, origin, also } };
         let kind = match c.kind {
             CurveKind::Line { d, .. } => EdgeKind::Line { dir: d },
@@ -439,10 +584,10 @@ pub fn measure(body: &Body) -> Res<Info> {
             _ => EdgeKind::Other,
         };
         let mid = match c.kind { CurveKind::Circle { at, .. } if c.is_full() => at.o, _ => c.d0(c.half()) };
-        EdgeInfo { kind, bounds: tidy_box(edge_box[i], size), len: c.length(), mid: tidy(mid, size), bend: bend(e, c, &skins), inner, faces: sides, origin, also }
+        EdgeInfo { kind, bounds: tidy_box(edge_box[i], size), len: c.length(), mid: tidy(mid, size), bend: bend(e, c, skins), inner, faces: sides, origin, also }
     };
     let edges = if many { (0..parts.edges.len()).into_par_iter().map(edge).collect() } else { (0..parts.edges.len()).map(edge).collect() };
-    Ok(Info { faces, edges, mass, bounds })
+    Ok(Info { faces, edges, mass: weight.mass, bounds })
 }
 
 fn bend(e: &crate::body::RealEdge, c: &Curve, skins: &[Skin]) -> Bend {
@@ -463,6 +608,26 @@ fn bend(e: &crate::body::RealEdge, c: &Curve, skins: &[Skin]) -> Bend {
         if x.abs() > most.abs() { most = x; }
     }
     if most.abs() < limit { Bend::Smooth } else if most < 0.0 { Bend::Convex } else { Bend::Concave }
+}
+
+/// Which edges are smooth, without measuring anything else.
+pub fn smooth(body: &Body) -> Res<Vec<bool>> {
+    if let Some(i) = body.known() { return Ok(i.edges.iter().map(|e| e.bend == Bend::Smooth).collect()); }
+    let skins: Vec<Skin> = body.parts.faces.par_iter().map(Skin::of).collect::<Res<_>>()?;
+    Ok(body.parts.edges.par_iter().map(|e| Curve::of(&e.edge).is_none_or(|c| bend(e, &c, &skins) == Bend::Smooth)).collect())
+}
+
+/// A box about as large as the body, found from its edges and the round faces between them.
+pub fn rough_box(body: &Body) -> Aabb3 {
+    let mut b = Aabb3::EMPTY;
+    for e in &body.parts.edges { if let Some(c) = Curve::of(&e.edge) { for i in 0..=8 { let p = c.d0(c.a + (c.b - c.a) * i as f64 / 8.0); if p.is_finite() { b = b.include(p); } } } }
+    for f in &body.parts.faces {
+        let Ok(s) = Surf::of(f) else { continue };
+        let r = match s.kind { SurfKind::Sphere { r } => r, SurfKind::Torus { major, minor } => major.abs() + minor, _ => continue };
+        // a small piece of a large ball says little about it
+        if b.is_empty() || r < 0.5 * b.size().norm() { let r = Vec3::new(r, r, r); b = b.include(s.at.o - r).include(s.at.o + r); }
+    }
+    b
 }
 
 /// Edges that go on smoothly from the chosen ones, between the same faces or faces that go over
@@ -512,3 +677,35 @@ pub fn onwards(body: &Body, chosen: &[usize]) -> Res<Vec<(usize, usize, [(usize,
 
 /// True if the port sees the surface as one of its elementary kinds.
 pub fn elementary(f: &Face) -> bool { Surf::of(f).is_ok_and(|s| !matches!(s.kind, SurfKind::Other)) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use occt_geom::{BSplineSurface, Surface as OSurface, geom2d::Circle2d};
+    use occt_gp::{Ax2d, Dir2d, Pnt};
+
+    /// The surface z = u v in many pieces, inside of a circle, has integrals that can be written down.
+    #[test]
+    fn a_round_piece_of_a_surface_with_many_knots() {
+        for (p, q, n) in [(3, 3, 30), (2, 5, 12), (1, 3, 40)] {
+            let knots = |n: usize| -> Vec<f64> { (0..=n).map(|i| { let x = i as f64 / n as f64; 10.0 * x + 0.1 * (9.0 * x).sin() * x * (1.0 - x) }).collect() };
+            let (ku, kv) = (knots(n), knots(n + 3));
+            let times = |p: i32, n: usize| -> Vec<i32> { (0..=n).map(|i| if i == 0 || i == n { p + 1 } else { 1 }).collect() };
+            // where a pole stands that makes the surface follow its own parameters
+            let places = |p: usize, k: &[f64]| -> Vec<f64> { let all: Vec<f64> = std::iter::repeat_n(k[0], p).chain(k.iter().copied()).chain(std::iter::repeat_n(k[k.len() - 1], p)).collect(); (0..k.len() + p - 1).map(|i| all[i + 1..=i + p].iter().sum::<f64>() / p as f64).collect() };
+            let (gu, gv) = (places(p, &ku), places(q, &kv));
+            let poles: Vec<Pnt> = gu.iter().flat_map(|u| gv.iter().map(move |v| Pnt::new(*u, *v, u * v))).collect();
+            let s = BSplineSurface::new(&poles, gv.len(), &ku, &kv, &times(p as i32, n), &times(q as i32, n + 3), p as i32, q as i32, false, false).unwrap();
+            let face = occt_topo::Builder.make_face(Some(std::sync::Arc::new(OSurface::BSpline(s))), 1e-7);
+            let (c, d, r) = (4.3, 5.1, 3.7);
+            let ring = Circle2d::new(&Ax2d::new(Pnt2d::new(c, d), Dir2d::new(1.0, 0.0).unwrap()), r, true).unwrap();
+            let skin = Skin { surf: Surf::of(&face).unwrap(), turned: false, face, passes: vec![Pass { pc: std::sync::Arc::new(Curve2d::Circle(ring)), a: 0.0, b: TAU, reversed: false }], uv: [c - r, c + r, d - r, d + r], rect: false };
+            assert!(Strips::new(&skin, skin.surf.fast().unwrap(), d - r, 2 * p + 1).is_some());
+            let (got, a) = (skin.sum(Vec3::ZERO), r * r * std::f64::consts::PI);
+            let flux = -c * d * a;
+            let moment = Vec3::new(-d * (c * c + r * r / 4.0) * a, -c * (d * d + r * r / 4.0) * a, 0.0);
+            assert!((got.flux - flux).abs() < 1e-7 * flux.abs(), "{p} {q}: {} {flux}", got.flux);
+            assert!((got.moment.x - moment.x).abs() < 1e-7 * moment.x.abs() && (got.moment.y - moment.y).abs() < 1e-7 * moment.y.abs(), "{p} {q}: {:?} {moment:?}", got.moment);
+        }
+    }
+}
