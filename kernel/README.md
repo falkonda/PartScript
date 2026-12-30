@@ -33,6 +33,8 @@ repairs. On that revision [brep-conformance](https://github.com/springcraft-ai/b
 | `0030` | read each part of a STEP file in the units that it names: one screw in inches made a whole engine 25.4 times too large |
 | `0031` | read large STEP files in a third of the time, end edges rightly where a side of a surface is a single point, and keep faces with an edge shorter than the file is exact |
 | `0032` | join and cut two solids that share a round hole: its seam got one of its two curves twice, and the result was wrong or none |
+| `0033` | triangles for large assemblies in two thirds of the time, the same to the last bit |
+| `0034` | hand out every shape of a STEP file as soon as it is built, so that it can be shown while the rest is being read |
 
 `setup.sh` fetches the public revision into `.kernel` (about 30 MB), applies the patches in order and
 compares the result with `expected-tree`, the git tree that was tested. `[patch]` in `Cargo.toml`

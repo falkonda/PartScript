@@ -209,3 +209,24 @@ fn reading_tells_how_far_it_is_and_can_be_stopped() {
     let e = kern_occt::file::read(&Ctx::new(0, stop), text.as_bytes(), &|_, _| {}).err().unwrap();
     assert_eq!(e.kind, ErrorKind::Cancelled);
 }
+
+#[test]
+fn bodies_are_seen_while_the_file_is_read() {
+    use kern_math::{Aabb3, Transform};
+    use kern_occt::{Body, file::Eyes};
+    use std::sync::Mutex;
+    #[derive(Default)]
+    struct Look { all: Mutex<Option<(Aabb3, usize)>>, met: Mutex<Vec<(usize, u64)>> }
+    impl Eyes for Look {
+        fn begins(&self, reach: Aabb3, faces: usize) { *self.all.lock().unwrap() = Some((reach, faces)); }
+        fn ready(&self, body: &Body, places: &[(usize, Transform)]) { self.met.lock().unwrap().extend(places.iter().map(|p| { assert_eq!(p.1, Transform::IDENTITY); (p.0, body.id()) })); }
+    }
+    let look = Look::default();
+    let r = kern_occt::file::read(&kern_script::kernel::Ctx::new(0, Default::default()), three().as_bytes(), &look).unwrap();
+    let (reach, faces) = look.all.into_inner().unwrap().unwrap();
+    // a ball has no corners but its poles
+    assert!(faces == 13 && (reach.size().x - 40.5).abs() < 5.0 && reach.size().z > 4.9, "{faces} {reach:?}");
+    let mut met = look.met.into_inner().unwrap();
+    met.sort_unstable();
+    assert_eq!(met, r.pieces.iter().map(|p| (p.nth, p.body.id())).collect::<Vec<_>>());
+}

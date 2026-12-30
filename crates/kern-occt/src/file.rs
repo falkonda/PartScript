@@ -1,10 +1,13 @@
 //! Everything a STEP file of another program holds: solids and surfaces, large assemblies too, and what of it could not be read.
 use crate::body::{Body, all, compound};
 use crate::fail::{Explain, Res, guard, note};
+use crate::geom::motion;
+use kern_math::{Aabb3, Transform};
 use kern_script::kernel::{Ctx, KernelError};
 use occt_topo::{Orientation, Shape, ShapeEnum};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, OnceLock};
 
 /// A solid or a surface, where it stands in the file's assembly.
 pub struct Piece {
@@ -27,16 +30,65 @@ pub struct Lost {
 #[derive(Default)]
 pub struct Brought { pub pieces: Vec<Piece>, pub lost: Vec<Lost> }
 
-/// `heard` is told how many shapes are ready, and of how many, from any thread. Stops when `cx` is cancelled.
-pub fn read(cx: &Ctx, bytes: &[u8], heard: &(dyn Fn(usize, usize) + Sync)) -> Res<Brought> {
+/// Looks on while a file is read, from any thread.
+pub trait Eyes: Sync {
+    /// So many shapes are ready, of so many.
+    fn heard(&self, _done: usize, _of: usize) {}
+    /// Comes once, before anything is there: about where all of it will be, and how many faces it will have.
+    fn begins(&self, _reach: Aabb3, _faces: usize) {}
+    /// A body is there, the very one that comes in [`Brought`] later. The places are those it stands in, each with its
+    /// [`Piece::nth`] and the way from this body to it. What is done here is done on many cores at once.
+    fn ready(&self, _body: &Body, _places: &[(usize, Transform)]) {}
+}
+impl<F: Fn(usize, usize) + Sync> Eyes for F { fn heard(&self, done: usize, of: usize) { self(done, of); } }
+
+/// Makes a body of every shape as soon as it is there.
+struct Early<'a> {
+    cx: &'a Ctx, eyes: &'a dyn Eyes,
+    /// The number of each solid and surface, solids first.
+    no: OnceLock<Vec<usize>>,
+    /// The bodies by the place in the file where each stands first.
+    made: Mutex<HashMap<usize, Body>>,
+}
+impl occt_io::StepEyes for Early<'_> {
+    fn heard(&self, done: usize, of: usize) -> bool { self.eyes.heard(done, of); !self.cx.cancel.is_cancelled() }
+    fn begins(&self, all: &occt_io::StepOutlook) {
+        let firm = all.solid.iter().filter(|s| **s).count();
+        let mut next = [firm, 0];
+        let no = all.solid.iter().map(|s| { let n = &mut next[usize::from(*s)]; *n += 1; *n - 1 }).collect();
+        // (a file without places is gone through a second time in another way)
+        let _ = self.no.set(no);
+        if let Some(b) = all.reach { self.eyes.begins(Aabb3::from_points(b.map(|p| kern_math::Vec3::new(p.x(), p.y(), p.z()))), all.faces); }
+    }
+    fn ready(&self, shapes: &[Shape], places: &[occt_io::StepPlace]) {
+        // a surface in several pieces is put together later
+        let ([shape], [first, ..], false) = (shapes, places, self.cx.cancel.is_cancelled()) else { return };
+        let done = guard("a body cannot be read", || {
+            let mut shape = shape.clone();
+            if !first.at.is_identity() { shape.move_(&first.at); }
+            let body = Body::made(shape, self.cx.feature);
+            if let Ok(mut m) = self.made.lock() { m.insert(first.nth, body.clone()); }
+            let (home, no) = (first.at.inverted(), self.no.get());
+            let places: Vec<(usize, Transform)> = places.iter().filter_map(|p| Some((*no?.get(p.nth)?, motion(&p.at.multiplied(&home))?))).collect();
+            self.eyes.ready(&body, &places);
+            Ok(())
+        });
+        if let Err(e) = done { note("step", &e.message); }
+    }
+}
+
+/// `eyes` see how far it is, and every body as soon as it is there. Stops when `cx` is cancelled.
+pub fn read(cx: &Ctx, bytes: &[u8], eyes: &dyn Eyes) -> Res<Brought> {
     let what = "the STEP file cannot be read";
     guard(what, || {
-        let r = match occt_io::read_step_with(bytes, &|done, of| { heard(done, of); !cx.cancel.is_cancelled() }) {
+        let early = Early { cx, eyes, no: OnceLock::new(), made: Mutex::default() };
+        let r = match occt_io::read_step_seen(bytes, &early) {
             Err(occt_io::IoError::Stopped) => return Err(KernelError::cancelled()),
             // there is something in it, but nothing with a shape: that is for others to say
             Err(occt_io::IoError::EmptyShape(e)) => { note("step", &e); return Ok(Brought::default()); }
             r => r.because(what)?,
         };
+        let early = early.made.into_inner().unwrap_or_default();
         for w in &r.warnings { note("step", w); }
         // solids are counted first: what was called after its number before surfaces were read keeps its name
         let kinds: BTreeMap<usize, bool> = r.pieces.iter().map(|p| (p.nth, p.solid)).chain(r.lost.iter().map(|l| (l.nth, l.solid))).collect();
@@ -45,6 +97,7 @@ pub fn read(cx: &Ctx, bytes: &[u8], heard: &(dyn Fn(usize, usize) + Sync)) -> Re
         // a surface may come in several pieces
         let mut shapes: BTreeMap<usize, (bool, Vec<Shape>)> = BTreeMap::new();
         for p in r.pieces { shapes.entry(no[&p.nth]).or_insert((p.solid, vec![])).1.push(p.shape); }
+        let early: HashMap<usize, Body> = early.into_iter().filter_map(|(nth, b)| Some((*no.get(&nth)?, b))).collect();
         let mut lost: Vec<Lost> = r.lost.iter().map(|l| Lost { nth: no[&l.nth], solid: l.solid, faces: l.why.is_none().then_some(l.faces) }).collect();
         // Equal parts, such as the screws of an assembly, are looked at once. The others only stand elsewhere.
         let mut alike: BTreeMap<(usize, bool), Vec<(usize, bool, Vec<Shape>)>> = BTreeMap::new();
@@ -59,7 +112,7 @@ pub fn read(cx: &Ctx, bytes: &[u8], heard: &(dyn Fn(usize, usize) + Sync)) -> Re
                 let shape = if v.len() == 1 { v.remove(0) } else { compound(v)? };
                 if let Some(b) = &first { return Ok(Body::like(b, shape, cx.feature)); }
                 // (the reader has turned solids that are inside out already; measuring them exactly here would take longer than all the rest)
-                let b = Body::made(shape, cx.feature);
+                let b = match early.get(&nth) { Some(b) if b.shape.is_equal(&shape) => b.clone(), _ => Body::made(shape, cx.feature) };
                 first = Some(b.clone());
                 Ok(b)
             }))).collect::<Vec<_>>()
@@ -75,11 +128,11 @@ pub fn read(cx: &Ctx, bytes: &[u8], heard: &(dyn Fn(usize, usize) + Sync)) -> Re
 }
 
 /// The solids alone, for scripts. What is left out is told.
-pub fn solids(cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> { Ok(numbered(cx, bytes, &|_, _| {})?.into_iter().map(|p| p.body).collect()) }
+pub fn solids(cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> { Ok(numbered(cx, bytes, &|_: usize, _: usize| {})?.into_iter().map(|p| p.body).collect()) }
 
-/// The same with the place that each has among the solids of the file. `heard` as for [`read`].
-pub fn numbered(cx: &Ctx, bytes: &[u8], heard: &(dyn Fn(usize, usize) + Sync)) -> Res<Vec<Piece>> {
-    let r = read(cx, bytes, heard)?;
+/// The same with the place that each has among the solids of the file. `eyes` as for [`read`].
+pub fn numbered(cx: &Ctx, bytes: &[u8], eyes: &dyn Eyes) -> Res<Vec<Piece>> {
+    let r = read(cx, bytes, eyes)?;
     let many = |n: usize, one: &str, more: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {more}") };
     let (gone, holed) = (r.lost.iter().filter(|l| l.solid && l.faces.is_none()).count(), r.lost.iter().filter(|l| l.solid && l.faces.is_some()).count());
     if gone > 0 { cx.remark(format!("{} of the STEP file cannot be read and {} missing", many(gone, "solid", "solids"), if gone == 1 { "is" } else { "are" }), "write the file again, as AP214 or AP242"); }
