@@ -64,8 +64,8 @@ impl Pass {
     fn at(&self, t: f64) -> Point2 { self.pc.d0(t).map_or(Point2::new(f64::NAN, f64::NAN), |p| Point2::new(p.x(), p.y())) }
     fn line(&self) -> bool { crate::geom::straight(&self.pc) }
     fn basis(&self) -> &Curve2d { let mut c: &Curve2d = &self.pc; while let Curve2d::Trimmed(t) = c { c = t.basis_curve(); } c }
-    /// That of a spline.
-    fn degree(&self) -> Option<usize> { if let Curve2d::BSpline(s) = self.basis() { Some(s.degree() as usize) } else { None } }
+    /// That of a spline whose places are polynomials. With weights they are not, and no few points are enough.
+    fn degree(&self) -> Option<usize> { if let Curve2d::BSpline(s) = self.basis() && s.weights_opt().is_none() { Some(s.degree() as usize) } else { None } }
     fn breaks(&self) -> Vec<f64> {
         let c = self.basis();
         let mut v = vec![self.a];
@@ -344,8 +344,10 @@ impl Skin {
                 // The curves of a file come in hundreds of short pieces. The shorter, the straighter is all that lies along them.
                 let n = match least {
                     Some(least) if !line => {
-                        let (a, b) = (p.at(w[0]), p.at(w[1]));
-                        let r = share(&us, a.x, b.x).max(share(&vs, a.y, b.y));
+                        // (the ends alone say little: a bow may come back to where it began)
+                        let at = [-1.0, -0.5, 0.0, 0.5, 1.0].map(|x| p.at(m + h * x));
+                        let reach = |k: &[f64], x: [f64; 5]| share(k, x.iter().copied().fold(f64::MAX, f64::min), x.iter().copied().fold(f64::MIN, f64::max));
+                        let r = reach(&us, at.map(|p| p.x)).max(reach(&vs, at.map(|p| p.y)));
                         (if r < 0.005 { 2 } else if r < 0.03 { 3 } else if r < 0.1 { 4 } else if r < 0.25 { 6 } else { full }).max(least).min(full)
                     }
                     _ => full,

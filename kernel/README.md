@@ -35,6 +35,7 @@ repairs. On that revision [brep-conformance](https://github.com/springcraft-ai/b
 | `0032` | join and cut two solids that share a round hole: its seam got one of its two curves twice, and the result was wrong or none |
 | `0033` | triangles for large assemblies in two thirds of the time, the same to the last bit |
 | `0034` | hand out every shape of a STEP file as soon as it is built, so that it can be shown while the rest is being read |
+| `0035` | follow an edge over the seam of a wall that closes, such as one over an ellipse: the search stopped there, and the wall was off by a hair |
 
 `setup.sh` fetches the public revision into `.kernel` (about 30 MB), applies the patches in order and
 compares the result with `expected-tree`, the git tree that was tested. `[patch]` in `Cargo.toml`
