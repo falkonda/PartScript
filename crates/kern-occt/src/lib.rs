@@ -6,6 +6,7 @@ mod ask;
 mod body;
 mod boolean;
 mod change;
+mod cleave;
 mod fail;
 mod geom;
 mod fit;
@@ -72,7 +73,9 @@ impl kern_script::Kernel for Occt {
     fn swell(&self, cx: &Ctx, b: &Body, e: &[usize], law: &Law) -> Res<Body> { change::swell(cx, b, e, &|_| law.clone()) }
     fn chamfer(&self, cx: &Ctx, b: &Body, e: &[(usize, Chamfer)]) -> Res<Body> { change::chamfer(cx, b, e) }
     fn shell(&self, cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> { change::shell(cx, b, open, t) }
-    fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { change::offset(cx, b, d) }
+    fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { if b.sheet { skin::offset(cx, b, d) } else { change::offset(cx, b, d) } }
+    fn split(&self, cx: &Ctx, b: &Body, by: &By<'_, Body>) -> Res<[Vec<Body>; 2]> { cleave::split(cx, b, by) }
+    fn extend(&self, cx: &Ctx, b: &Body, edges: &[usize], d: f64) -> Res<Body> { skin::extend(cx, b, edges, d) }
     fn remove(&self, cx: &Ctx, b: &Body, f: &[usize]) -> Res<Vec<Body>> { change::remove(cx, b, f) }
     fn replace(&self, cx: &Ctx, b: &Body, f: &[usize], by: &By<'_, Body>) -> Res<Vec<Body>> { change::replace(cx, b, f, by) }
     fn draft(&self, cx: &Ctx, b: &Body, f: &[usize], neutral: &Frame, angle: f64) -> Res<Body> { change::draft(cx, b, f, neutral, angle) }

@@ -68,17 +68,49 @@ impl Axes { fn right(self) -> Self { Self { y: self.z.cross(self.x), ..self } } 
 /// The walls stand square to the sheet, but for `Way::Lean`.
 pub fn thick(sheet: &Body, front: f64, back: f64, way: Way, by: u32) -> Res<Body> {
     let (front, back) = if front < -back { (-back, -front) } else { (front, back) };
+    let (m, b) = moved(sheet, front, back, &[], way, by)?;
+    m.body(&b, None)
+}
+
+/// The likeness of a sheet at `d` before it, as a sheet that looks the same way. Its rims `more` go on by so much, square to the rim, or
+/// back where that is negative. Without `d` it stays on its own surfaces. With it comes the room between both, as a check, and how
+/// thick that is before and behind.
+pub fn likeness(sheet: &Body, d: f64, more: &[(usize, f64)], way: Way, by: u32) -> Res<(Body, Body, [f64; 2])> {
+    // The other side only holds the walls in their places.
+    let t = if d == 0.0 { 1e-2 * sheet.bounds()?.size().norm().max(0.1) } else { d };
+    let (m, b) = if t > 0.0 { moved(sheet, t, 0.0, more, way, by)? } else { moved(sheet, 0.0, -t, more, way, by)? };
+    let nf = sheet.parts.faces.len();
+    // The front comes first. The side at the sheet itself, or the one further off?
+    let front = (t > 0.0) != (d == 0.0);
+    let (uses, from) = (m.net.uses(), if front { 0 } else { nf });
+    let mut faces = vec![];
+    for i in 0..nf {
+        let f = m.faces[from + i].as_ref().because("a face is used up")?;
+        faces.push((f.oriented(if m.net.f[from + i].turned == front { Orientation::Reversed } else { Orientation::Forward }).into_shape(), sheet.face_tags[i].clone()));
+    }
+    let own = |e: usize| uses[e].iter().any(|u| (from..from + nf).contains(&u.0));
+    let edges: Vec<(Edge, Tags)> = m.edges.iter().enumerate().filter(|(e, _)| own(*e)).filter_map(|(i, x)| Some((x.as_ref()?.edge.clone(), m.net.e[i].tags.clone()))).collect();
+    let shape = compound(faces.iter().map(|f| f.0.clone()))?;
+    occt_brepbuilder2::brep_lib::encode_regularity(&shape, 1e-6).because(WHAT)?;
+    let parts = Parts::of(&shape);
+    let (fi, ei) = (Index::new(faces.iter().map(|f| &f.0)), Index::new(edges.iter().map(|e| e.0.as_shape())));
+    let f = parts.faces.iter().map(|f| fi.get(f.as_shape()).map(|i| faces[i].1.clone()).because("internal error: an unknown face")).collect::<Res<_>>()?;
+    let e = parts.edges.iter().map(|e| ei.get(e.edge.as_shape()).map(|i| edges[i].1.clone()).because("internal error: an unknown edge")).collect::<Res<_>>()?;
+    Ok((Body::new(shape, parts, f, e), m.body(&b, None)?, [t.max(0.0), (-t).max(0.0)]))
+}
+
+fn moved(sheet: &Body, front: f64, back: f64, more: &[(usize, f64)], way: Way, by: u32) -> Res<(Moved, Body)> {
     let nv = Net::of(sheet, &vec![0.0; sheet.parts.faces.len()], &[])?.v.len();
     let square = vec![None; nv];
-    let mut all = built(sheet, front, back, by, &square)?;
+    let mut all = built(sheet, front, back, more, by, &square)?;
     if way == Way::Lean {
         let ties = all.0.ties(sheet.parts.faces.len(), nv)?;
-        if ties.iter().any(|t| t.is_some()) { all = built(sheet, front, back, by, &ties)?; }
+        if ties.iter().any(|t| t.is_some()) { all = built(sheet, front, back, more, by, &ties)?; }
     }
     let (mut net, b) = all;
     net.part_corners(way == Way::Other)?;
     for e in &mut net.e { if e.tags.is_empty() { e.tags.push(by); } }
-    Moved::of(&b, net).map_err(stopped)?.body(&b, None)
+    Ok((Moved::of(&b, net).map_err(stopped)?, b))
 }
 
 impl Net {
@@ -102,11 +134,15 @@ impl Net {
     }
 }
 
-fn built(sheet: &Body, front: f64, back: f64, by: u32, ties: &[Tie]) -> Res<(Net, Body)> {
+fn built(sheet: &Body, front: f64, back: f64, more: &[(usize, f64)], by: u32, ties: &[Tie]) -> Res<(Net, Body)> {
     let mut net = Net::of(sheet, &vec![front; sheet.parts.faces.len()], &[])?;
     let (nv, ne, nf) = (net.v.len(), net.e.len(), net.f.len());
     let uses = net.uses();
+    let numbers: Vec<Option<usize>> = net.e.iter().map(|e| e.old).collect();
+    let further = |i: usize| numbers[i].and_then(|o| more.iter().find(|m| m.0 == o)).map_or(0.0, |m| m.1);
     for e in &mut net.e { e.old = None; }
+    // What goes on needs a surface that does.
+    for i in 0..ne { if further(i) > 0.0 { for u in &uses[i] { net.f[u.0].wide = true; } } }
     // The other side: the same once more, seen from behind.
     let twin = net.clone();
     net.v.extend(twin.v.iter().map(|v| (v.0, v.1 + nv)));
@@ -183,7 +219,7 @@ fn built(sheet: &Body, front: f64, back: f64, by: u32, ties: &[Tie]) -> Res<(Net
         }
         let loops: Vec<Vec<Turned>> = if up[a].is_none() && up[b].is_none() { run.iter().map(|r| vec![(r.0, r.1)]).collect() } else { vec![run.iter().map(|r| (r.0, r.1)).collect()] };
         let (way, side) = outside(&w.surf, if turned { -1.0 } else { 1.0 });
-        net.f.push(F { surf: w.surf.clone(), out: way, side, d: 0.0, open: false, turned, loops: vec![], gone: false, tilted: false, wide: w.own });
+        net.f.push(F { surf: w.surf.clone(), out: way, side, d: further(*i), open: false, turned, loops: vec![], gone: false, tilted: false, wide: w.own });
         for run in loops {
             let outer = loop_is_outer(&net, face, &run);
             net.f[face].loops.push(Loop { id, outer, run });
