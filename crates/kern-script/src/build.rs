@@ -896,7 +896,7 @@ impl<K: Kernel> Eval<'_, K> {
                 let [center, a, u, end] = ["center", "a", "b", "end"].map(|n| self.opt_point(line, b, n, Vec3::ZERO));
                 Ok(Value::Elem(Arc::new(Elem::Oval { center: center?, a: a?, b: u?, end: end? })))
             }
-            "helix" => { let (r, p, t) = (self.length(line, b, "r")?, self.length(line, b, "pitch")?, self.length(line, b, "turns")?); Ok(Value::Path(Arc::new(bad(line, shape::helix(r, p, t))?))) }
+            "helix" => { let (r, p, t) = (self.length(line, b, "r")?, self.opt_num(line, b, "pitch")?.unwrap_or(0.0), self.length(line, b, "turns")?); let g = self.opt_num(line, b, "grow")?.unwrap_or(0.0); Ok(Value::Path(Arc::new(bad(line, shape::helix(r, p, t, g))?))) }
             "loft" => {
                 let ruled = match b.take("ruled") { Some(v) => matches!(self.settle(line, v)?, Value::Bool(true)), None => false };
                 let mut profiles = vec![];
