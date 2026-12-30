@@ -31,6 +31,7 @@ repairs. On that revision [brep-conformance](https://github.com/springcraft-ai/b
 | `0018` | the same at corners with any angles and with unequal sizes, as on a six-sided part; the older way, by cutting, failed there on some sizes and differed between Windows and Linux |
 | `0029` | edges of rough files get the tolerance that their curves need, and a closed curve begins at its vertex: such solids were called broken before |
 | `0030` | read each part of a STEP file in the units that it names: one screw in inches made a whole engine 25.4 times too large |
+| `0031` | read large STEP files in a third of the time, end edges rightly where a side of a surface is a single point, and keep faces with an edge shorter than the file is exact |
 
 `setup.sh` fetches the public revision into `.kernel` (about 30 MB), applies the patches in order and
 compares the result with `expected-tree`, the git tree that was tested. `[patch]` in `Cargo.toml`
