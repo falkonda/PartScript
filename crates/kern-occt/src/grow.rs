@@ -85,7 +85,7 @@ impl From<KernelError> for Stop {
 fn near_turn(x: f64, near: f64) -> f64 { x + ((near - x) / TAU).round() * TAU }
 
 /// Parameters of the foot of `p` on a surface, in the turn nearest to `near`.
-fn place(s: &Surf, p: Vec3, near: Vec2) -> Vec2 {
+pub fn place(s: &Surf, p: Vec3, near: Vec2) -> Vec2 {
     let a = &s.at;
     let q = p - a.o;
     let (x, y, h) = (q.dot(a.x), q.dot(a.y), q.dot(a.z));

@@ -10,6 +10,7 @@ mod fail;
 mod geom;
 mod fit;
 mod grow;
+mod heal;
 mod make;
 mod merge;
 mod measure;
@@ -37,6 +38,9 @@ pub fn set_threads(n: usize) { occt_parallel::set_threads(n); }
 
 /// Like [`kern_script::Kernel::swell`], with a law of its own for runs of edges that come back to their start.
 pub fn swell(cx: &Ctx, b: &Body, e: &[usize], law: &(dyn Fn(bool) -> Law + Sync)) -> Res<Body> { change::swell(cx, b, e, law) }
+
+/// The body without some faces. Those around them grow until it is closed again. It may come apart.
+pub fn remove(cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> { change::remove(cx, b, faces) }
 
 /// Modelling through OCCT-Rust.
 #[derive(Clone, Copy, Debug, Default)]

@@ -438,6 +438,14 @@ pub fn draft(cx: &Ctx, b: &Body, faces: &[usize], neutral: &Frame, angle: f64) -
     })
 }
 
+/// The body without some faces. Those around them grow until it is closed again.
+pub fn remove(cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> {
+    let what = "the faces around cannot close the gap";
+    let v = guard(what, || crate::heal::heal(cx, b, faces, &[]))?;
+    let size = b.bounds()?.size().norm();
+    v.into_iter().map(|n| sound(b, n, Grows::Unsure, 10.0 * size).map_err(|e| { note("remove", &e); KernelError::failed(what) })).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -109,6 +109,7 @@ impl Skin {
     }
 
     /// Middle of the parameters of a curved face.
+    pub fn uv(&self) -> [f64; 4] { self.uv }
     pub fn middle(&self) -> Point2 { let [a, b, c, d] = self.uv; Point2::new(0.5 * (a + b), 0.5 * (c + d)) }
 
     /// Points all over a free-form face, a few in every piece.

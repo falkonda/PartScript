@@ -386,15 +386,17 @@ impl Model {
     #[allow(clippy::type_complexity)]
     fn ring(&mut self, g: &[usize], uses: &[Vec<(usize, bool)>], shifts: &HashMap<usize, Shift>, lo: Vec<Half>, hi: Vec<Half>) -> Res<(f64, Vec<Half>, Vec<Vec2>, Option<(usize, f64, f64)>)> {
         // Straight lines up the surface that vanish inside the region.
-        let mut lines: Vec<(Vertex, Vertex, f64)> = vec![];
+        let (mut lines, mut seen): (Vec<(Vertex, Vertex, f64)>, _) = (vec![], std::collections::HashSet::new());
         for i in g {
             let f = self.face(*i)?;
             for (e, _) in f.wires.iter().flatten() {
-                if uses[*e].iter().filter(|(k, _)| g.contains(k)).count() != 2 { continue; }
+                if !seen.insert(*e) || uses[*e].iter().filter(|(k, _)| g.contains(k)).count() != 2 { continue; }
                 let (c, a, b, _) = bt::curve_on_surface(&self.edges[*e].edge, &f.face);
                 let Some(c) = c else { continue };
                 let (p, q) = (shifts[i].put(at2(&c.d0(a).because(WHAT)?)), shifts[i].put(at2(&c.d0(b).because(WHAT)?)));
-                if crate::geom::straight(&c) && (p.x - q.x).abs() < 1e-9 { let (v, w) = self.ends((*e, false)); lines.push((v, w, p.x)); }
+                // A round may leave a straight seam as a free curve.
+                let level = |c: &Curve2d| (1..8).all(|k| c.d0(a + (b - a) * k as f64 / 8.0).is_ok_and(|r| (shifts[i].put(at2(&r)).x - p.x).abs() < 1e-9));
+                if (p.x - q.x).abs() < 1e-9 && (crate::geom::straight(&c) || level(&c)) { let (v, w) = self.ends((*e, false)); lines.push((v, w, p.x)); }
             }
         }
         let same = |a: &Vertex, b: &Vertex| a.as_shape().is_same(b.as_shape());
