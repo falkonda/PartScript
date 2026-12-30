@@ -88,3 +88,51 @@ fn a_half_and_its_mirror_image() {
     } }
     all(&cases, |(got, want)| same(got, want, true));
 }
+
+/// The body as another program may write it: the directions from which the walls of its holes count their angles are turned round.
+fn counted_from_the_other_side(b: &kern_occt::Body) -> kern_occt::Body {
+    let cx = kern_script::kernel::Ctx::new(1, Default::default());
+    let bytes = Occt.write(&cx, kern_script::kernel::Format::Step, &[kern_script::kernel::Part { name: "b", bodies: std::slice::from_ref(b) }]).unwrap();
+    let mut lines: Vec<String> = String::from_utf8(bytes).unwrap().lines().map(String::from).collect();
+    let numbers = |l: &str| l.split('=').nth(1).unwrap().split('#').skip(1).map(|n| n.split(|c: char| !c.is_ascii_digit()).next().unwrap().parse::<usize>().unwrap()).collect::<Vec<_>>();
+    let walls: Vec<usize> = lines.iter().filter(|l| l.contains("CYLINDRICAL_SURFACE")).map(|l| numbers(l)[0]).collect();
+    assert!(!walls.is_empty());
+    for w in walls {
+        let at = |n: usize, lines: &[String]| lines.iter().position(|l| l.starts_with(&format!("#{n} ="))).unwrap();
+        let x = *numbers(&lines[at(w, &lines)]).last().unwrap();
+        let i = at(x, &lines);
+        if !lines[i].contains("(1.0,0.,0.)") { continue; }
+        lines[i] = lines[i].replace("(1.0,0.,0.)", "(-1.0,0.,0.)");
+    }
+    Occt.read(&cx, lines.join("\n").as_bytes()).unwrap().remove(0)
+}
+
+#[test]
+fn a_shared_hole_counted_from_the_other_side() {
+    use kern_script::kernel::BoolOp::*;
+    let cx = kern_script::kernel::Ctx::new(1, Default::default());
+    let ways = ["cylinder(4,10)", "circle(4).extrude(10)", "circle(4).extrude(-10).at(z=10)", "cylinder(4,10).mirror(Z).at(z=10)"];
+    for (k, w) in ways.iter().flat_map(|a| ways.map(|b| (*a, b))) {
+        let a = bodies(&format!("b=box(40,30,10)-{k}"), "b").remove(0);
+        let c = bodies(&format!("b=box(40,30,10)+box(5,5,20).at(15,10,0)-box(5,5,5).at(-15,10,0)-{w}"), "b").remove(0);
+        let whole = a.mass().unwrap().volume;
+        for turned in [counted_from_the_other_side(&a), a] {
+            near(turned.mass().unwrap().volume, whole, 1e-9, "turned");
+            for (op, x, y, volume) in [(Difference, &c, &turned, 250.0), (Difference, &turned, &c, 125.0), (Union, &turned, &c, whole + 250.0)] {
+                let l = Occt.boolean(&cx, op, &[x], &[y]).unwrap_or_else(|e| panic!("{op:?} of {k} and {w}: {e:?}"));
+                near(l.iter().map(|b| b.mass().unwrap().volume).sum(), volume, 1e-6, &format!("{op:?} of {k} and {w}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_edge_that_ends_inside_a_face() {
+    // One flank of the wedge begins at the wall of the block and goes on inside it, and its rims lie in the bottom and top.
+    let wedge = "poly([-3,-3],[0,0],[3,-3]).extrude(4).rotate(Y,90).at(X0,0,3)";
+    for x in ["-4", "3", "-10", "8"] {
+        let src = format!("a=box(20,20,6)-cylinder(9,6).at(0,-12,0)\nw={}\nb=a+w", wedge.replace("X0", x));
+        let (b, both) = (mass(&src).volume, mass(&format!("{src}\nb=a&w")).volume);
+        near(b, mass(&src.replace("b=a+w", "b=a+box(1,1,1).at(0,0,1)")).volume + 36.0 - both, 1e-6, &src);
+    }
+}
