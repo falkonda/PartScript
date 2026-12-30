@@ -192,3 +192,16 @@ fn along_a_way_with_many_places() {
         volume(&b, area * long, 1e-5);
     }
 }
+
+/// A thick one round many tight bends: a coil that lies around half a ring.
+#[test]
+fn thick_along_a_coil() {
+    let at = |t: f64| { let r = 30.0 + 5.0 * (12.0 * t).cos(); Vec3::new(r * t.cos(), r * t.sin(), 5.0 * (12.0 * t).sin()) };
+    let n = 270;
+    let places: Vec<Vec3> = (0..=n).map(|i| at(PI * i as f64 / n as f64)).collect();
+    let long: f64 = (0..200_000).map(|i| at(PI * i as f64 / 2e5).dist(at(PI * (i + 1) as f64 / 2e5))).sum();
+    let way = (places[1] - places[0]).normalized().unwrap();
+    let frame = Frame::new(places[0], way, way.cross(Vec3::X)).unwrap();
+    let b = Occt.sweep(&cx(1), &Profile { frame, outer: vec![Seg2::Circle { center: Vec2::ZERO, r: 3.0, ccw: true }], holes: vec![] }, &Path { segs: vec![Seg3::Through(places)] }).unwrap();
+    volume(&b, 9.0 * PI * long, 1e-5);
+}

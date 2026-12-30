@@ -329,8 +329,9 @@ pub fn strung(pieces: &[Piece], ring: bool) -> Res<(Wire, Vertex)> {
     Ok((w, top_exp::first_vertex(&edges[0], true)))
 }
 
-/// How many pieces a surface along this way may have. Each span of a spline takes one or more of its own.
-pub fn most(pieces: &[Piece]) -> i32 { pieces.iter().map(|p| if let Piece::Spline(c) = p { 4 * Curve::whole(c).breaks().len() as i32 } else { 1 }).max().unwrap_or(1).max(100) }
+/// How many pieces a surface along this way may have at most. Each span of a spline takes at least one of its own, and many where a thick
+/// shape goes round a tight bend. What is not needed costs nothing.
+pub fn most(pieces: &[Piece]) -> i32 { pieces.iter().map(|p| if let Piece::Spline(c) = p { 40 * Curve::whole(c).breaks().len() as i32 } else { 1 }).max().unwrap_or(1).clamp(100, 100_000) }
 
 /// Curves without a simple swept surface: the port approximates one.
 fn free(t: &Tool, from: &Transform, pieces: &[Piece], twist: f64) -> Res<Shape> {
