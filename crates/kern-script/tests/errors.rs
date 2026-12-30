@@ -161,7 +161,7 @@ const CASES: &[(&str, &[&str])] = &[
     ("a=b,c=1,2", &["1: only one `=` per line | assign on two lines"]),
     ("a=box([0,0,0],[1,1,1],center=True)", &["1: box got two corners and `center` | write box([x,y,z],[x,y,z]) or box(w,d,h,center=True)"]),
     ("a=circle(9).sweep(circle(1))", &["1: sweep got two shapes and no path | shape.sweep(path([0,0,0],[0,0,50]))"]),
-    ("a=helix(9,4,2).sweep(path([0,0,0],[0,0,9]))", &["1: .sweep needs a 2D shape | start from rect, circle, poly"]),
+    ("a=loft(circle(3),path([0,0],[1,1]))", &["1: loft got shapes and paths | a surface goes through paths only: take s.outline() of a shape"]),
     // Names of one's own that hide a selector.
     ("def front(x): return x\nb=box(9,9,9)\nb.chamfer(1,front)", &["3: `front` is a function of this script and no longer the selector | give the function another name, such as `my_front`"]),
     ("top=5\nb=box(9,9,9)\nb.chamfer(1,top)", &["3: `top` is a variable of this script and no longer the selector | give the variable another name, such as `my_top`"]),

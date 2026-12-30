@@ -23,6 +23,8 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
+pub mod thick;
+
 const WHAT: &str = "the faces cannot be moved that far";
 /// A radius or length below this is used up.
 const TINY: f64 = 1e-6;
@@ -69,6 +71,8 @@ pub struct F {
     gone: bool,
     /// It has got another surface. Then nothing may vanish.
     pub tilted: bool,
+    /// It may have to reach further than it does.
+    wide: bool,
 }
 
 /// Corners as position and parent (joined ones share an ancestor), edges and faces.
@@ -198,7 +202,7 @@ impl Net {
             }
             let t = if turned { -1.0 } else { 1.0 };
             let (out, side) = outside(&surf, t);
-            n.f.push(F { out, side, surf, d: d[i], open: open.contains(&i), turned, loops, gone: false, tilted: false });
+            n.f.push(F { out, side, surf, d: d[i], open: open.contains(&i), turned, loops, gone: false, tilted: false, wide: false });
         }
         for i in 0..n.f.len() {
             if n.f[i].loops.len() < 2 { continue; }
@@ -287,6 +291,12 @@ impl Net {
             if !last.is_finite() { return None; }
             if last <= 1e-14 * (1.0 + x.norm()) { break; }
         }
+        // The pull leaves the last digits wrong. Where the surfaces cross clearly it isn't needed.
+        let mut n: Vec<(Vec3, f64)> = faces.iter().map(|(f, uv)| { let (h, n) = self.height(*f, x, *uv); (n, h - self.f[*f].d) }).collect();
+        n.extend(planes.iter().map(|(p, n)| (*n, (x - *p).dot(*n))));
+        let (mut m, mut r) = ([Vec3::ZERO; 3], Vec3::ZERO);
+        for (n, h) in n { m[0] += n * n.x; m[1] += n * n.y; m[2] += n * n.z; r += n * h; }
+        if m[0].cross(m[1]).dot(m[2]).abs() > 1e-4 && let Some(s) = solve(m, r) && s.norm() < 1e-9 { x = x - s; }
         (last < 1e-9).then_some(x)
     }
 
@@ -404,7 +414,32 @@ impl Net {
             let way = |k: usize| { let r = |i: usize| ring[(k + i) % 4]; Some((k, meet([r(0), r(1), r(2)])?, meet([r(0), r(2), r(3)])?)) };
             let mut ways: Vec<(usize, Vec3, Vec3)> = [way(0), way(1)].into_iter().flatten().filter(|w| w.1.dist(w.2) > 1e-6).collect();
             ways.sort_by(|a, b| { let far = |w: &(usize, Vec3, Vec3)| w.1.dist(from).max(w.2.dist(from)); far(a).total_cmp(&far(b)) });
+            // Where a face comes by here: its loop, after which place in it, and the edges before and after. Two edges can meet twice.
+            let pass = |f: usize| self.f[f].loops.iter().enumerate().find_map(|(l, x)| { let m = x.run.len(); (0..m).find_map(|t| { let (e, back) = x.run[t]; let (a, b) = self.ends(e); ((if back { a } else { b }) == v).then_some((l, t, e, x.run[(t + 1) % m].0)) }) });
+            // Two corners of more than half a turn next to each other would cross: such a way is wrong.
+            let ray = |e: usize| -> Option<Vec3> { let end = edges[v].iter().find(|x| x.0 == e)?.1; let c = self.e[e].curve.as_ref()?; let d = c.d1(if end { c.b } else { c.a }).1; (if end { -d } else { d }).normalized() };
+            let wide = |f: usize, a: (usize, Vec3), b: (usize, Vec3)| -> Option<bool> {
+                let n = self.f[f].surf.normal(near(f).x, near(f).y)?;
+                let (i, j) = ((0..4).find(|i| ring[*i] == f)?, a.0);
+                let pair = (sides[i], sides[(i + 3) % 4]);
+                // Whether the edge of `a` comes before that of `b` around the face.
+                let first = pass(f).map(|(_, _, e, _)| e == pair.0)? == (j == pair.0);
+                let s = b.1.cross(a.1).dot(n);
+                Some(if first { s < -SMOOTH } else { s > SMOOTH })
+            };
+            let sound = |w: &(usize, Vec3, Vec3)| -> Option<bool> {
+                let (k, d) = (w.0, (w.2 - w.1).normalized()?);
+                let side = |i: usize| -> Option<(usize, Vec3)> { let e = sides[(k + i) % 4]; Some((e, ray(e)?)) };
+                let r = |i: usize| ring[(k + i) % 4];
+                // The new edge stands in for the one that moves on to the other corner.
+                let new = |i: usize, d: Vec3| (sides[(k + i) % 4], d);
+                let at_p = [wide(r(0), side(0)?, new(3, d))?, wide(r(1), side(0)?, side(1)?)?, wide(r(2), side(1)?, new(2, d))?];
+                let at_q = [wide(r(0), new(0, -d), side(3)?)?, wide(r(3), side(2)?, side(3)?)?, wide(r(2), new(1, -d), side(2)?)?];
+                Some([at_p, at_q].iter().all(|s| s.iter().filter(|x| **x).count() < 2))
+            };
+            if ways.iter().any(|w| sound(w) == Some(true)) { ways.retain(|w| sound(w) != Some(false)); }
             let Some((k, p, q)) = ways.get(if other { 1 } else { 0 }).or(ways.first()).copied() else { continue };
+            let (Some(one), Some(two)) = (pass(ring[k]), pass(ring[(k + 2) % 4])) else { continue };
             // `v` keeps the faces k, k + 1, k + 2 and `u` gets k, k + 2, k + 3.
             let u = self.v.len();
             self.v[v].0 = p;
@@ -417,18 +452,15 @@ impl Net {
                 let end = edges[v].iter().find(|e| e.0 == s).is_some_and(|e| e.1);
                 if end { self.e[s].b = u; } else { self.e[s].a = u; }
             }
-            for (face, old, new) in [(f, sides[k], sides[(k + 3) % 4]), (g, sides[(k + 1) % 4], sides[(k + 2) % 4])] {
-                for l in &mut self.f[face].loops {
-                    let n = l.run.len();
-                    let at = |i: usize| (l.run[i % n].0, l.run[(i + 1) % n].0);
-                    let Some((i, back)) = (0..n).find_map(|i| if at(i) == (old, new) { Some((i, false)) } else if at(i) == (new, old) { Some((i, true)) } else { None }) else { continue };
-                    l.run.insert(i + 1, (x, back));
+            for (face, old, (l, i, before, _)) in [(f, sides[k], one), (g, sides[(k + 1) % 4], two)] {
+                {
+                    let back = before != old;
+                    self.f[face].loops[l].run.insert(i + 1, (x, back));
                     if !matches!(self.f[face].surf.kind, SurfKind::Plane) {
                         let (a, b) = (place(&self.f[face].surf, p, near(face)), place(&self.f[face].surf, q, near(face)));
                         let w = (b - a).normalized().because(WHAT)?;
                         on.push(Place { face, turned: back, c: Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(a.x, a.y), Dir2d::new(w.x, w.y).because(WHAT)?))), a: 0.0, b: a.dist(b) });
                     }
-                    break;
                 }
             }
             self.e.push(E { a: v, b: u, curve: Some(Curve::new(c, None, 0.0, p.dist(q))), sort: Sort::Real, smooth: false, on, old: None, tags: vec![] });
@@ -509,6 +541,8 @@ impl Net {
             let (p, n) = f.surf.spot(x.x, x.y)?;
             return Some(p + n * (if f.turned { -f.d } else { f.d }));
         }
+        // Between two halves of one plane the edge just goes from corner to corner.
+        if e.smooth && matches!(c.kind, CurveKind::Line { .. }) && uses[i].iter().all(|u| matches!(self.f[u.0].surf.kind, SurfKind::Plane)) { return Some(first + (last - first) * s); }
         if e.smooth { return self.rail(i, uses, span.0 + (span.1 - span.0) * s); }
         let [(f, _), (g, _)] = uses[i][..] else { return None };
         let on = |f: usize, s: f64| e.on.iter().find(|p| p.face == f).map_or(Vec2::ZERO, |p| p.at(s));
@@ -735,14 +769,6 @@ fn outside(s: &Surf, t: f64) -> (Vec3, f64) {
 }
 
 impl F {
-    /// Gives it the surface of another face that looks the same way. Says whether that is possible.
-    pub fn becomes(&mut self, f: &Face) -> Res<bool> {
-        if (f.as_shape().orientation() == Orientation::Reversed) != self.turned { return Ok(false); }
-        self.surf = Surf::of(f)?;
-        (self.out, self.side) = outside(&self.surf, if self.turned { -1.0 } else { 1.0 });
-        Ok(true)
-    }
-
     /// The moved surface of an elementary face.
     fn moved(&self) -> Res<HSurface> {
         let (a, x) = (self.surf.at, self.side * self.d);
@@ -927,7 +953,7 @@ impl Moved {
             // Openings get rims instead.
             if f.gone || f.open && matches!(f.surf.kind, SurfKind::Plane) { continue; }
             // A face that stays keeps its surface.
-            let (s, l) = if f.d == 0.0 && !f.tilted { let (s, l) = bt::surface(&b.parts.faces[i]); (s.because(WHAT)?, l) } else if self.net.free(i) {
+            let (s, l) = if f.d == 0.0 && !f.tilted && !f.wide { let (s, l) = bt::surface(&b.parts.faces[i]); (s.because(WHAT)?, l) } else if self.net.free(i) {
                 let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
                 for (e, t) in f.loops.iter().flat_map(|l| &l.run) {
                     let on = self.net.e[*e].on.iter().find(|p| p.face == i && p.turned == *t).because(WHAT)?;

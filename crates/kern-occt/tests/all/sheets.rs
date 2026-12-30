@@ -74,3 +74,35 @@ fn what_surfaces_cannot_do_is_said() {
         ("path([-5,0],[5,5]).revolve()", "the line crosses the axis it turns about"),
     ] { let w = wrong(s); assert!(w.contains(say), "{s}: {w}"); }
 }
+
+/// Faces whose rims run in different planes: walls stand square where they can, and lean over where they would not meet.
+#[test]
+fn covers_of_several_faces() {
+    // By hand: the layers over the flat, the round and the slanted parts.
+    let round = "case=box(60,40,30)\ncase.fillet(8,Z)\n";
+    let of = |head: &str, s: &str| { let v = bodies(&format!("{head}b={s}"), "b"); for b in &v { assert!(Occt.check(b).unwrap().is_empty(), "{s}"); } v.iter().map(|b| Occt.mass(b).unwrap().volume).sum::<f64>() };
+    let near = |v: f64, want: f64| assert!((v - want).abs() < 1e-6 * want, "{v} instead of {want}");
+    let top = 2400.0 - (4.0 - PI) * 64.0;
+    near(of(round, "case.faces(top or round).surface().thicken(1.5)"), 1.5 * top + PI * (9.5 * 9.5 - 64.0) * 31.5);
+    let step = "a=box(20,20,20)-box([5,5,5],[30,30,40])\n";
+    near(of(step, "a.faces(not bottom).surface().thicken(1)"), 22.0 * 22.0 * 21.0 - 375.0 - 7625.0);
+    near(of(step, "a.faces(not bottom).surface().thicken(-1)"), 7625.0 - (18.0 * 18.0 * 19.0 - 5.0 * 5.0 * 15.0));
+    let slanted = "a=poly([0,0],[30,0],[40,20],[0,25]).extrude(20)\n";
+    near(of(slanted, "a.faces(top or left).surface().thicken(2)"), 1600.0 + 25.0 * 2.0 * 22.0);
+    // The rest only has to be sound, and as thick as said over every face, which the kernel checks itself.
+    let halves = [("cylinder(20,20)-box([5,-30,-1],[30,30,40])", ["top or right", "right or round"]), ("cone(20,10,20)-box([5,-30,-1],[30,30,40])", ["cone or right", "top or cone"]), ("sphere(20)-box([5,-30,-30],[30,30,40])-box([-30,-30,-30],[30,30,0])", ["sphere or right", "right"])];
+    for (body, faces) in halves { for f in faces { for t in ["1", "-1", "1,center=True"] {
+        let head = format!("a={body}\n");
+        let (v, area) = (of(&head, &format!("a.faces({f}).surface().thicken({t})")), { let b = bodies(&format!("{head}b=a.faces({f}).surface()"), "b"); Occt.mass(&b[0]).unwrap().area });
+        assert!((v / area - 1.0).abs() < 0.12, "{body} {f} {t}: {v} over {area}");
+    } } }
+    for t in ["1.5", "-1.5", "3,center=True"] { of(round, &format!("case.faces(top or round).surface().thicken({t})")); of(slanted, &format!("a.faces(top or left).surface().thicken({t})")); }
+}
+
+#[test]
+fn free_covers_get_a_thickness() {
+    for s in ["path([0,0],spline([20,8],[40,-5],[60,10])).extrude(30)", "loft(path([0,0,0],[40,0,0]),path([0,30,10],[40,30,-5]),path([0,60,0],[40,60,8]))"] {
+        let area = Occt.mass(&bodies(&format!("b={s}"), "b")[0]).unwrap().area;
+        for t in ["1.5", "-1.5", "1.5,center=True"] { let v = volume(&format!("{s}.thicken({t})")); assert!((v / area / 1.5 - 1.0).abs() < 0.01, "{s} {t}: {v}"); }
+    }
+}

@@ -375,7 +375,7 @@ impl Kernel for Recorder {
                     let mut out = (*t).clone();
                     for tool in tools {
                         let Some(common) = clip(&tool.bounds, &t.bounds) else { continue };
-                        out.volume -= tool.volume * (box_volume(&common) / box_volume(&tool.bounds)).min(1.0);
+                        if t.volume > 0.0 { out.volume -= tool.volume * (box_volume(&common) / box_volume(&tool.bounds)).min(1.0); }
                         let limit = t.bounds;
                         let skin: Vec<Aabb3> = t.faces.iter().filter(|f| matches!(f.kind, FaceKind::Flat { .. })).map(|f| f.bounds).collect();
                         append(&mut out, tool, true, &|b, cap| {
@@ -401,7 +401,8 @@ impl Kernel for Recorder {
                         }
                         for e in &mut out.edges[n..] { e.origin = origin(cx, 0); }
                     }
-                    (out.volume > 1e-9).then(|| part(i, out))
+                    // A surface has no volume to begin with.
+                    (out.volume > 1e-9 || t.volume == 0.0).then(|| part(i, out))
                 }).collect()),
                 BoolOp::Intersection => {
                     let mut out = vec![];

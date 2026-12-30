@@ -3,17 +3,16 @@
 use crate::body::{Body, Parts, all, compound};
 use crate::boolean::{History, sheets, trace};
 use crate::fail::{Explain, Res, guard, note, short};
-use crate::grow::{Moved, Net, stopped};
+use crate::grow::thick::{Way, thick};
 use crate::geom::{Curve, ax1, gauss, ovec};
 use crate::merge::merge;
 use crate::profile::Outline;
 use crate::sweep::{Piece, pieces, say, spine, strung};
 use kern_math::Vec3;
-use kern_script::kernel::{Bend, Ctx, KernelError, Path, Profile};
+use kern_script::kernel::{Ctx, KernelError, Path, Profile};
 use occt_brepfill::api::{MakePipeShell, ThruSections};
 use occt_prim::MakeRevol;
 use occt_prim::prism::MakePrism;
-use occt_offset::{MakeOffsetShape, MakeThickSolid};
 use occt_sewing::Sewing;
 use occt_topo::{Builder, Edge, Orientation, Shape, ShapeEnum, Wire};
 use std::f64::consts::TAU;
@@ -180,52 +179,23 @@ pub fn thicken(cx: &Ctx, b: &Body, front: f64, back: f64) -> Res<Body> {
     if !b.sheet { return Err(KernelError::failed("only a surface can get a thickness").hint("a solid is hollowed with .shell()")); }
     let t = front + back;
     if t.abs() < 1e-6 { return Err(KernelError::failed("the thickness has to be more than zero")); }
-    let sharp = b.edges()?.iter().any(|e| e.faces[0] != e.faces[1] && e.bend != Bend::Smooth);
     guard(what, || {
-        let mut s = shell(&b.parts.faces.iter().map(|f| f.as_shape().clone()).collect::<Vec<_>>(), what)?;
-        if back != 0.0 {
-            let mut m = MakeOffsetShape::new();
-            m.perform_by_simple(&s, -back);
-            if !m.is_done() { return Err(KernelError::failed(what)); }
-            s = shell(&all(m.shape(), ShapeEnum::Face), what)?;
-        }
-        let thick = |s: &Shape| -> Res<Body> {
-            let mut m = MakeThickSolid::new();
-            m.make_thick_solid_by_simple(s, t);
-            if !m.is_done() { return Err(KernelError::failed(what)); }
-            let made = match &all(m.shape(), ShapeEnum::Solid)[..] { [one] => one.clone(), _ => crate::sweep::glue(&all(m.shape(), ShapeEnum::Face), what)? };
-            let made = Body::made(made, cx.feature);
-            if made.mass()?.volume < 0.0 { Ok(Body::made(made.shape.reversed(), cx.feature)) } else { Ok(made) }
-        };
-        let mut made = thick(&s)?;
-        if sharp {
-            // Each corner has moved along the mean of its faces. Find them anew, where the moved faces really meet.
-            let mut net = Net::of(&made, &vec![0.0; made.parts.faces.len()], &[])?;
-            for f in &mut net.f { f.tilted = true; }
-            // The walls along the rims have moved with the corners. Those of each face alone are right.
-            let rims = Parts::of(&s);
-            let own = |b: &Body, e: &Edge| { let i = b.parts.edge_index().get(e.as_shape())?; b.parts.edges[i].sides.iter().map(|x| x.face).find(|f| !rims.faces.iter().any(|r| r.as_shape().is_same(b.parts.faces[*f].as_shape()))) };
-            for (k, f) in rims.faces.iter().enumerate() {
-                let on: Vec<&Edge> = rims.edges.iter().filter(|e| e.sides.len() == 1 && e.sides[0].face == k).map(|e| &e.edge).collect();
-                if on.is_empty() { continue; }
-                let alone = thick(&shell(&[f.as_shape().clone()], what)?)?;
-                for e in on {
-                    let (Some(i), Some(j)) = (own(&made, e), own(&alone, e)) else { return Err(KernelError::failed("a rim has no wall")) };
-                    if !net.f[i].becomes(&alone.parts.faces[j])? { return Err(KernelError::failed("a rim looks the wrong way")); }
-                }
-            }
-            // Where the rims of two faces that meet in an edge run different ways, a corner becomes two.
-            let one = |other: bool| { let mut net = net.clone(); net.part_corners(other)?; let m = Moved::of(&made, net).map_err(stopped)?.body(&made, None)?; filled(b, &m, front, back)?; Ok(merge(m)) };
-            return one(false).or_else(|e| one(true).map_err(|_| e));
-        }
-        filled(b, &made, front, back)?;
-        Ok(merge(made))
+        let s = shell(&b.parts.faces.iter().map(|f| f.as_shape().clone()).collect::<Vec<_>>(), what)?;
+        let s = compound(all(&s, ShapeEnum::Face))?;
+        let (p, f, e) = (Parts::of(&s), b.parts.face_index(), b.parts.edge_index());
+        let ft = p.faces.iter().map(|x| f.get(x.as_shape()).map(|i| b.face_tags[i].clone()).unwrap_or_else(|| vec![cx.feature])).collect();
+        let et = p.edges.iter().map(|x| e.get(x.edge.as_shape()).map(|i| b.edge_tags[i].clone()).unwrap_or_else(|| vec![cx.feature])).collect();
+        let s = Body::new(s, p, ft, et);
+        let one = |way: Way| { let m = thick(&s, front, back, way, cx.feature).map_err(|e| if e.message.contains("used up") { too_thick() } else { e })?; filled(&s, &m, front, back)?; Ok(merge(m)) };
+        one(Way::Near).or_else(|e| one(Way::Other).or_else(|_| one(Way::Lean)).map_err(|_| e))
     })
 }
 
+fn too_thick() -> KernelError { KernelError::failed("the surface is bent too tightly for this thickness, or would run into itself").hint("make it thinner, or thicken it to the other side") }
+
 /// Whether the room on both sides of each face, and nothing beyond it, is filled.
 fn filled(b: &Body, made: &Body, front: f64, back: f64) -> Res<()> {
-    let thin = || KernelError::failed("the surface is bent too tightly for this thickness, or would run into itself").hint("make it thinner, or thicken it to the other side");
+    let thin = too_thick;
     let bad = crate::ask::check(made)?;
     if made.parts.open_edges() > 0 || !bad.is_empty() { note("thicken", &bad); return Err(thin()); }
     let faces = shell(&b.parts.faces.iter().map(|f| f.as_shape().clone()).collect::<Vec<_>>(), "the surface is broken")?;
@@ -281,7 +251,7 @@ pub fn sew(cx: &Ctx, b: &[&Body], gap: f64) -> Res<Vec<Body>> {
 pub fn flat(cx: &Ctx, p: &Profile) -> Res<Body> { guard("the shape cannot become a surface", || Ok(Body::made(Outline::new(p)?.face()?.into_shape(), cx.feature))) }
 
 /// Some faces of a body as surfaces of their own. Those that share an edge stay together.
-pub fn take(_: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> {
+pub fn take(cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> {
     if faces.is_empty() { return Err(KernelError::failed("no face is left")); }
     let what = "the faces cannot become a surface";
     guard(what, || {
@@ -289,8 +259,8 @@ pub fn take(_: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> {
         let (known, edges) = (b.parts.face_index(), b.parts.edge_index());
         sheets(v)?.into_iter().map(|s| {
             let p = Parts::of(&s);
-            let f = p.faces.iter().map(|f| known.get(f.as_shape()).map(|i| b.face_tags[i].clone()).unwrap_or_default()).collect();
-            let e = p.edges.iter().map(|e| edges.get(e.edge.as_shape()).map(|i| b.edge_tags[i].clone()).unwrap_or_default()).collect();
+            let f = p.faces.iter().map(|f| known.get(f.as_shape()).map(|i| b.face_tags[i].clone()).unwrap_or_else(|| vec![cx.feature])).collect();
+            let e = p.edges.iter().map(|e| edges.get(e.edge.as_shape()).map(|i| b.edge_tags[i].clone()).unwrap_or_else(|| vec![cx.feature])).collect();
             Ok(Body::new(s, p, f, e))
         }).collect()
     })
