@@ -7,7 +7,7 @@ use crate::grow::thick::{Way, likeness, thick};
 use crate::geom::{Curve, ax1, gauss, ovec};
 use crate::merge::merge;
 use crate::profile::Outline;
-use crate::sweep::{Piece, pieces, say, spine, strung};
+use crate::sweep::{Piece, most, pieces, say, spine, strung};
 use kern_math::Vec3;
 use kern_script::kernel::{Ctx, KernelError, Path, Profile};
 use occt_brepfill::api::{MakePipeShell, ThruSections};
@@ -105,6 +105,7 @@ pub fn sweep(cx: &Ctx, p: &Path, way: &Path) -> Res<Body> {
         let (path, first) = spine(&list)?;
         let mut m = MakePipeShell::new(&path);
         m.set_tolerance(1e-6, 1e-6, 1e-4);
+        m.set_max_segments(most(&list));
         if list.iter().any(|p| matches!(p, Piece::Helix { .. })) { m.set_mode_frenet(true).because(what)?; } else { m.set_rotation_minimizing_twist(0.0).because(what)?; }
         m.add_at(t.wire.as_shape(), &first, false, false).because(what)?;
         m.build().because(what)?;

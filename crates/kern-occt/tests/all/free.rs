@@ -174,3 +174,21 @@ fn a_drop_on_a_round_face() {
     volume(&c, want, 1e-7);
     }
 }
+
+/// A way through very many places is followed as well as one through a few: as a wire and as a tube.
+#[test]
+fn along_a_way_with_many_places() {
+    let at = |t: f64| Vec3::new(t * 12.0, 10.0 * t.sin(), 4.0 * (t * 0.7).cos());
+    let n = 160;
+    let places: Vec<Vec3> = (0..=n).map(|i| at(4.0 * PI * i as f64 / n as f64)).collect();
+    let long: f64 = (0..200_000).map(|i| at(4.0 * PI * i as f64 / 2e5).dist(at(4.0 * PI * (i + 1) as f64 / 2e5))).sum();
+    let way = (places[1] - places[0]).normalized().unwrap();
+    let frame = Frame::new(places[0], way, way.cross(Vec3::Z)).unwrap();
+    let circle = |r: f64, ccw: bool| vec![Seg2::Circle { center: Vec2::ZERO, r, ccw }];
+    let path = Path { segs: vec![Seg3::Through(places)] };
+    // a hole runs the other way round
+    for (hole, area) in [(vec![], PI), (vec![circle(0.6, false)], 0.64 * PI)] {
+        let b = Occt.sweep(&cx(1), &Profile { frame, outer: circle(1.0, true), holes: hole }, &path).unwrap();
+        volume(&b, area * long, 1e-5);
+    }
+}

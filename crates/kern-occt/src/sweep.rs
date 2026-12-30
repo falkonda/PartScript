@@ -329,6 +329,9 @@ pub fn strung(pieces: &[Piece], ring: bool) -> Res<(Wire, Vertex)> {
     Ok((w, top_exp::first_vertex(&edges[0], true)))
 }
 
+/// How many pieces a surface along this way may have. Each span of a spline takes one or more of its own.
+pub fn most(pieces: &[Piece]) -> i32 { pieces.iter().map(|p| if let Piece::Spline(c) = p { 4 * Curve::whole(c).breaks().len() as i32 } else { 1 }).max().unwrap_or(1).max(100) }
+
 /// Curves without a simple swept surface: the port approximates one.
 fn free(t: &Tool, from: &Transform, pieces: &[Piece], twist: f64) -> Res<Shape> {
     let what = "the sweep failed";
@@ -337,6 +340,7 @@ fn free(t: &Tool, from: &Transform, pieces: &[Piece], twist: f64) -> Res<Shape> 
     for w in t.outline.moved(from)?.wires()? {
         let mut m = MakePipeShell::new(&path);
         m.set_tolerance(1e-6, 1e-6, 1e-4);
+        m.set_max_segments(most(pieces));
         if pieces.iter().any(|p| matches!(p, Piece::Helix { .. })) { m.set_mode_frenet(true).because(what)?; } else { m.set_rotation_minimizing_twist(twist).because(what)?; }
         // at the start, not where the way happens to come closest
         m.add_at(w.as_shape(), &first, false, false).because(what)?;
