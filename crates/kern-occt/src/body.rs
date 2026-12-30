@@ -1,10 +1,11 @@
 //! A solid or flat sheet with the features its faces and edges came from.
 use crate::fail::{Explain, Res};
-use crate::measure::{Info, measure};
-use kern_math::Aabb3;
+use crate::measure::{Info, Weight, measure, weigh};
+use kern_math::{Aabb3, Transform, Vec3};
 use kern_script::kernel::{EdgeInfo, FaceInfo, KernelError, Mass};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Builder, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// Features that own a face or edge, the first one first; more than one where touching faces
@@ -107,6 +108,15 @@ pub fn compound(v: impl IntoIterator<Item = Shape>) -> Res<Shape> {
     Ok(c.into_shape())
 }
 
+/// Turns by quarters only, so that a tight box stays one.
+fn square(t: &Transform) -> bool { [Vec3::X, Vec3::Y, Vec3::Z].into_iter().all(|v| { let d = t.direction(v); [d.x, d.y, d.z].into_iter().all(|x| x.abs() < 1e-12 || (x.abs() - 1.0).abs() < 1e-12) }) }
+
+/// The box around a box that was moved.
+pub fn moved_box(b: Aabb3, t: &Transform) -> Aabb3 {
+    if b.is_empty() { return b; }
+    Aabb3::from_points((0..8).map(|i| t.point(Vec3::new(if i & 1 == 0 { b.min.x } else { b.max.x }, if i & 2 == 0 { b.min.y } else { b.max.y }, if i & 4 == 0 { b.min.z } else { b.max.z }))))
+}
+
 pub struct Inner {
     pub shape: Shape,
     /// Faces without thickness, such as a section.
@@ -114,7 +124,12 @@ pub struct Inner {
     pub parts: Parts,
     pub face_tags: Vec<Tags>,
     pub edge_tags: Vec<Tags>,
+    id: u64,
+    /// The same shape in another place, which knows its sizes already, and the way from there.
+    kin: Option<(Body, Transform)>,
     info: OnceLock<Res<Info>>,
+    weight: OnceLock<Res<Weight>>,
+    reach: OnceLock<Aabb3>,
     pub lies: OnceLock<Res<Vec<crate::show::Lie>>>,
 }
 
@@ -131,7 +146,8 @@ impl Body {
     pub fn new(shape: Shape, parts: Parts, face_tags: Vec<Tags>, edge_tags: Vec<Tags>) -> Self {
         debug_assert!(parts.faces.len() == face_tags.len() && parts.edges.len() == edge_tags.len());
         let sheet = shape.shape_type() != ShapeEnum::Solid;
-        Self(Arc::new(Inner { shape, sheet, parts, face_tags, edge_tags, info: OnceLock::new(), lies: OnceLock::new() }))
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(Arc::new(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, face_tags, edge_tags, kin: None, info: OnceLock::new(), weight: OnceLock::new(), reach: OnceLock::new(), lies: OnceLock::new() }))
     }
 
     /// Everything in it belongs to one feature.
@@ -141,10 +157,42 @@ impl Body {
         Self::new(shape, parts, f, e)
     }
 
-    pub fn info(&self) -> Res<&Info> { self.info.get_or_init(|| measure(self)).as_ref().map_err(KernelError::clone) }
+    /// The same shape as `kin`, put somewhere else, as [`crate::show::apart`] tells. It costs next to nothing: everything
+    /// that is known of `kin` holds here as well.
+    pub fn like(kin: &Self, shape: Shape, feature: u32) -> Self {
+        let mut b = Self::made(shape, feature);
+        let kin = kin.kin().map_or(kin, |k| k.0);
+        if let (Some(t), Some(inner)) = (crate::show::apart(kin, &b), Arc::get_mut(&mut b.0)) { inner.kin = Some((kin.clone(), t)); }
+        b
+    }
+    /// The body that this one is a copy of, and the way from there to here.
+    pub fn kin(&self) -> Option<(&Self, &Transform)> { self.kin.as_ref().map(|k| (&k.0, &k.1)) }
+    /// A number for this very body, which no other one ever gets while the program runs.
+    pub fn id(&self) -> u64 { self.0.id }
+
+    pub fn info(&self) -> Res<&Info> {
+        self.info.get_or_init(|| {
+            // (a box that is turned some other way is no longer tight)
+            if let Some((k, t)) = self.kin() && square(t) && let Ok(i) = k.info() { return Ok(i.moved(t, self)); }
+            measure(self, &self.weight)
+        }).as_ref().map_err(KernelError::clone)
+    }
+    /// What was measured before, if anything.
+    pub fn known(&self) -> Option<&Info> { self.info.get()?.as_ref().ok() }
+    /// A box about as large as the body, always the same one for it. It comes much sooner than [`Body::bounds`].
+    pub fn reach(&self) -> Aabb3 {
+        match self.kin() { Some((k, t)) => moved_box(k.reach(), t), None => *self.reach.get_or_init(|| crate::measure::rough_box(self)) }
+    }
     pub fn faces(&self) -> Res<&[FaceInfo]> { Ok(&self.info()?.faces) }
     pub fn edges(&self) -> Res<&[EdgeInfo]> { Ok(&self.info()?.edges) }
-    pub fn mass(&self) -> Res<Mass> { Ok(self.info()?.mass) }
+    /// That of a copy is the same, however it is turned.
+    pub fn mass(&self) -> Res<Mass> {
+        if let Some(i) = self.known() { return Ok(i.mass); }
+        if let Some((k, t)) = self.kin() { let m = k.mass()?; return Ok(Mass { center: t.point(m.center), ..m }); }
+        self.weight.get_or_init(|| weigh(self)).as_ref().map(|w| w.mass).map_err(KernelError::clone)
+    }
+    /// Whether [`Body::mass`] answers at once. For free-form faces it may take seconds.
+    pub fn is_weighed(&self) -> bool { self.info.get().is_some() || self.weight.get().is_some() || self.kin().is_some_and(|k| k.0.is_weighed()) }
     pub fn bounds(&self) -> Res<Aabb3> { Ok(self.info()?.bounds) }
 
     pub fn face(&self, i: usize) -> Res<&Face> { self.parts.faces.get(i).because("internal error: no such face") }
