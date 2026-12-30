@@ -6,7 +6,7 @@ use kern_script::Kernel;
 use kern_script::kernel::{BoolOp, Cancel, Chamfer, Ctx, EdgeKind, FaceKind, Profile, Seg2};
 use std::collections::HashMap;
 
-const FINE: Fine = Fine { chord: 0.01, turn: 0.12 };
+const FINE: Fine = Fine { chord: 0.01, turn: 0.12, small: 0.0 };
 
 fn cx(f: u32) -> Ctx { Ctx::new(f, Cancel::default()) }
 fn frame(o: Vec3, z: Vec3) -> Frame { Frame::new(o, z, if z.x.abs() < 0.9 { Vec3::X } else { Vec3::Y }).unwrap() }
@@ -136,4 +136,48 @@ fn edges_without_a_corner_belong_together() {
     c.sort();
     c.dedup();
     assert_eq!(c.len(), 12);
+}
+
+/// Equal parts of an assembly are divided once; the others are the same triangles in another place.
+#[test]
+fn equal_parts_are_shown_once_and_moved() {
+    use kern_occt::show::{apart, chains, lies, moved};
+    use occt_gp::{Ax1, Dir, Pnt, Trsf};
+    let a = Occt.cylinder(&cx(1), &frame(Vec3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 1.0, 0.2)), 4.0, 9.0).unwrap();
+    let mut t = Trsf::default();
+    t.set_rotation(&Ax1::new(Pnt::new(3.0, 0.0, 1.0), Dir::new(0.0, 1.0, 1.0).unwrap()), 0.7);
+    let b = Body::made(a.shape.moved(&occt_topo::Location::new(&t)), 2);
+    let m = apart(&a, &b).unwrap();
+    assert!(apart(&a, &a).unwrap().point(Vec3::X).dist(Vec3::X) < 1e-12);
+    let (p, q) = (show(&a, FINE).unwrap(), show(&b, FINE).unwrap());
+    // (a round flat face can be divided in many ways, which are equally good)
+    assert_eq!((p.tri.len(), p.at.len()), (q.tri.len(), q.at.len()));
+    for (u, v) in p.at.iter().zip(&q.at) { assert!(m.point(*u).dist(*v) < 1e-9); }
+    for (u, v) in moved(&p.faces, &b, &m).iter().zip(&q.faces) {
+        assert!(u.from == v.from && u.hollow == v.hollow);
+        if let (Sits::Plane { n: x, .. }, Sits::Plane { n: y, .. }) = (u.sits, v.sits) { assert!(x.dist(y) < 1e-9 && u.out.dist(v.out) < 1e-9 && (u.spot - v.spot).dot(x).abs() < 1e-9); }
+        if let (Sits::Cylinder { axis: x, r: r1, .. }, Sits::Cylinder { axis: y, r: r2, .. }) = (u.sits, v.sits) { assert!(x.dist(y) < 1e-9 && r1 == r2); }
+    }
+    // A copy knows what is known of the first one, as if it had been measured itself.
+    for quarter in [true, false] {
+        let mut t = Trsf::default();
+        t.set_rotation(&Ax1::new(Pnt::new(3.0, 0.0, 1.0), Dir::new(0.0, 0.0, 1.0).unwrap()), if quarter { std::f64::consts::FRAC_PI_2 } else { 0.4 });
+        let place = a.shape.moved(&occt_topo::Location::new(&t));
+        let (c, d) = (Body::like(&a, place.clone(), 2), Body::made(place, 2));
+        assert!(c.kin().is_some_and(|k| k.0.id() == a.id()) && d.kin().is_none());
+        let (reach, exact) = (c.reach(), d.bounds().unwrap());
+        let near = 0.05 * exact.size().norm();
+        assert!(reach.inflate(near).contains(exact.min) && reach.inflate(near).contains(exact.max) && reach.size().norm() < 2.0 * exact.size().norm());
+        let (m, n) = (Occt.mass(&c).unwrap(), Occt.mass(&d).unwrap());
+        assert!((m.volume - n.volume).abs() < 1e-9 && m.center.dist(n.center) < 1e-9);
+        assert!(c.bounds().unwrap().min.dist(exact.min) < 1e-9 && c.bounds().unwrap().max.dist(exact.max) < 1e-9);
+        for (u, v) in Occt.faces(&c).unwrap().iter().zip(&Occt.faces(&d).unwrap()) {
+            assert!(u.bounds.min.dist(v.bounds.min) < 1e-9 && u.bounds.max.dist(v.bounds.max) < 1e-9 && u.mid.dist(v.mid) < 1e-9 && (u.area - v.area).abs() < 1e-9 && u.convex == v.convex && u.origin == v.origin);
+            match (u.kind, v.kind) { (FaceKind::Flat { normal: x }, FaceKind::Flat { normal: y }) => assert!(x.dist(y) < 1e-9), (FaceKind::Cylinder { axis: x, .. }, FaceKind::Cylinder { axis: y, .. }) => assert!(x.dist(y) < 1e-9), k => panic!("{k:?}") }
+        }
+        for (u, v) in Occt.edges(&c).unwrap().iter().zip(&Occt.edges(&d).unwrap()) { assert!(u.bounds.min.dist(v.bounds.min) < 1e-9 && u.mid.dist(v.mid) < 1e-9 && u.faces == v.faces && u.bend == v.bend && u.inner == v.inner); }
+        for (u, v) in lies(&c).unwrap().iter().zip(lies(&d).unwrap()) { assert!(u.rim.iter().zip(&v.rim).all(|(p, q)| p.dist(*q) < 1e-9) && u.hollow == v.hollow && u.from == v.from); }
+        assert_eq!(chains(&c), chains(&d));
+    }
+    assert!(apart(&a, &Occt.cylinder(&cx(1), &frame(Vec3::ZERO, Vec3::Z), 4.0, 9.0).unwrap()).is_none(), "made anew, so nothing is known");
 }
