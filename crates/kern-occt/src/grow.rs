@@ -980,7 +980,7 @@ pub fn stopped(s: Stop) -> KernelError {
 }
 
 /// One solid of faces that share their edges. Voids inside are allowed, loose pieces are not.
-fn solid(faces: Vec<(Shape, Tags)>, edges: Vec<(Edge, Tags)>) -> Res<Body> {
+pub fn solid(faces: Vec<(Shape, Tags)>, edges: Vec<(Edge, Tags)>) -> Res<Body> {
     let mut root: Vec<usize> = (0..faces.len()).collect();
     fn top(r: &mut [usize], mut i: usize) -> usize { while r[i] != i { r[i] = r[r[i]]; i = r[i]; } i }
     let mut map = IndexedMapOfShape::new();

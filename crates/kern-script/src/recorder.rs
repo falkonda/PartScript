@@ -450,10 +450,11 @@ impl Kernel for Recorder {
         Ok(out)
     }
     /// Takes away as much as a round of the middle radius.
-    fn swell(&self, cx: &Ctx, body: &Solid, edges: &[usize], r: [f64; 2]) -> KResult<Solid> {
-        let e: Vec<(usize, f64)> = edges.iter().map(|i| (*i, 0.5 * (r[0] + r[1]))).collect();
+    fn swell(&self, cx: &Ctx, body: &Solid, edges: &[usize], law: &Law) -> KResult<Solid> {
+        let r = law.at.windows(2).map(|w| 0.5 * (w[1][0] - w[0][0]) * (w[0][1] + w[1][1])).sum();
+        let e: Vec<(usize, f64)> = edges.iter().map(|i| (*i, r)).collect();
         let mut out = self.fillet(cx, body, &e)?;
-        out.log = log(cx, "swell", (edges, r), &[body]);
+        out.log = log(cx, "swell", (edges, law), &[body]);
         Ok(out)
     }
     fn chamfer(&self, cx: &Ctx, body: &Solid, edges: &[(usize, Chamfer)]) -> KResult<Solid> {

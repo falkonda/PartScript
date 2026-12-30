@@ -162,6 +162,15 @@ pub struct Path {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoolOp { Union, Difference, Intersection }
 
+/// How the radius of a round changes along a smooth run of edges.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Law {
+    /// Places as parts of the length of the run, from 0 to 1 and in this order, each with its radius.
+    pub at: Vec<[f64; 2]>,
+    /// Without a kink at the places, and level at both ends. Else the radius changes evenly from place to place.
+    pub smooth: bool,
+}
+
 /// Distances from the edge along its two faces.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chamfer {
@@ -288,9 +297,9 @@ pub trait Kernel: Send + Sync {
     /// Like a round, but without a jump in curvature where it meets the faces. The number is how far it
     /// reaches from the edge into each face.
     fn smooth(&self, cx: &Ctx, body: &Self::Body, edges: &[(usize, f64)]) -> KResult<Self::Body>;
-    /// Rounds whose radius changes evenly along each edge, from the first at its lower end to the second at
-    /// the other. For a level edge the left end counts as the lower one, and else the front one.
-    fn swell(&self, cx: &Ctx, body: &Self::Body, edges: &[usize], r: [f64; 2]) -> KResult<Self::Body>;
+    /// Rounds whose radius changes along each run of edges that go over into each other smoothly, beginning
+    /// at the lower end of the run. For a level one the left end counts as the lower one, and else the front one.
+    fn swell(&self, cx: &Ctx, body: &Self::Body, edges: &[usize], law: &Law) -> KResult<Self::Body>;
     fn chamfer(&self, cx: &Ctx, body: &Self::Body, edges: &[(usize, Chamfer)]) -> KResult<Self::Body>;
     /// Walls grow inward from the present faces. Without open faces the result has a closed void.
     fn shell(&self, cx: &Ctx, body: &Self::Body, open: &[usize], thickness: f64) -> KResult<Self::Body>;

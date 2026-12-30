@@ -92,7 +92,7 @@ impl Skin {
     pub fn normal(&self, u: f64, v: f64) -> Option<Vec3> { let n = self.surf.normal(u, v)?; Some(if self.turned { -n } else { n }) }
 
     /// Parameters of a point given by its position on an edge.
-    fn uv_at(&self, e: &Edge, reversed: bool, t: f64) -> Option<Point2> {
+    pub fn uv_at(&self, e: &Edge, reversed: bool, t: f64) -> Option<Point2> {
         if matches!(self.surf.kind, SurfKind::Plane) { return Some(Point2::new(0.0, 0.0)); }
         // `reversed` is as seen from outside, the port counts from the surface's own side.
         let e = e.oriented(if reversed != self.turned { Orientation::Reversed } else { Orientation::Forward });

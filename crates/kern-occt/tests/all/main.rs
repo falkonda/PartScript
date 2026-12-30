@@ -12,5 +12,6 @@ mod parts;
 mod promises;
 mod stock;
 mod sheet;
+mod swell;
 mod text;
 mod together;

@@ -577,7 +577,7 @@ b.faces(all).count>5 = True
 
 | Method | Result |
 |---|---|
-| `.fillet(r,sel...,to=,smooth=)` | rounds edges; all of them if no selector is given. With `to=` the radius changes evenly along each edge, from `r` at its lower end to `to` at the upper one, on a level edge from left to right or from front to back. With `smooth=True` the curve starts without a jump in curvature, so reflections run across it unbroken, and `r` is how far it reaches from the edge into each face |
+| `.fillet(r,sel...,to=,ease=,smooth=)` | rounds edges; all of them if no selector is given. With `to=` the radius changes along the edge and all that it goes on into smoothly, from `r` at the lower end, on a level one from the left or the front. `to=4` goes evenly to 4, `to=[3,2]` by way of 3 in the middle to 2, `to=[[0.2,3],[1,2]]` gives the places as parts of the length, and `ease=True` leaves out the kinks. An edge that comes back to its start needs the same radius there. With `smooth=True` the curve starts without a jump in curvature, so reflections run across it unbroken, and `r` is how far it reaches from the edge into each face |
 | `.chamfer(d,sel...,d2=,on=)` | cuts edges; with two sizes, `d` is measured on the face `on=` |
 | `.hole(d,at=,depth=,on=,cbore=,csink=,head=)` | `d` is the diameter, or a screw such as `"M4"`, which gives the hole that it goes through; `head="socket"` or `"flat"` makes room for its head |
 | `.shell(t,sel...)` | hollows with wall `t` inwards; the selected faces are open |

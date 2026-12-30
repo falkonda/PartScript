@@ -64,7 +64,8 @@ that face, outwards; `lid.on(case,top,by=bottom,gap=0)` lays its own face there,
 
 **Features** `.fillet(r,sel)` `.chamfer(d,sel)`: without `sel` all edges; both follow edges that
 go on smoothly. `.fillet(r,sel,smooth=True)` lets reflections run across without a break,
-and `.fillet(1,Z,to=4)` goes evenly from 1 at the lower (left, front) end of a straight edge to 4.
+and `.fillet(1,Z,to=4)` goes evenly from 1 at the lower (left, front) end of the edge to 4,
+`to=[3,2]` by way of 3 in the middle to 2, `to=[[0.2,3],[1,2]]` with places from 0 to 1, `ease=True` without kinks.
 `.hole(d,at=,depth=,on=,cbore=[wide,depth],csink=[wide,angle])` drills from above, or from
 another side with `on=bottom`, starting where it meets the body, and right through without
 `depth`; `wide` is the diameter at the surface; `at` is one point or a list in model coordinates.
