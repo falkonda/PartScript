@@ -1461,6 +1461,24 @@ impl<K: Kernel> Eval<'_, K> {
                 if !is_length(d.abs()) { return err(line, "the offset is zero or too large", "give a distance in mm; negative shrinks"); }
                 Ok(Value::Body(self.push(line, Op::Offset(d), vec![n])?))
             }
+            "extend" => {
+                let d = self.num_or(line, b, "d", 0.0)?;
+                if !is_length(d.abs()) { return err(line, "the length is zero or too large", "give it in mm; a negative one takes as much away"); }
+                let sel = match self.selection(line, b)? { Some(s) => Some(self.resolve(line, &s, n, What::Edges, &text)?.1), None => None };
+                let topo = self.topo(line, n)?;
+                Ok(Value::Body(self.push_text(line, Op::Extend { sel, d }, vec![n, topo], text)?))
+            }
+            "split" if matches!(b.vals.first(), Some(Some(Value::Body(_) | Value::Pick(_) | Value::Shape(_)))) => {
+                let by = match b.take("normal").unwrap_or(Value::None) {
+                    // a shape stands for its plane
+                    Value::Shape(p) => return { let v = [false, true].into_iter().map(|above| Ok(Value::Body(self.push(line, Op::Half { plane: p.frame, above }, vec![n])?))).collect::<Ev<Vec<_>>>()?; self.list(line, v) },
+                    Value::Pick(p) if p.what == What::Faces => { let (t, s) = self.resolve(line, &p.sel, p.body, What::Faces, &p.text)?; (p.body, t, s) }
+                    Value::Body(m) => { let (t, s) = self.resolve(line, &Sel::Word(Word::All), m, What::Faces, &text)?; (m, t, s) }
+                    _ => return err(line, "a body is split by a surface or by faces, not by edges", "such as b.split(c.faces(top))"),
+                };
+                let v = [false, true].into_iter().map(|above| Ok(Value::Body(self.push(line, Op::Side { by: by.2.clone(), above }, vec![n, by.0, by.1])?))).collect::<Ev<Vec<_>>>()?;
+                self.list(line, v)
+            }
             "section" | "split" => {
                 let (z, pos) = (self.direction(line, b, "normal", Vec3::Z)?, self.num_or(line, b, "pos", 0.0)?);
                 let Some(f) = z.normalized().and_then(|z| shape::face_frame(z * pos, z)) else { return err(line, "the plane has no direction", format!("b.{name}(Z,5)")) };

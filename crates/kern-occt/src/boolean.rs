@@ -230,7 +230,7 @@ fn unite(cx: &Ctx, all: &[&Body]) -> Res<Vec<Body>> {
 }
 
 pub fn boolean(cx: &Ctx, op: BoolOp, targets: &[&Body], tools: &[&Body]) -> Res<Vec<Body>> {
-    if tools.iter().any(|b| b.sheet) { return Err(KernelError::failed("a surface cannot cut or be joined").hint("make it solid first with .thicken(t); surfaces that meet in an edge are joined by sew(a,b)")); }
+    if tools.iter().any(|b| b.sheet) { return Err(KernelError::failed("a surface cannot cut or be joined").hint("b.split(s) splits a body with it; .thicken(t) makes it solid; surfaces that meet in an edge are joined by sew(a,b)")); }
     let near = |t: &Body| -> Res<Vec<&Body>> {
         let b = reach(t)?;
         tools.iter().filter_map(|x| match reach(x) { Ok(y) => y.intersects(&b).then_some(Ok(*x)), Err(e) => Some(Err(e)) }).collect()

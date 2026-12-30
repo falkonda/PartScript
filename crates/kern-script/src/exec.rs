@@ -173,6 +173,26 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             }
             Val::Body(Arc::new(v))
         }
+        Op::Side { by, above } => {
+            let (other, t) = (bodies(&input[1])?, topology(&input[2])?);
+            let on = split(t, &pick(by, t, What::Faces)?, What::Faces);
+            let i = match &on.iter().enumerate().filter(|p| !p.1.is_empty()).map(|p| p.0).collect::<Vec<_>>()[..] {
+                [i] => *i,
+                [] => return Err(Fail::op("no surface is given to split with", "such as b.split(path([-30,9,5],[30,9,5]).extrude([0,20,0]))")),
+                _ => return Err(Fail::op("the surfaces to split with are separate pieces", "join them first with sew(...), or split once with each")),
+            };
+            let by = By::Faces(&other[i], &on[i]);
+            let v: Vec<[Vec<K::Body>; 2]> = body()?.par_iter().map(|b| k.split(cx, b, &by)).collect::<KResult<_>>()?;
+            if v.iter().all(|s| s[0].len() + s[1].len() < 2) { return Err(Fail::op("the surface does not cut the body in two", "it has to go all the way through; make it larger, such as with .extend(d)")); }
+            let v: Vec<K::Body> = v.into_iter().flat_map(|[low, high]| if *above { high } else { low }).collect();
+            if v.is_empty() { return Err(Fail::op("nothing of the body lies on this side of the surface", "split with a surface that goes all the way through")); }
+            Val::Body(Arc::new(v))
+        }
+        Op::Extend { sel, d } => {
+            let topo = topology(&input[1])?;
+            let hit = sel.as_ref().map(|s| pick(s, topo, What::Edges)).transpose()?.map(|h| split(topo, &h, What::Edges));
+            each(body()?, |i, b| match &hit { None => Ok(k.extend(cx, b, &[], *d)?), Some(h) if h[i].is_empty() => Ok(b.clone()), Some(h) => Ok(k.extend(cx, b, &h[i], *d)?) })?
+        }
         Op::Fillet { sel, r, smooth } => {
             let topo = topology(&input[1])?;
             let hit = pick(sel, topo, What::Edges)?;

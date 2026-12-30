@@ -72,6 +72,12 @@ fn what_surfaces_cannot_do_is_said() {
         ("path([0,0,0],[0,0,9]).extrude(5)", "the line runs along the direction it is pulled in"),
         ("path([0,0],[5,5]).extrude(0)", "the extrusion has no height"),
         ("path([-5,0],[5,5]).revolve()", "the line crosses the axis it turns about"),
+        ("s.offset(-20)", "a round or pin is used up"),
+        ("s.extend(0)", "the length is zero"),
+        ("box(9,9,9).extend(3)", "only a surface can be extended"),
+        ("sew(s,circle(20).surface()).extend(3,round)", "is not open"),
+        ("box(9,9,9).split(s.at(100,0))", "the surface does not cut the body in two"),
+        ("box(90,90,90).split(s)", "the surface ends inside the body"),
     ] { let w = wrong(s); assert!(w.contains(say), "{s}: {w}"); }
 }
 
@@ -105,4 +111,30 @@ fn free_covers_get_a_thickness() {
         let area = Occt.mass(&bodies(&format!("b={s}"), "b")[0]).unwrap().area;
         for t in ["1.5", "-1.5", "1.5,center=True"] { let v = volume(&format!("{s}.thicken({t})")); assert!((v / area / 1.5 - 1.0).abs() < 0.01, "{s} {t}: {v}"); }
     }
+}
+
+fn area(src: &str) -> f64 { bodies(&format!("b={src}"), "b").iter().map(|b| { assert!(b.sheet && Occt.check(b).unwrap().is_empty(), "{src}"); Occt.mass(b).unwrap().area }).sum() }
+
+#[test]
+fn surfaces_are_moved_and_made_larger() {
+    let near = |s: &str, want: f64| { let v = area(s); assert!((v - want).abs() < 1e-6 * want, "{s}: {v} instead of {want}"); };
+    near("circle(10).outline().extrude(20).offset(2)", 480.0 * PI);
+    near("circle(10).outline().extrude(20).offset(-2)", 320.0 * PI);
+    near("circle(10).outline().extrude(20).extend(5)", 600.0 * PI);
+    near("circle(10).outline().extrude(20).extend(5,top)", 500.0 * PI);
+    near("rect(30,20).surface().extend(-5)", 200.0);
+    // a box without its lid is moved with its corners, and its rim goes up
+    near("box(20,20,20).faces(not top).surface().offset(1)", 22.0 * 22.0 + 4.0 * 22.0 * 21.0);
+    near("box(20,20,20).faces(not top).surface().extend(10,top)", 400.0 + 4.0 * 20.0 * 30.0);
+}
+
+#[test]
+fn a_surface_splits() {
+    let s = "wave=path([-40,-30,10],spline([-10,-30,20],[10,-30,5],[40,-30,15])).extrude([0,60,0])\nlower,upper=(box(60,40,30)-cylinder(8,40)).split(wave)";
+    let v = |n: &str| bodies(s, n).iter().map(|b| { assert!(Occt.check(b).unwrap().is_empty()); Occt.mass(b).unwrap().volume }).sum::<f64>();
+    let want = 60.0 * 40.0 * 30.0 - 64.0 * PI * 30.0;
+    assert!((v("lower") + v("upper") - want).abs() < 1e-6 * want && v("lower") < 0.6 * want && v("lower") > 0.3 * want);
+    is("box(20,20,20).split(rect(1,1).at(0,0,5))[0]", 2000.0);
+    is("box(20,20,20).split(box(40,40,40).at(0,0,8).faces(bottom))[1]", 400.0 * 8.0);
+    assert!((area("circle(10).surface().split(path([0,-20],[0,20]).extrude(5,center=True))[0]") - 50.0 * PI).abs() < 1e-6);
 }

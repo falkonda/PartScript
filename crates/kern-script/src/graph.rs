@@ -69,6 +69,8 @@ pub enum Op {
     Section(Frame),
     /// What lies on one side of the plane: `above` is the side its normal points to.
     Half { plane: Frame, above: bool },
+    /// The same for these faces of another body, which follows with its topology.
+    Side { by: Sel<Ids>, above: bool },
     /// Inputs: the body to place, topology of the body it is placed on, and its own if one of its faces comes to lie there.
     Place { on: Sel<Ids>, by: Option<Sel<Ids>>, gap: f64 },
     /// Inputs of these: body, its topology.
@@ -81,6 +83,8 @@ pub enum Op {
     Draft { sel: Option<Sel<Ids>>, neutral: Frame, angle: f64 },
     /// Takes faces away, and those around them close the gap.
     Remove(Sel<Ids>),
+    /// A surface that goes on by so much beyond these open edges, or beyond all of them. Inputs: body, its topology.
+    Extend { sel: Option<Sel<Ids>>, d: f64 },
     /// These faces alone, as surfaces.
     Take(Sel<Ids>),
     /// Puts other surfaces in the place of faces: a plane, or faces of another body, which follows with its topology.
@@ -182,6 +186,8 @@ impl Op {
             Op::Chamfer { sel, d1, d2, on } => { h.u64(17).f64(*d1).f64(*d2); sel.feed(h); h.u64(u64::from(on.is_some())); on.iter().for_each(|s| s.feed(h)); }
             Op::Remove(sel) => { h.u64(118); sel.feed(h); }
             Op::Take(sel) => { h.u64(127); sel.feed(h); }
+            Op::Side { by, above } => { h.u64(128).u64(u64::from(*above)); by.feed(h); }
+            Op::Extend { sel, d } => { h.u64(129).f64(*d).u64(u64::from(sel.is_some())); sel.iter().for_each(|s| s.feed(h)); }
             Op::Replace { sel, plane, by } => { h.u64(119).u64(u64::from(plane.is_some())).u64(u64::from(by.is_some())); sel.feed(h); plane.iter().for_each(|f| feed_frame(h, f)); by.iter().for_each(|s| s.feed(h)); }
             Op::Shell { open, t } => { h.u64(18).f64(*t).u64(u64::from(open.is_some())); open.iter().for_each(|s| s.feed(h)); }
             Op::Draft { sel, neutral, angle } => { h.u64(19).f64(*angle).u64(u64::from(sel.is_some())); feed_frame(h, neutral); sel.iter().for_each(|s| s.feed(h)); }
@@ -237,7 +243,8 @@ impl Op {
             Op::Move(_) => "move",
             Op::Offset(_) => "offset",
             Op::Section(_) => "section",
-            Op::Half { .. } => "split",
+            Op::Half { .. } | Op::Side { .. } => "split",
+            Op::Extend { .. } => "extend",
             Op::Place { .. } => "on",
             Op::Fillet { .. } | Op::Swell { .. } => "fillet",
             Op::Chamfer { .. } => "chamfer",
@@ -268,7 +275,7 @@ impl Op {
 
     /// The first input is a body whose features live on in the result.
     fn keeps_first(&self) -> bool {
-        matches!(self, Op::Offset(_) | Op::Thicken(..) | Op::Half { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
+        matches!(self, Op::Offset(_) | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
     }
 }
 

@@ -256,6 +256,9 @@ and the shape itself, laid flat. `thicken` and `sew` make solid bodies of them.
 | `shape.surface()` | the shape as a flat surface |
 | `b.faces(sel...).surface()` | a copy of these faces of a body |
 | `surface.thicken(t,center=)` | a solid wall of thickness `t`. Corners stay sharp, and the rims are square to the surface. `-t` goes to the other side, `center=True` half each way |
+| `surface.offset(d)` | the same surface `d` further out, or in with `-d`. Corners stay sharp |
+| `surface.extend(d,sel...)` | goes on by `d` beyond these open edges, or beyond all of them. Flat and round faces go on as they are, free ones as they bend. `-d` takes as much away |
+| `b.split(surface)` | cuts a solid or a surface in two: `behind,before=b.split(s)`, the front of the surface looks at the second. One of them is a trimmed surface |
 | `sew(a,b,...,gap=)` | joins surfaces where their edges meet, up to `gap` apart (0.01). As soon as it is closed all around, the result is solid |
 
 The front, to which `thicken` goes, is the outside of an outline and the upper side of a flat shape. With an open line
@@ -275,6 +278,9 @@ roof=(roof-cylinder(10,60)).thicken(-3)
 case=box(60,40,30)
 case.fillet(8,Z)
 cover=case.faces(top or round).surface().thicken(1.5)
+wave=path([-40,-30,10],spline([-10,-30,20],[10,-30,5],[40,-30,15])).extrude([0,60,0])
+lower,upper=(box(60,40,30)-cylinder(8,40)).split(wave)
+liner=wave.offset(-2).extend(-5)
 ```
 
 ### Sketches that solve themselves
@@ -622,7 +628,7 @@ b.faces(all).count>5 = True
 | `.replace(by,sel...)` | puts another surface in the place of faces, and those around them follow: `b.replace(c.faces(bottom),top)` lets the top end at the bottom of `c`, with its slope or curve. `by` is a face, a ball or other body with one fitting face, or a 2D shape for its whole plane |
 | `.offset(d)` | grows by `d`, shrinks if negative |
 | `.section(normal,pos)` | the flat cut at that position along the normal |
-| `.split(normal,pos)` | cuts the body in two there and gives both pieces, first the one below the plane: `low,high=b.split(Z,5)`. For parts that are printed in halves |
+| `.split(normal,pos)` | cuts the body in two there and gives both pieces, first the one below the plane: `low,high=b.split(Z,5)`. For parts that are printed in halves. A surface can cut as well: `b.split(s)` |
 
 All of them take `name="..."` for later selection. `fillet`, `chamfer` and `offset` also work on
 2D shapes, see above.
