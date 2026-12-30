@@ -550,6 +550,7 @@ dependencies = [
  "occt-gp",
  "occt-gprop",
  "occt-mesh",
+ "occt-parallel",
  "occt-sewing",
  "occt-shapeanalysis",
  "occt-shapefix",
