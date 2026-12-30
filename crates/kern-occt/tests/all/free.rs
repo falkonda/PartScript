@@ -118,3 +118,22 @@ fn a_spline_as_a_curve() {
     let area = |s: Seg2| Occt.mass(&up(&flat(std::iter::once(s).chain(base.clone()).collect(), vec![]), 1.0)).unwrap().volume;
     near(area(Seg2::Nurbs(c)), area(Seg2::Spline(q.to_vec())), 1e-10, "area");
 }
+
+/// Conics from nearly the straight way to nearly the corner itself: the weight of the corner runs from a hundredth to a hundred.
+#[test]
+fn strong_weights() {
+    let mut bad = vec![];
+    for r in [0.01, 0.05, 0.2, 0.5, 0.7, 0.8, 0.9, 0.95, 0.98, 0.99] {
+        let w = r / (1.0 - r);
+        let c = Nurbs { degree: 2, knots: vec![0., 0., 0., 1., 1., 1.], poles: vec![p(20., 0.), p(20., 20.), p(0., 20.)], weights: vec![1., w, 1.] };
+        // the area about the origin, by many narrow triangles
+        let at = |t: f64| { let (a, b, d) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t) * w, t * t); p(20.0 * (a + b), 20.0 * (b + d)) * (1.0 / (a + b + d)) };
+        let sum = |n: u32| (0..n).map(|i| at(f64::from(i) / f64::from(n)).cross(at(f64::from(i + 1) / f64::from(n))) * 0.5).sum::<f64>();
+        let area = (4.0 * sum(200_000) - sum(100_000)) / 3.0;
+        match Occt.extrude(&cx(1), &flat(vec![Seg2::Nurbs(c), Seg2::Line { a: p(0., 20.), b: p(0., 0.) }, Seg2::Line { a: p(0., 0.), b: p(20., 0.) }], vec![]), Vec3::Z * 10.0) {
+            Ok(b) => { let v = Occt.mass(&b).unwrap().volume; sound(&b); if (v / (area * 10.0) - 1.0).abs() > 1e-9 { bad.push(format!("{r}: {:e}", v / (area * 10.0) - 1.0)); } }
+            Err(e) => bad.push(format!("{r}: {}", e.message)),
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
