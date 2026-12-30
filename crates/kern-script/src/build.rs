@@ -9,7 +9,7 @@ use crate::flat;
 use crate::graph::{Field, HolePoint, HoleSpec, Op};
 use crate::hash::Hasher;
 use crate::hull;
-use crate::kernel::{Bend, BoolOp, EdgeInfo, EdgeKind, Kernel, Origin, Profile};
+use crate::kernel::{Bend, BoolOp, EdgeInfo, EdgeKind, Kernel, Nurbs, Origin, Profile};
 use crate::select::{CORNERS, Ids, Sel, Topo, What, Word, axis, pick};
 use crate::shape::{self, Bad, Elem};
 use crate::sig::{Sig, Slot, Ty};
@@ -706,7 +706,7 @@ impl<K: Kernel> Eval<'_, K> {
             "poly" => {
                 let r = self.num_or(line, b, "r", 0.0)?;
                 let e = self.elems(line, std::mem::take(&mut b.rest), "a point")?;
-                let points = e.iter().flat_map(|e| match e { Elem::Point(p) | Elem::Smooth(p) | Elem::ArcRadius { end: p, .. } => vec![*p], Elem::Arc { mid, end } => vec![*mid, *end], Elem::Spline(p) => p.clone() });
+                let points = e.iter().flat_map(|e| match e { Elem::Point(p) | Elem::Smooth(p) | Elem::ArcRadius { end: p, .. } => vec![*p], Elem::Arc { mid, end } => vec![*mid, *end], Elem::Spline(p) => p.clone(), Elem::Free(c) => c.poles.clone(), Elem::Oval { center, a, b, end } => vec![*center, *a, *b, *end] });
                 if let Some(p) = points.into_iter().find(|p| p.z != 0.0) { return err(line, format!("point {} of poly is not in the xy plane", point(p)), "draw with [x,y], then place the shape with .at(z=) or .on()"); }
                 self.shape(line, shape::poly(&e, r))
             }
@@ -877,6 +877,24 @@ impl<K: Kernel> Eval<'_, K> {
                 let p: Vec<Vec3> = self.elems(line, std::mem::take(&mut b.rest), "a point")?.into_iter().map(|e| match e { Elem::Point(p) => Ok(p), _ => err(line, "a spline takes only points", "spline([x,y],[x,y])") }).collect::<Ev<_>>()?;
                 if p.is_empty() { return err(line, "a spline needs at least one point", "spline([x,y],[x,y])"); }
                 Ok(Value::Elem(Arc::new(Elem::Spline(p))))
+            }
+            "nurbs" => {
+                let poles: Vec<Vec3> = self.elems(line, std::mem::take(&mut b.rest), "a pole")?.into_iter().map(|e| match e { Elem::Point(p) => Ok(p), _ => err(line, "nurbs takes only points as poles", "nurbs([x,y],[x,y],[x,y],knots=[0,0,0,0,1,1,1,1])") }).collect::<Ev<_>>()?;
+                let degree = match b.take("degree") { Some(v) => self.whole(line, v, "degree")?, None => 3 };
+                if !(1..=25).contains(&degree) { return err(line, format!("the degree is {degree}"), "use 1 to 25; 3 is usual"); }
+                let (degree, n) = (degree as usize, poles.len() + 1);
+                let knots = match b.take("knots") {
+                    Some(v) => self.numbers(line, v, "a knot")?,
+                    // Even steps, held at both ends.
+                    None => (0..n + degree + 1).map(|i| i.clamp(degree, n.max(degree)) as f64 - degree as f64).collect(),
+                };
+                let weights = match b.take("weights") { Some(v) => self.numbers(line, v, "a weight")?, None => vec![] };
+                self.charge(line, knots.len())?;
+                Ok(Value::Elem(Arc::new(Elem::Free(Nurbs { degree, knots, poles, weights }))))
+            }
+            "ellipse_arc" => {
+                let [center, a, u, end] = ["center", "a", "b", "end"].map(|n| self.opt_point(line, b, n, Vec3::ZERO));
+                Ok(Value::Elem(Arc::new(Elem::Oval { center: center?, a: a?, b: u?, end: end? })))
             }
             "helix" => { let (r, p, t) = (self.length(line, b, "r")?, self.length(line, b, "pitch")?, self.length(line, b, "turns")?); Ok(Value::Path(Arc::new(bad(line, shape::helix(r, p, t))?))) }
             "loft" => {

@@ -94,6 +94,23 @@ pub struct Curve { pub kind: CurveKind, raw: HCurve, trsf: Option<Trsf>, pub a: 
 
 fn basis_curve(c: &OCurve) -> &OCurve { if let OCurve::Trimmed(t) = c { basis_curve(t.basis_curve()) } else { c } }
 
+/// Where the weights of a curve differ much it runs quickly here and slowly there, and no polynomial comes near it over a whole
+/// piece. So pieces are halved until the speed in each of them is much the same.
+fn graded(weights: &[f64], out: &mut Vec<f64>, speed: impl Fn(f64) -> f64) {
+    let (lo, hi) = weights.iter().fold((f64::MAX, 0.0f64), |b, w| (b.0.min(*w), b.1.max(*w)));
+    if hi <= 1.5 * lo || out.len() < 2 { return; }
+    let (whole, mut open) = (std::mem::take(out), vec![]);
+    out.push(whole[0]);
+    for w in whole.windows(2) {
+        open.push((w[0], w[1], 0));
+        while let Some((a, b, deep)) = open.pop() {
+            let v = [0.0, 0.25, 0.5, 0.75, 1.0].map(|s| speed(a + (b - a) * s));
+            let (slow, fast) = v.iter().fold((f64::MAX, 0.0f64), |b, v| (b.0.min(*v), b.1.max(*v)));
+            if deep < 12 && fast > 2.5 * slow { let m = 0.5 * (a + b); open.extend([(m, b, deep + 1), (a, m, deep + 1)]); } else { out.push(b); }
+        }
+    }
+}
+
 fn curve_breaks(c: &OCurve, a: f64, b: f64, out: &mut Vec<f64>) {
     match c {
         OCurve::Line(_) => out.extend([a, b]),
@@ -108,8 +125,9 @@ fn curve_breaks(c: &OCurve, a: f64, b: f64, out: &mut Vec<f64>) {
                 let all: Vec<f64> = (from..=to).flat_map(|i| k[1..].iter().map(move |k| k + i as f64 * period)).collect();
                 knots(a, b, &all, out);
             } else { knots(a, b, k, out) }
+            if let Some(w) = s.weights_opt() { graded(w, out, |t| c.d1(t).map_or(0.0, |r| of_vec(&r.d1).norm())); }
         }
-        OCurve::Bezier(_) => out.extend([a, b]),
+        OCurve::Bezier(s) => { out.extend([a, b]); if let Some(w) = s.weights_opt() { graded(w, out, |t| c.d1(t).map_or(0.0, |r| of_vec(&r.d1).norm())); } }
         OCurve::Trimmed(t) => curve_breaks(t.basis_curve(), a, b, out),
         OCurve::Offset(o) => curve_breaks(o.basis_curve(), a, b, out),
         OCurve::Hyperbola(_) | OCurve::Parabola(_) => cuts(a, b, (b - a) / 8.0, out),
@@ -309,6 +327,11 @@ fn surface_breaks(s: &OSurface, along_u: bool, a: f64, b: f64, out: &mut Vec<f64
         (OSurface::Offset(o), _) => surface_breaks(o.basis_surface(), along_u, a, b, out),
         (OSurface::LinearExtrusion(e), true) => curve_breaks(e.basis_curve(), a, b, out),
         (OSurface::Revolution(r), false) => curve_breaks(r.basis_curve(), a, b, out),
+    }
+    if let OSurface::BSpline(f) = s && let Some(w) = f.weights_opt() {
+        let middle = |k: &[f64]| 0.5 * (k[0] + k[k.len() - 1]);
+        let other = if along_u { middle(f.v_knots()) } else { middle(f.u_knots()) };
+        graded(w, out, |t| if along_u { s.d1(t, other) } else { s.d1(other, t) }.map_or(0.0, |r| of_vec(if along_u { &r.d1u } else { &r.d1v }).norm()));
     }
 }
 

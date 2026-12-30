@@ -21,6 +21,7 @@ mod hash;
 mod hull;
 pub mod kernel;
 mod lex;
+pub mod nurbs;
 mod parse;
 mod recorder;
 mod rounded;

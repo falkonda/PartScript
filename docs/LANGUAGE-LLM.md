@@ -40,7 +40,9 @@ here too, exact and faster than on upright edges of a body; a wall is `s-s.offse
 `.extrude(h)` (also `[x,y,z]`, `center=True`, `twist=deg`), `.revolve(deg)` about z with x as radius and y as
 height, `.sweep(path)`, `loft(s,t.at(0,0,9),...,ruled=True)`. Paths: `path([x,y,z],...,r=)`
 `helix(r,pitch,turns)`. Among the points of `poly` and `path`: `arc([mid],[end])`
-`arc([end],r=5)` `spline([x,y],...)`, and `arc([end])`, which goes on smoothly.
+`arc([end],r=5)` `spline([x,y],...)`, `arc([end])`, which goes on smoothly, and exact:
+`nurbs([x,y],...,degree=3,knots=,weights=)` with the item before as first pole,
+`ellipse_arc([center],[a],[b],[end])` with half axes a, b.
 
 **Sketch**, when corners would need solving: draw roughly, then give rules and sizes.
 `s=sketch()`; `a=s.line([x,y],[x,y])` `s.arc(a.end,[mid],[end])` `s.circle(c,r)` `s.rect([x,y],[x,y])`

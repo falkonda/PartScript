@@ -1,6 +1,6 @@
 //! Plane outlines and sweep paths: built here, exactly, before the kernel sees them.
 use crate::diag::point;
-use crate::kernel::{Path, Profile, Seg2, Seg3};
+use crate::kernel::{Nurbs, Path, Profile, Seg2, Seg3};
 use crate::trim::{self, Cut};
 use kern_math::{Frame, Point2, Point3, Transform, Vec2, Vec3, tol};
 use std::f64::consts::TAU;
@@ -22,9 +22,34 @@ pub enum Elem {
     Smooth(Vec3),
     /// From the previous point through all of these.
     Spline(Vec<Vec3>),
+    /// Along the ellipse with these half axes to `end`, turning from `a` towards `b`.
+    Oval { center: Vec3, a: Vec3, b: Vec3, end: Vec3 },
+    /// A free curve by its poles. The previous point is the first one and is left out here.
+    Free(Nurbs<Vec3>),
 }
 
 const MIDDLE: &str = "give the arc a middle point too: arc([middle],[end])";
+
+/// A free curve that goes on from `at`.
+fn on_from(at: Vec3, c: &Nurbs<Vec3>) -> Result<Nurbs<Vec3>, Bad> {
+    let c = Nurbs { poles: std::iter::once(at).chain(c.poles.iter().copied()).collect(), ..c.clone() };
+    match c.wrong() {
+        Some(why) => bad(format!("nurbs: {why}"), "the item before is the first pole; with n poles in all it takes n+degree+1 knots, the first and the last degree+1 times"),
+        None => Ok(c),
+    }
+}
+
+/// Whether an ellipse has its half axes square to each other and goes through both ends.
+fn on_oval(center: Vec3, a: Vec3, b: Vec3, ends: [Vec3; 2]) -> Result<(), Bad> {
+    if a.norm() < tol::LINEAR || b.norm() < tol::LINEAR || a.dot(b).abs() > 1e-9 * a.norm() * b.norm() { return bad("the half axes of the ellipse are not square to each other", "ellipse_arc([center],[a],[b],[end]), with a and b as directions from the center"); }
+    for p in ends {
+        let q = p - center;
+        let (s, t) = (q.dot(a) / a.norm2(), q.dot(b) / b.norm2());
+        let off = (q - a * s - b * t).norm().max((s.hypot(t) - 1.0).abs() * a.norm().max(b.norm()));
+        if off > 1e-5 { return bad(format!("{} does not lie on the ellipse", point(p)), format!("the ellipse passes it at a distance of about {}", crate::diag::num(off))); }
+    }
+    Ok(())
+}
 
 fn xy(p: Vec3) -> Point2 { Point2::new(p.x, p.y) }
 pub fn show(p: Point2) -> String { format!("[{},{}]", crate::diag::num(p.x), crate::diag::num(p.y)) }
@@ -42,7 +67,8 @@ fn circumcentre(a: Point2, b: Point2, c: Point2) -> Option<Point2> {
 /// `None` for a whole circle or ellipse.
 pub fn seg_ends(s: &Seg2) -> Option<(Point2, Point2)> {
     match s {
-        Seg2::Line { a, b } | Seg2::Arc { a, b, .. } => Some((*a, *b)),
+        Seg2::Line { a, b } | Seg2::Arc { a, b, .. } | Seg2::EllipseArc { a, b, .. } => Some((*a, *b)),
+        Seg2::Nurbs(c) => Some(c.ends()),
         Seg2::Spline(p) => Some((p[0], p[p.len() - 1])),
         Seg2::Circle { .. } | Seg2::Ellipse { .. } => None,
     }
@@ -65,6 +91,8 @@ pub fn signed_area(l: &[Seg2]) -> f64 {
             0.5 * (a.dist(*center).powi(2) * t + center.cross(*b - *a))
         }
         Seg2::Spline(p) => p.windows(2).map(|w| 0.5 * w[0].cross(w[1])).sum(),
+        Seg2::Nurbs(_) => crate::flat::rough(s).windows(2).map(|w| 0.5 * w[0].cross(w[1])).sum(),
+        Seg2::EllipseArc { a, b, center, u, v } => 0.5 * (crate::flat::oval(*a, *b, *center, *u, *v).1 * u.cross(*v) + center.cross(*b - *a)),
         Seg2::Circle { r, ccw, .. } => 0.5 * TAU * r * r * if *ccw { 1.0 } else { -1.0 },
         Seg2::Ellipse { a, b, .. } => 0.5 * TAU * a.cross(*b),
     }).sum()
@@ -77,6 +105,8 @@ pub fn reversed(l: &[Seg2]) -> Vec<Seg2> {
         Seg2::Spline(p) => Seg2::Spline(p.iter().rev().copied().collect()),
         Seg2::Circle { center, r, ccw } => Seg2::Circle { center: *center, r: *r, ccw: !ccw },
         Seg2::Ellipse { center, a, b } => Seg2::Ellipse { center: *center, a: *a, b: -*b },
+        Seg2::Nurbs(c) => Seg2::Nurbs(c.reversed()),
+        Seg2::EllipseArc { a, b, center, u, v } => Seg2::EllipseArc { a: *b, b: *a, center: *center, u: *u, v: -*v },
     }).collect()
 }
 
@@ -91,6 +121,8 @@ fn map_loop(l: &[Seg2], m: &dyn Fn(Point2) -> Point2, k: f64, flip: bool) -> Vec
         Seg2::Spline(p) => Seg2::Spline(p.iter().map(|p| m(*p)).collect()),
         Seg2::Circle { center, r, ccw } => Seg2::Circle { center: m(*center), r: r * k, ccw: *ccw != flip },
         Seg2::Ellipse { center, a, b } => Seg2::Ellipse { center: m(*center), a: m(*a) - o, b: m(*b) - o },
+        Seg2::Nurbs(c) => Seg2::Nurbs(c.map(m)),
+        Seg2::EllipseArc { a, b, center, u, v } => Seg2::EllipseArc { a: m(*a), b: m(*b), center: m(*center), u: m(*u) - o, v: m(*v) - o },
     }).collect()
 }
 
@@ -137,7 +169,7 @@ pub fn poly(items: &[Elem], r: f64) -> Result<Profile, Bad> {
             Elem::Point(p) => {
                 // Repeating the first point at the end is harmless; the same goes for a closing arc.
                 if xy(*p).dist(at) >= tol::LINEAR { segs.push(Seg2::Line { a: at, b: xy(*p) }); }
-                else if !(segs.len() >= 2 && xy(*p) == first) { return bad(format!("point {} is given twice in a row", show(at)), "remove one"); }
+                else if segs.is_empty() || xy(*p) != first { return bad(format!("point {} is given twice in a row", show(at)), "remove one"); }
                 xy(*p)
             }
             Elem::Arc { mid, end } => {
@@ -176,17 +208,31 @@ pub fn poly(items: &[Elem], r: f64) -> Result<Profile, Bad> {
                 segs.push(Seg2::Spline(v));
                 e
             }
+            Elem::Oval { center, a, b, end } => {
+                let flat = |p: &Vec3| Vec3::new(p.x, p.y, 0.0);
+                on_oval(flat(center), flat(a), flat(b), [Vec3::new(at.x, at.y, 0.0), flat(end)])?;
+                if xy(*end).dist(at) < tol::LINEAR { return bad("the part of the ellipse ends where it starts", "write ellipse(rx,ry) for a whole one"); }
+                segs.push(Seg2::EllipseArc { a: at, b: xy(*end), center: xy(*center), u: xy(*a), v: xy(*b) });
+                xy(*end)
+            }
+            Elem::Free(c) => {
+                let c = on_from(Vec3::new(at.x, at.y, 0.0), c)?.map(xy);
+                let e = c.ends().1;
+                segs.push(Seg2::Nurbs(c));
+                e
+            }
         };
         at = end;
     }
     // Snap the closing point: it may differ from the first one by less than the tolerance.
     match segs.last_mut() {
-        Some(Seg2::Line { b, .. } | Seg2::Arc { b, .. }) => *b = first,
+        Some(Seg2::Line { b, .. } | Seg2::Arc { b, .. } | Seg2::EllipseArc { b, .. }) => *b = first,
+        Some(Seg2::Nurbs(c)) => if let Some(e) = c.poles.last_mut() { *e = first },
         Some(Seg2::Spline(p)) => if let Some(e) = p.last_mut() { *e = first },
         _ => {}
     }
     let straight = segs.iter().all(|s| matches!(s, Seg2::Line { .. }));
-    if segs.len() < if straight { 3 } else { 2 } && !matches!(segs.as_slice(), [Seg2::Spline(p)] if p.len() > 3) {
+    if segs.len() < if straight { 3 } else { 2 } && !matches!(segs.as_slice(), [Seg2::Spline(p) | Seg2::Nurbs(Nurbs { poles: p, .. })] if p.len() > 3) {
         return bad("the outline has too few points to enclose an area", "give at least 3 points");
     }
     let size = segs.iter().filter_map(seg_ends).map(|(a, _)| a.dist(first)).fold(0.0, f64::max);
@@ -278,6 +324,22 @@ pub fn path(items: &[Elem], r: f64) -> Result<Path, Bad> {
                 segs.push(Seg3::Spline(v));
                 p[p.len() - 1]
             }
+            Elem::Oval { center, a, b, end } => {
+                on_oval(*center, *a, *b, [at, *end])?;
+                if end.dist(at) < tol::LINEAR { return bad("the part of the ellipse ends where it starts", "make two parts of it"); }
+                let angle = |p: Vec3| ((p - *center).dot(*b) / b.norm2()).atan2((p - *center).dot(*a) / a.norm2());
+                let mut c = Nurbs::oval(*center, *a, *b, angle(at), (angle(*end) - angle(at)).rem_euclid(TAU));
+                let n = c.poles.len() - 1;
+                (c.poles[0], c.poles[n]) = (at, *end);
+                segs.push(Seg3::Nurbs(c));
+                *end
+            }
+            Elem::Free(c) => {
+                let c = on_from(at, c)?;
+                let e = c.ends().1;
+                segs.extend(c.smooth_parts().into_iter().map(|c| if c.poles.len() == 2 { Seg3::Line { a: c.poles[0], b: c.poles[1] } } else { Seg3::Nurbs(c) }));
+                e
+            }
         };
         at = end;
     }
@@ -313,7 +375,7 @@ pub fn path(items: &[Elem], r: f64) -> Result<Path, Bad> {
     }
     for i in 1..out.len() {
         let end = path_ends(&out[i - 1]).1;
-        match &mut out[i] { Seg3::Line { a, .. } | Seg3::Arc { a, .. } => *a = end, Seg3::Spline(p) => p[0] = end, Seg3::Helix { .. } => {} }
+        match &mut out[i] { Seg3::Line { a, .. } | Seg3::Arc { a, .. } => *a = end, Seg3::Spline(p) => p[0] = end, Seg3::Nurbs(c) => c.poles[0] = end, Seg3::Helix { .. } => {} }
     }
     Ok(Path { segs: out })
 }
@@ -329,6 +391,7 @@ fn path_ends(s: &Seg3) -> (Point3, Point3) {
     match s {
         Seg3::Line { a, b } | Seg3::Arc { a, b, .. } => (*a, *b),
         Seg3::Spline(p) => (p[0], p[p.len() - 1]),
+        Seg3::Nurbs(c) => c.ends(),
         Seg3::Helix { frame, r, pitch, turns } => {
             let (s, c) = (TAU * turns).sin_cos();
             (frame.to_world(Vec3::new(*r, 0.0, 0.0)), frame.to_world(Vec3::new(r * c, r * s, pitch * turns)))
@@ -350,6 +413,7 @@ fn heading(s: &Seg3) -> Option<Vec3> {
     match s {
         Seg3::Line { a, b } => (*b - *a).normalized(),
         Seg3::Arc { a, mid, b } => arc_heading(*a, *mid, *b, *b).normalized(),
+        Seg3::Nurbs(c) => { let r = c.reversed(); (r.poles[0] - r.ahead()).normalized() }
         Seg3::Spline(_) | Seg3::Helix { .. } => None,
     }
 }
@@ -362,6 +426,7 @@ pub fn path_start(p: &Path) -> (Point3, Vec3) {
         Seg3::Line { a, b } => *b - *a,
         Seg3::Arc { a, mid, b } => arc_heading(*a, *mid, *b, *a),
         Seg3::Spline(p) => p[1] - p[0],
+        Seg3::Nurbs(c) => c.ahead() - c.poles[0],
         Seg3::Helix { frame, r, pitch, .. } => frame.y() * (TAU * r) + frame.z() * *pitch,
     };
     (path_ends(s).0, dir.normalized().unwrap_or(Vec3::Z))
@@ -372,6 +437,7 @@ pub fn transform_path(p: &Path, t: &Transform) -> Option<Path> {
         Seg3::Line { a, b } => Seg3::Line { a: t.point(*a), b: t.point(*b) },
         Seg3::Arc { a, mid, b } => Seg3::Arc { a: t.point(*a), mid: t.point(*mid), b: t.point(*b) },
         Seg3::Spline(p) => Seg3::Spline(p.iter().map(|p| t.point(*p)).collect()),
+        Seg3::Nurbs(c) => Seg3::Nurbs(c.map(|p| t.point(p))),
         Seg3::Helix { frame, r, pitch, turns } => {
             let k = t.scale();
             // A mirrored helix turns the other way: same x axis, z reversed, pitch reversed.

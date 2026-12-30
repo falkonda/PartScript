@@ -187,6 +187,12 @@ Inside `poly` and `path`, an item may also be `arc([mid],[end])`, an arc through
 point, `arc([end])`, the arc that goes on from the item before without a corner,
 `arc([end],r=5)`, an arc of that radius that turns left (`r=-5` turns right), or
 `spline([x,y],...)`, a smooth curve through the points. Each starts where the last item ended.
+Two more are exact copies of what other CAD programs draw. `nurbs([x,y],...,degree=3,knots=,weights=)`
+is a free curve that its poles pull: the item before is the first pole, the curve ends at the last
+one, and without `knots` the poles are spread evenly. With `knots` it takes the number of poles plus
+the degree plus one of them, the first and the last one `degree+1` times.
+`ellipse_arc([center],[a],[b],[end])` follows the ellipse with the half axes `a` and `b`, two
+directions that are square to each other, and turns from `a` towards `b` until `end`.
 In a `path` an arc given by its end and `r=` must go on without a corner, and a spline leaves and
 meets the items next to it without one. A list of points may be given as one argument.
 
@@ -223,6 +229,8 @@ pipe=(circle(5)-circle(4)).sweep(path([0,0,0],[0,0,40],[50,0,40],r=10))
 spring=circle(1).sweep(helix(10,5,4))
 horn=loft(rect(20,20),circle(5).at(0,0,30),ruled=True)
 tab=poly([0,0],[10,0],arc([12,5],[10,10]),spline([5,12],[0,10])).extrude(2)
+drop=poly([0,0],nurbs([20,-4],[40,-16],[40,16],[20,4],[0,0])).extrude(3)
+arch=poly([30,0],ellipse_arc([0,0],[30,0],[0,10],[-30,0])).extrude(5)
 lever=(hull(circle(12),circle(6).at(50,0))-circle(7)-circle(3).at(50,0)).extrude(8)
 bend=circle(3).sweep(path([0,0,0],[0,0,20],arc([30,0,50]),[60,0,50]))
 nut=ngon(6,across=10).extrude(5)

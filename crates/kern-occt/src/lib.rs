@@ -23,6 +23,7 @@ mod tilt;
 
 pub use ask::inside;
 pub use body::Body;
+pub use profile::through;
 
 use fail::Res;
 use kern_math::{Aabb3, Frame, Transform, Vec3};
