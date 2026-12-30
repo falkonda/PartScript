@@ -260,6 +260,7 @@ and the shape itself, laid flat. `thicken` and `sew` make solid bodies of them.
 | `surface.extend(d,sel...)` | goes on by `d` beyond these open edges, or beyond all of them. Flat and round faces go on as they are, free ones as they bend. `-d` takes as much away |
 | `b.split(surface)` | cuts a solid or a surface in two: `behind,before=b.split(s)`, the front of the surface looks at the second. One of them is a trimmed surface |
 | `patch(edges or path,...,smooth=,bulge=)` | a surface over a closed run of open edges or lines; `patch(s)` fills all openings of a surface, one body each. Flat where the edges are, else the surface that bends least. `smooth=True` goes over into the faces beside it without a kink, `bulge` (1) says how far it swells |
+| `ruled(edges,d,angle=,along=,other=)` | straight lines of the length `d` out of edges, one surface for each run of them. `angle` counts from the face beside them: 0 goes on like it, 90 stands upright on it, 180 lies back on it. `along=Z` counts from a direction instead, and `angle` leans away from the body. Around the top of a block that face is the top, with `other=True` the sides. Corners close |
 | `sew(a,b,...,gap=)` | joins surfaces where their edges meet, up to `gap` apart (0.01). As soon as it is closed all around, the result is solid |
 
 The front, to which `thicken` goes, is the outside of an outline and the upper side of a flat shape. With an open line
@@ -285,6 +286,9 @@ liner=wave.offset(-2).extend(-5)
 tube=circle(15).outline().extrude(40)
 capsule=sew(tube,patch(tube.edges(top),smooth=True),patch(tube.edges(bottom)))
 sail=patch(path([0,0,0],[60,0,20],spline([55,30,35],[40,60,10]),[0,0,0]))
+block=box(40,30,20)
+parting=ruled(block.edges(top),15)
+skirt=ruled(block.edges(bottom),8,along=-Z,angle=20)
 ```
 
 ### Sketches that solve themselves

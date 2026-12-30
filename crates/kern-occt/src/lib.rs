@@ -20,6 +20,7 @@ mod miss;
 mod patch;
 mod plate;
 mod profile;
+mod ruled;
 pub mod show;
 mod skin;
 mod sheet;
@@ -80,6 +81,7 @@ impl kern_script::Kernel for Occt {
     fn split(&self, cx: &Ctx, b: &Body, by: &By<'_, Body>) -> Res<[Vec<Body>; 2]> { cleave::split(cx, b, by) }
     fn extend(&self, cx: &Ctx, b: &Body, edges: &[usize], d: f64) -> Res<Body> { skin::extend(cx, b, edges, d) }
     fn patch(&self, cx: &Ctx, edges: &[(&Body, &[usize])], lines: &[Path], smooth: bool, full: f64) -> Res<Vec<Body>> { patch::over(cx, edges, lines, smooth, full) }
+    fn ruled(&self, cx: &Ctx, b: &Body, edges: &[usize], along: Option<Vec3>, d: f64, angle: f64, other: bool) -> Res<Vec<Body>> { ruled::along(cx, b, edges, along, d, angle, other) }
     fn remove(&self, cx: &Ctx, b: &Body, f: &[usize]) -> Res<Vec<Body>> { change::remove(cx, b, f) }
     fn replace(&self, cx: &Ctx, b: &Body, f: &[usize], by: &By<'_, Body>) -> Res<Vec<Body>> { change::replace(cx, b, f, by) }
     fn draft(&self, cx: &Ctx, b: &Body, f: &[usize], neutral: &Frame, angle: f64) -> Res<Body> { change::draft(cx, b, f, neutral, angle) }
