@@ -6,7 +6,7 @@ use crate::merge::merge;
 use crate::geom::{Curve, at, ax1, gauss, of_vec, ovec, pnt};
 use crate::profile::{self, Outline};
 use kern_math::{Frame, Transform, Vec2, Vec3};
-use kern_script::kernel::{BoolOp, Ctx, KernelError, Nurbs, Path, Profile, Seg3, wound};
+use kern_script::kernel::{BoolOp, Ctx, ErrorKind, KernelError, Nurbs, Path, Profile, Seg3, wound};
 use occt_brepbuilder::MakeEdge;
 use occt_brepfill::api::{MakePipeShell, ThruSections};
 use occt_geom::{Curve as OCurve, CylindricalSurface, GeomCurve, HCurve, Surface};
@@ -538,7 +538,7 @@ pub fn sweep(cx: &Ctx, p: &Profile, path: &Path) -> Res<Body> {
     for r in &runs { parts.extend(run(cx, &tool, r)?); }
     let single = parts.len() == 1;
     let b = if single { parts.remove(0) } else {
-        let mut v = boolean(cx, BoolOp::Union, &parts.iter().collect::<Vec<_>>(), &[]).map_err(|_| KernelError::failed("the pieces of the sweep cannot be joined").hint("round the corners of the path with r="))?;
+        let mut v = boolean(cx, BoolOp::Union, &parts.iter().collect::<Vec<_>>(), &[]).map_err(|e| if e.kind == ErrorKind::Cancelled { e } else { KernelError::failed("the pieces of the sweep cannot be joined").hint("round the corners of the path with r=") })?;
         if v.len() != 1 { note(what, &format!("{} separate pieces", v.len())); return Err(KernelError::failed("the pieces of the sweep cannot be joined").hint("round the corners of the path with r=")); }
         v.remove(0)
     };
