@@ -53,6 +53,17 @@ fn tidy_box(b: Aabb3, size: f64) -> Aabb3 { if b.is_empty() { b } else { Aabb3 {
 #[derive(Clone, Copy, Default)]
 struct Sum { area: f64, flux: f64, moment: Vec3 }
 
+/// An integral in parts so small that half the points say the same: where a free line almost turns back, its length runs through a root
+/// that no polynomial follows.
+fn settled(part: &impl Fn(f64, f64, usize) -> Sum, a: f64, b: f64, n: usize, deep: u32) -> Sum {
+    let s = part(a, b, n);
+    if deep == 0 || (s.area - part(a, b, n / 2).area).abs() <= 1e-9 * s.area.abs() { return s; }
+    let m = 0.5 * (a + b);
+    let mut s = settled(part, a, m, n, deep - 1);
+    s.add(settled(part, m, b, n, deep - 1), 1.0);
+    s
+}
+
 impl Sum {
     fn add(&mut self, o: Sum, w: f64) { self.area += w * o.area; self.flux += w * o.flux; self.moment += o.moment * w; }
 }
@@ -271,7 +282,8 @@ impl Skin {
         };
         let (nu, nv) = self.surf.points();
         // The area of a free form has a root in it.
-        let (nu, nv) = if sheet && matches!(self.surf.kind, SurfKind::Other) { (24, 24) } else { (nu, nv) };
+        let fine = sheet && matches!(self.surf.kind, SurfKind::Other);
+        let (nu, nv) = if fine { (24, 24) } else { (nu, nv) };
         let v0 = self.passes.iter().map(|p| (p.at(p.a), p.at(p.b))).find(|(a, b)| (a.y - b.y).abs() < 1e-12 && (a.x - b.x).abs() > 1e-9).map_or(self.uv[2], |p| p.0.y);
         // The points of whole pieces along v serve every u.
         let known: RefCell<HashMap<(u64, u64), Rc<Vec<(Base, f64)>>>> = RefCell::default();
@@ -296,8 +308,8 @@ impl Skin {
                 return s;
             }
             for w in k.windows(2) {
-                let (m, h) = (0.5 * (w[0] + w[1]), 0.5 * (w[1] - w[0]));
-                for (x, g) in gauss(nv) { s.add(f(self.surf.d1(u, m + h * x)), g * h * sign); }
+                let part = |a: f64, b: f64, n: usize| { let (m, h) = (0.5 * (a + b), 0.5 * (b - a)); let mut s = Sum::default(); for (x, g) in gauss(n) { s.add(f(self.surf.d1(u, m + h * x)), g * h); } s };
+                s.add(if fine { settled(&part, w[0], w[1], nv, 10) } else { part(w[0], w[1], nv) }, sign);
             }
             s
         };
@@ -346,6 +358,16 @@ impl Skin {
             for w in k.windows(2) {
                 let (m, h) = (0.5 * (w[0] + w[1]), 0.5 * (w[1] - w[0]));
                 if h <= 0.0 { continue; }
+                if line && fine {
+                    let part = |a: f64, b: f64, n: usize| {
+                        let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
+                        let mut s = Sum::default();
+                        for (x, g) in gauss(n) { if let Ok(r) = p.pc.d1(m + h * x) && r.d1.x() != 0.0 { s.add(inner(r.p.x(), r.p.y()), g * h * r.d1.x()); } }
+                        s
+                    };
+                    out.add(settled(&part, w[0], w[1], full, 10), sign);
+                    continue;
+                }
                 // The curves of a file come in hundreds of short pieces. The shorter, the straighter is all that lies along them.
                 let n = match least {
                     Some(least) if !line => {

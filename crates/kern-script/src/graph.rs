@@ -150,6 +150,7 @@ fn feed_path(h: &mut Hasher, p: &Path) {
             Seg3::Line { a, b } => { h.u64(1); feed3(h, *a); feed3(h, *b); }
             Seg3::Arc { a, mid, b } => { h.u64(2); feed3(h, *a); feed3(h, *mid); feed3(h, *b); }
             Seg3::Spline(p) => { h.u64(3).u64(p.len() as u64); p.iter().for_each(|p| feed3(h, *p)); }
+            Seg3::Through(p) => { h.u64(6).u64(p.len() as u64); p.iter().for_each(|p| feed3(h, *p)); }
             Seg3::Nurbs(c) => { h.u64(5); feed_nurbs(h, c); c.poles.iter().for_each(|p| feed3(h, *p)); }
             Seg3::Helix { frame, r, pitch, turns, grow } => { h.u64(4).f64(*r).f64(*pitch).f64(*turns).f64(*grow); feed_frame(h, frame); }
         }

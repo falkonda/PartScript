@@ -375,7 +375,7 @@ pub fn path(items: &[Elem], r: f64) -> Result<Path, Bad> {
     }
     for i in 1..out.len() {
         let end = path_ends(&out[i - 1]).1;
-        match &mut out[i] { Seg3::Line { a, .. } | Seg3::Arc { a, .. } => *a = end, Seg3::Spline(p) => p[0] = end, Seg3::Nurbs(c) => c.poles[0] = end, Seg3::Helix { .. } => {} }
+        match &mut out[i] { Seg3::Line { a, .. } | Seg3::Arc { a, .. } => *a = end, Seg3::Spline(p) | Seg3::Through(p) => p[0] = end, Seg3::Nurbs(c) => c.poles[0] = end, Seg3::Helix { .. } => {} }
     }
     Ok(Path { segs: out })
 }
@@ -391,7 +391,7 @@ pub fn helix(r: f64, pitch: f64, turns: f64, grow: f64) -> Result<Path, Bad> {
 fn path_ends(s: &Seg3) -> (Point3, Point3) {
     match s {
         Seg3::Line { a, b } | Seg3::Arc { a, b, .. } => (*a, *b),
-        Seg3::Spline(p) => (p[0], p[p.len() - 1]),
+        Seg3::Spline(p) | Seg3::Through(p) => (p[0], p[p.len() - 1]),
         Seg3::Nurbs(c) => c.ends(),
         Seg3::Helix { frame, r, pitch, turns, grow } => (frame.to_world(Vec3::new(*r, 0.0, 0.0)), frame.to_world(wound(*r, *pitch, *grow, TAU * turns)[0])),
     }
@@ -412,7 +412,7 @@ fn heading(s: &Seg3) -> Option<Vec3> {
         Seg3::Line { a, b } => (*b - *a).normalized(),
         Seg3::Arc { a, mid, b } => arc_heading(*a, *mid, *b, *b).normalized(),
         Seg3::Nurbs(c) => { let r = c.reversed(); (r.poles[0] - r.ahead()).normalized() }
-        Seg3::Spline(_) | Seg3::Helix { .. } => None,
+        Seg3::Spline(_) | Seg3::Through(_) | Seg3::Helix { .. } => None,
     }
 }
 
@@ -436,7 +436,7 @@ pub fn outlines(p: &Profile) -> Vec<Path> {
                 let at = |x: f64, y: f64| w(*center + Vec2::new(x * r, if *ccw { y * r } else { -y * r }));
                 vec![Seg3::Arc { a: at(1.0, 0.0), mid: at(0.0, 1.0), b: at(-1.0, 0.0) }, Seg3::Arc { a: at(-1.0, 0.0), mid: at(0.0, -1.0), b: at(1.0, 0.0) }]
             }
-            Seg2::Spline(p) => vec![Seg3::Spline(p.iter().map(|p| w(*p)).collect())],
+            Seg2::Spline(p) => vec![Seg3::Through(p.iter().map(|p| w(*p)).collect())],
             Seg2::Nurbs(c) => vec![Seg3::Nurbs(c.map(w))],
             Seg2::Ellipse { center, a, b } => vec![oval(*center, *a, *b, 0.0, TAU)],
             Seg2::EllipseArc { a, b, center, u, v } => { let (from, turn) = crate::flat::oval(*a, *b, *center, *u, *v); vec![oval(*center, *u, *v, from, turn)] }
@@ -450,7 +450,7 @@ pub fn is_flat(p: &Path) -> bool {
     p.segs.iter().all(|s| match s {
         Seg3::Line { a, b } => a.z.abs().max(b.z.abs()) < tol::LINEAR,
         Seg3::Arc { a, mid, b } => a.z.abs().max(b.z.abs()).max(mid.z.abs()) < tol::LINEAR,
-        Seg3::Spline(p) => p.iter().all(|p| p.z.abs() < tol::LINEAR),
+        Seg3::Spline(p) | Seg3::Through(p) => p.iter().all(|p| p.z.abs() < tol::LINEAR),
         Seg3::Nurbs(c) => c.poles.iter().all(|p| p.z.abs() < tol::LINEAR),
         Seg3::Helix { frame, pitch, .. } => *pitch == 0.0 && frame.origin().z.abs() < tol::LINEAR && frame.z().cross(Vec3::Z).norm() < 1e-12,
     })
@@ -461,7 +461,7 @@ pub fn path_start(p: &Path) -> (Point3, Vec3) {
     let dir = match s {
         Seg3::Line { a, b } => *b - *a,
         Seg3::Arc { a, mid, b } => arc_heading(*a, *mid, *b, *a),
-        Seg3::Spline(p) => p[1] - p[0],
+        Seg3::Spline(p) | Seg3::Through(p) => p[1] - p[0],
         Seg3::Nurbs(c) => c.ahead() - c.poles[0],
         Seg3::Helix { frame, r, pitch, grow, .. } => frame.dir_to_world(wound(*r, *pitch, *grow, 0.0)[1]),
     };
@@ -473,6 +473,7 @@ pub fn transform_path(p: &Path, t: &Transform) -> Option<Path> {
         Seg3::Line { a, b } => Seg3::Line { a: t.point(*a), b: t.point(*b) },
         Seg3::Arc { a, mid, b } => Seg3::Arc { a: t.point(*a), mid: t.point(*mid), b: t.point(*b) },
         Seg3::Spline(p) => Seg3::Spline(p.iter().map(|p| t.point(*p)).collect()),
+        Seg3::Through(p) => Seg3::Through(p.iter().map(|p| t.point(*p)).collect()),
         Seg3::Nurbs(c) => Seg3::Nurbs(c.map(|p| t.point(p))),
         Seg3::Helix { frame, r, pitch, turns, grow } => {
             let k = t.scale();
