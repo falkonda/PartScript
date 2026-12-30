@@ -2,7 +2,7 @@
 //! piece of the plane. Where it has to lie against another surface only the direction square to that one is fixed; how
 //! fast it leaves the edge is a wish, so that it stays round.
 use crate::geom::gauss;
-use crate::spline::Axis;
+use crate::spline::{Axis, MOST};
 use kern_math::{Vec2, Vec3};
 use rayon::prelude::*;
 
@@ -28,8 +28,9 @@ fn times(k: &[f64]) -> Vec<i32> { let n = k.len(); (0..n).map(|i| if i == 0 || i
 
 /// The weights of the 36 poles around a place, in one of the ways that `f` asks for.
 fn row(u: &Axis, v: &Axis, across: usize, q: Vec2, f: impl Fn([f64; 3], [f64; 3]) -> f64) -> (usize, [f64; 36]) {
-    let (a, b) = (u.at(q.x, true), v.at(q.y, true));
-    (a.first * across + b.first, std::array::from_fn(|k| { let (i, j) = (k / 6, k % 6); f([a.f[i], a.d[i], a.dd[i]], [b.f[j], b.d[j], b.dd[j]]) }))
+    let (mut add, mut bdd) = ([0.0; MOST], [0.0; MOST]);
+    let (a, b) = (u.at(q.x, Some(&mut add)), v.at(q.y, Some(&mut bdd)));
+    (a.first * across + b.first, std::array::from_fn(|k| { let (i, j) = (k / 6, k % 6); f([a.f[i], a.d[i], add[i]], [b.f[j], b.d[j], bdd[j]]) }))
 }
 
 /// A symmetric matrix with a narrow band, line by line up to the diagonal.
