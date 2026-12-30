@@ -3,7 +3,7 @@ use crate::common::Body;
 use kern_math::{Frame, Vec3};
 use kern_occt::Occt;
 use kern_script::Kernel;
-use kern_script::kernel::{Cancel, Ctx, FaceKind, Path, Seg3};
+use kern_script::kernel::{Cancel, Ctx, FaceKind, Format, Part, Path, Seg3};
 use std::f64::consts::{PI, TAU};
 
 fn cx() -> Ctx { Ctx::new(5, Cancel::default()) }
@@ -14,6 +14,13 @@ fn arc(a: Vec3, mid: Vec3, b: Vec3) -> Seg3 { Seg3::Arc { a, mid, b } }
 /// All of it is sound, and it has so much area and so many faces.
 #[track_caller]
 fn is(b: &Body, area: f64, faces: usize) {
+    // it comes back out of a STEP file as it went in
+    let file = Occt.write(&cx(), Format::Step, &[Part { name: "skin", bodies: std::slice::from_ref(b) }]).unwrap();
+    let back = Occt.read(&cx(), &file).unwrap();
+    let [r] = &back[..] else { panic!("{} bodies", back.len()) };
+    assert!(r.sheet, "it came back solid");
+    assert_eq!(Occt.check(r).unwrap(), Vec::<String>::new());
+    assert!((Occt.mass(r).unwrap().area - area).abs() < 1e-6 * area && Occt.faces(r).unwrap().len() == faces);
     let bad = Occt.check(b).unwrap();
     assert!(bad.is_empty(), "{bad:?}");
     let m = Occt.mass(b).unwrap();

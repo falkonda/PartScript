@@ -14,7 +14,7 @@ use occt_geom::geom2d::GeomCurve2d;
 use occt_extrema2::brep_extrema::DistShapeShape;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use rayon::prelude::*;
-use occt_topo::{Edge, Orientation, Shape, ShapeEnum, State, Vertex};
+use occt_topo::{Edge, Explorer, Orientation, Shape, ShapeEnum, State, Vertex};
 
 pub fn contains(b: &Body, p: Vec3) -> Res<bool> { Ok(inside(b, &[p])?[0]) }
 
@@ -228,10 +228,14 @@ pub fn read(cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> {
     guard(what, || {
         let r = occt_io::read_step(bytes).because(what)?;
         for w in &r.warnings { note("step", w); }
-        r.solids.iter().map(|s: &Shape| {
+        let mut out = r.solids.iter().map(|s: &Shape| {
             // A solid that is inside out is turned, not refused.
             let b = Body::made(s.clone(), cx.feature);
             Ok(if b.mass()?.volume < 0.0 && Parts::of(s).open_edges() == 0 { Body::made(s.reversed(), cx.feature) } else { b })
-        }).collect()
+        }).collect::<Res<Vec<_>>>()?;
+        // surfaces that belong to no solid, each on its own
+        let mut ex = Explorer::new(&r.shape, ShapeEnum::Shell, ShapeEnum::Solid);
+        while ex.more() { out.push(Body::made(ex.current().clone(), cx.feature)); ex.next(); }
+        Ok(out)
     })
 }
