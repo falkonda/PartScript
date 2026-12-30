@@ -30,6 +30,7 @@ repairs. On that revision [brep-conformance](https://github.com/springcraft-ai/b
 | `0017` | smooth rounds go all around a flat face with upright free-form walls, such as the rim of a block with smooth upright edges, an ellipse, or the foot of a boss |
 | `0018` | the same at corners with any angles and with unequal sizes, as on a six-sided part; the older way, by cutting, failed there on some sizes and differed between Windows and Linux |
 | `0029` | edges of rough files get the tolerance that their curves need, and a closed curve begins at its vertex: such solids were called broken before |
+| `0030` | read each part of a STEP file in the units that it names: one screw in inches made a whole engine 25.4 times too large |
 
 `setup.sh` fetches the public revision into `.kernel` (about 30 MB), applies the patches in order and
 compares the result with `expected-tree`, the git tree that was tested. `[patch]` in `Cargo.toml`
