@@ -708,7 +708,7 @@ mod tests {
             let ring = Circle2d::new(&Ax2d::new(Pnt2d::new(c, d), Dir2d::new(1.0, 0.0).unwrap()), r, true).unwrap();
             let skin = Skin { surf: Surf::of(&face).unwrap(), turned: false, face, passes: vec![Pass { pc: std::sync::Arc::new(Curve2d::Circle(ring)), a: 0.0, b: TAU, reversed: false }], uv: [c - r, c + r, d - r, d + r], rect: false };
             assert!(Strips::new(&skin, skin.surf.fast().unwrap(), d - r, 2 * p + 1).is_some());
-            let (got, a) = (skin.sum(Vec3::ZERO), r * r * std::f64::consts::PI);
+            let (got, a) = (skin.sum(Vec3::ZERO, false), r * r * std::f64::consts::PI);
             let flux = -c * d * a;
             let moment = Vec3::new(-d * (c * c + r * r / 4.0) * a, -c * (d * d + r * r / 4.0) * a, 0.0);
             assert!((got.flux - flux).abs() < 1e-7 * flux.abs(), "{p} {q}: {} {flux}", got.flux);
