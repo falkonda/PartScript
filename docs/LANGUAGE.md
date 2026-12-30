@@ -582,6 +582,7 @@ b.faces(all).count>5 = True
 | `.hole(d,at=,depth=,on=,cbore=,csink=,head=)` | `d` is the diameter, or a screw such as `"M4"`, which gives the hole that it goes through; `head="socket"` or `"flat"` makes room for its head |
 | `.shell(t,sel...)` | hollows with wall `t` inwards; the selected faces are open |
 | `.draft(deg,sel...,pull=,at=)` | tilts faces, without `sel` all flat and round ones that stand along `pull`, z by default; the size stays at the level `at`, z=0 by default, and gets smaller above |
+| `.remove(sel...)` | takes faces away, and those around them go on until the body is closed again: a hole, a pocket, a boss, rounds or chamfers are gone as if they had never been there. `b.remove("screw")` takes all faces of a named step |
 | `.offset(d)` | grows by `d`, shrinks if negative |
 | `.section(normal,pos)` | the flat cut at that position along the normal |
 | `.split(normal,pos)` | cuts the body in two there and gives both pieces, first the one below the plane: `low,high=b.split(Z,5)`. For parts that are printed in halves |
@@ -596,6 +597,8 @@ All of them take `name="..."` for later selection. `fillet`, `chamfer` and `offs
 - `draft` makes walls thinner and holes wider above the level `at`. Faces that go on smoothly from
   a chosen one tilt too, so round other edges afterwards. A tilted face still counts as part of the
   body it came from, and `new` and the name of the step find it as well.
+- `remove` needs all faces of what shall go: for a blind hole its wall and its floor. If the faces around it never
+  meet, such as those around the top of a block, it says that they cannot close the gap.
 - `shell` and `offset` keep sharp edges sharp. Rounds that they use up become sharp edges,
   and pins and ribs thinner than two walls stay solid. If the wall does not fit, the error
   says how thick it may be.

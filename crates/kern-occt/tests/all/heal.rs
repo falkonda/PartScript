@@ -15,7 +15,7 @@ fn without(src: &str, f: impl Fn(&FaceInfo) -> bool) -> Vec<Body> {
     let gone: Vec<usize> = Occt.faces(&b).unwrap().iter().enumerate().filter(|x| f(x.1)).map(|x| x.0).collect();
     assert!(!gone.is_empty(), "{src}: no face is taken");
     let start = std::time::Instant::now();
-    let v = kern_occt::remove(&cx(), &b, &gone).unwrap_or_else(|e| panic!("{src} without {gone:?}: {e:?}"));
+    let v = Occt.remove(&cx(), &b, &gone).unwrap_or_else(|e| panic!("{src} without {gone:?}: {e:?}"));
     if start.elapsed().as_millis() > 300 { println!("{} ms for {src}", start.elapsed().as_millis()); }
     for b in &v { let bad = Occt.check(b).unwrap(); assert!(bad.is_empty(), "{src}: {bad:?}"); }
     v
@@ -79,7 +79,7 @@ fn slants_that_meet_further_away() {
     // the top of a pyramid that was cut off
     let b = bodies("b=cone(10,5,10)", "b").remove(0);
     let top = Occt.faces(&b).unwrap().iter().position(|f| f.bounds.min.z > 9.0).unwrap();
-    let v = kern_occt::remove(&cx(), &b, &[top]).unwrap();
+    let v = Occt.remove(&cx(), &b, &[top]).unwrap();
     near(Occt.mass(&v[0]).unwrap().volume, PI * 100.0 * 20.0 / 3.0, 1e-9, "a cone gets its tip");
 }
 
@@ -108,12 +108,12 @@ fn what_cannot_close_is_said() {
     for (src, z) in [("b=box(40,30,10)", 9.0), ("b=cylinder(10,20)", 19.0)] {
         let b = bodies(src, "b").remove(0);
         let top = Occt.faces(&b).unwrap().iter().position(|f| f.bounds.min.z > z).unwrap();
-        let e = kern_occt::remove(&cx(), &b, &[top]);
+        let e = Occt.remove(&cx(), &b, &[top]);
         println!("{src}: {:?}", e.as_ref().map(|v| v.len()));
         assert!(e.is_err(), "{src}");
     }
     let b = bodies("b=sphere(10)", "b").remove(0);
-    assert!(kern_occt::remove(&cx(), &b, &[0]).is_err());
+    assert!(Occt.remove(&cx(), &b, &[0]).is_err());
 }
 
 #[test]
@@ -121,4 +121,13 @@ fn many_faces_at_once() {
     let src = "b=box(60,60,10)-cylinder(1.5,30,center=True).at(grid(10,10,5,5))";
     leaves(src, curved, "b=box(60,60,10)");
     without(src, |f| curved(f) && f.bounds.min.x < -23.5 && f.bounds.min.y < -23.5);
+}
+
+#[test]
+fn as_a_word_in_a_script() {
+    let volume = |s: &str| Occt.mass(&bodies(s, "b")[0]).unwrap().volume;
+    near(volume("b=box(40,30,10)\nb.hole(6)\nb.remove(round and r=3)"), 12000.0, 1e-9, "a hole");
+    near(volume("b=box(40,30,10)\nb.fillet(2,all,name=\"soft\")\nb.remove(\"soft\")"), 12000.0, 1e-9, "a named step");
+    near(volume("b=box(40,30,10)\npin=cylinder(4,6).on(b,top)\nb+=pin\nb.remove(pin)"), 12000.0, 1e-9, "what a body brought");
+    near(volume("b=box(40,30,10)-cylinder(4,30,center=True)\nb.faces(round).remove()"), 12000.0, 1e-9, "a pick");
 }

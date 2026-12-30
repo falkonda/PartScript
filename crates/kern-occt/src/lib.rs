@@ -39,9 +39,6 @@ pub fn set_threads(n: usize) { occt_parallel::set_threads(n); }
 /// Like [`kern_script::Kernel::swell`], with a law of its own for runs of edges that come back to their start.
 pub fn swell(cx: &Ctx, b: &Body, e: &[usize], law: &(dyn Fn(bool) -> Law + Sync)) -> Res<Body> { change::swell(cx, b, e, law) }
 
-/// The body without some faces. Those around them grow until it is closed again. It may come apart.
-pub fn remove(cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> { change::remove(cx, b, faces) }
-
 /// Modelling through OCCT-Rust.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Occt;
@@ -67,6 +64,7 @@ impl kern_script::Kernel for Occt {
     fn chamfer(&self, cx: &Ctx, b: &Body, e: &[(usize, Chamfer)]) -> Res<Body> { change::chamfer(cx, b, e) }
     fn shell(&self, cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> { change::shell(cx, b, open, t) }
     fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { change::offset(cx, b, d) }
+    fn remove(&self, cx: &Ctx, b: &Body, f: &[usize]) -> Res<Vec<Body>> { change::remove(cx, b, f) }
     fn draft(&self, cx: &Ctx, b: &Body, f: &[usize], neutral: &Frame, angle: f64) -> Res<Body> { change::draft(cx, b, f, neutral, angle) }
     fn transform(&self, _: &Ctx, b: &Body, t: &Transform, relabel: &[(u32, u32)]) -> Res<Body> { fail::guard("the body cannot be moved", || change::transform(b, t, relabel)) }
     fn faces(&self, b: &Body) -> Res<Vec<FaceInfo>> { Ok(b.faces()?.to_vec()) }

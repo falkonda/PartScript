@@ -1434,6 +1434,11 @@ impl<K: Kernel> Eval<'_, K> {
                 let topo = self.topo(line, n)?;
                 Ok(Value::Body(self.push_text(line, Op::Draft { sel, neutral, angle: deg.to_radians() }, vec![n, topo], text)?))
             }
+            "remove" => {
+                let Some(s) = self.selection(line, b)? else { return err(line, "remove needs the faces to take away", "such as b.remove(round and r=3), or b.remove(\"boss\") for those of a named step") };
+                let (topo, sel) = self.resolve(line, &s, n, What::Faces, &text)?;
+                Ok(Value::Body(self.push_text(line, Op::Remove(sel), vec![n, topo], text)?))
+            }
             "hole" => {
                 // A size of screws stands for the hole that it goes through.
                 let size = match b.vals.first() { Some(Some(Value::Str(n))) => Some(bad(line, stock::named(n))?.0), _ => None };

@@ -309,6 +309,10 @@ pub trait Kernel: Send + Sync {
     /// section in the frame's xy plane stays.
     fn draft(&self, cx: &Ctx, body: &Self::Body, faces: &[usize], neutral: &Frame, angle: f64) -> KResult<Self::Body>;
 
+    /// Takes faces away. Those around them grow or shrink along their own surfaces until the body is closed
+    /// again. It may come apart.
+    fn remove(&self, cx: &Ctx, body: &Self::Body, faces: &[usize]) -> KResult<Vec<Self::Body>>;
+
     /// Moves the body and replaces `Origin::feature` by the second of the matching pair.
     /// `relabel` is sorted by its first member and covers every feature on the body.
     fn transform(&self, cx: &Ctx, body: &Self::Body, t: &Transform, relabel: &[(u32, u32)]) -> KResult<Self::Body>;

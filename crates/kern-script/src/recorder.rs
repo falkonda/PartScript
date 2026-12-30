@@ -517,6 +517,19 @@ impl Kernel for Recorder {
         })
     }
 
+    /// The faces are gone, and the others stay as they were.
+    fn remove(&self, cx: &Ctx, body: &Solid, faces: &[usize]) -> KResult<Vec<Solid>> {
+        self.op(cx, || {
+            if faces.len() >= body.faces.len() { return Err(KernelError::failed("the faces around cannot close the gap")); }
+            let place = |i: usize| (!faces.contains(&i)).then(|| i - faces.iter().filter(|f| **f < i).count());
+            let mut out = body.clone();
+            out.faces = body.faces.iter().enumerate().filter(|f| place(f.0).is_some()).map(|f| f.1.clone()).collect();
+            out.edges = body.edges.iter().filter_map(|e| Some(EdgeInfo { faces: [place(e.faces[0])?, place(e.faces[1])?], ..e.clone() })).collect();
+            out.log = log(cx, "remove", faces, &[body]);
+            Ok(vec![out])
+        })
+    }
+
     fn transform(&self, cx: &Ctx, body: &Solid, t: &Transform, relabel: &[(u32, u32)]) -> KResult<Solid> {
         self.op(cx, || {
             let k = t.scale();
