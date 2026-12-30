@@ -151,7 +151,7 @@ impl Net {
             let plane = matches!(surf.kind, SurfKind::Plane);
             let mut loops = vec![];
             for w in children(face.as_shape()) {
-                let mut run = vec![];
+                let (mut run, mut seam) = (vec![], false);
                 for c in children(&w) {
                     let back = match c.orientation() { Orientation::Forward => false, Orientation::Reversed => true, _ => return Err(KernelError::failed("an edge lies inside a face")) };
                     let e = Edge::from_shape_unchecked(c);
@@ -173,7 +173,8 @@ impl Net {
                         });
                     }
                     if plane {
-                        if run.iter().any(|r: &Turned| r.0 == k) { return Err(KernelError::failed("a flat face has a seam")); }
+                        // A seam in a flat ring says nothing: without it there are two loops.
+                        if let Some(r) = run.iter().position(|r: &Turned| r.0 == k) { run.remove(r); seam = true; continue; }
                     } else {
                         let (c, a, b, _) = bt::curve_on_surface(&e, &face);
                         if n.e[k].sort == Sort::Real && n.e[k].on.iter().any(|p| p.face == i) { n.e[k].sort = Sort::Seam; }
@@ -181,6 +182,17 @@ impl Net {
                     }
                     run.push((k, back));
                 }
+                let ends = |r: &Turned| if r.1 { (n.e[r.0].b, n.e[r.0].a) } else { (n.e[r.0].a, n.e[r.0].b) };
+                while seam && !run.is_empty() {
+                    let mut ring = vec![run.remove(0)];
+                    while ends(&ring[ring.len() - 1]).1 != ends(&ring[0]).0 {
+                        let next = run.iter().position(|r| ends(r).0 == ends(&ring[ring.len() - 1]).1).because("the outline of a face is not closed")?;
+                        ring.push(run.remove(next));
+                    }
+                    loops.push(Loop { id, outer: true, run: ring });
+                    id += 1;
+                }
+                if run.is_empty() { continue; }
                 loops.push(Loop { id, outer: true, run: n.chained(i, run)? });
                 id += 1;
             }

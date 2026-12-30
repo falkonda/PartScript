@@ -71,7 +71,7 @@ impl Sheet {
 }
 
 /// A place inside a face, with its parameters and the normal of the surface there.
-fn middle(f: &Face) -> Option<(Vec3, Vec2, Vec3)> {
+pub fn middle(f: &Face) -> Option<(Vec3, Vec2, Vec3)> {
     let f = f.oriented(Orientation::Forward);
     let s = Skin::of(&f).ok()?;
     let [u0, u1, v0, v1] = if matches!(s.surf.kind, SurfKind::Plane) {

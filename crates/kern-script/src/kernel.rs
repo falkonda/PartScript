@@ -329,6 +329,12 @@ pub trait Kernel: Send + Sync {
     /// The surface through lines, one after the other.
     fn stretch(&self, cx: &Ctx, lines: &[Path], ruled: bool) -> KResult<Self::Body>;
 
+    /// Makes a surface solid: `front` thick on the side its first face looks to, and `back` on the other.
+    fn thicken(&self, cx: &Ctx, body: &Self::Body, front: f64, back: f64) -> KResult<Self::Body>;
+
+    /// Joins surfaces along edges closer than `gap`. What is closed then comes back solid.
+    fn sew(&self, cx: &Ctx, bodies: &[&Self::Body], gap: f64) -> KResult<Vec<Self::Body>>;
+
     /// Moves the body and replaces `Origin::feature` by the second of the matching pair.
     /// `relabel` is sorted by its first member and covers every feature on the body.
     fn transform(&self, cx: &Ctx, body: &Self::Body, t: &Transform, relabel: &[(u32, u32)]) -> KResult<Self::Body>;

@@ -1,16 +1,20 @@
 //! Surfaces: open lines that are pulled, turned or carried along, and skins through several lines. They have an area and no
 //! inside; `thicken` gives them one.
-use crate::body::{Body, all, compound};
-use crate::fail::{Explain, Res, guard, note};
+use crate::body::{Body, Parts, all, compound};
+use crate::boolean::{History, sheets, trace};
+use crate::fail::{Explain, Res, guard, note, short};
+use crate::grow::{Moved, Net, stopped};
 use crate::geom::{Curve, ax1, gauss, ovec};
 use crate::merge::merge;
 use crate::sweep::{Piece, pieces, say, spine, strung};
 use kern_math::Vec3;
-use kern_script::kernel::{Ctx, KernelError, Path};
+use kern_script::kernel::{Bend, Ctx, KernelError, Path};
 use occt_brepfill::api::{MakePipeShell, ThruSections};
 use occt_prim::MakeRevol;
 use occt_prim::prism::MakePrism;
-use occt_topo::{Edge, Shape, ShapeEnum, Wire};
+use occt_offset::{MakeOffsetShape, MakeThickSolid};
+use occt_sewing::Sewing;
+use occt_topo::{Builder, Edge, Orientation, Shape, ShapeEnum, Wire};
 use std::f64::consts::TAU;
 
 /// A line as the kernel has it.
@@ -129,4 +133,108 @@ fn turned(t: &Thread) -> Res<Wire> {
     let w = crate::profile::close(&e)?;
     w.as_shape().set_closed(false);
     Ok(w)
+}
+
+/// The faces as one shell, all looking to the same side: that of the first one.
+fn shell(faces: &[Shape], what: &str) -> Res<Shape> {
+    let p = Parts::of(&compound(faces.iter().cloned())?);
+    let mut turned: Vec<Option<bool>> = vec![None; p.faces.len()];
+    turned[0] = Some(false);
+    let mut todo = vec![0];
+    while let Some(k) = todo.pop() {
+        for e in &p.edges {
+            let [x, y] = &e.sides[..] else { if e.sides.len() > 2 { return Err(KernelError::failed("more than two faces meet in one edge")); } continue };
+            for (x, y) in [(x, y), (y, x)] {
+                if x.face != k || y.face == k { continue; }
+                // as they stand each edge is walked once in either direction
+                let want = turned[k] == Some(x.reversed != y.reversed);
+                match turned[y.face] { None => { turned[y.face] = Some(want); todo.push(y.face); } Some(t) if t != want => return Err(KernelError::failed("the surface has only one side")), _ => {} }
+            }
+        }
+    }
+    if turned.contains(&None) { return Err(KernelError::failed("the surface is in several pieces")); }
+    let s = Builder.make_shell();
+    for (f, t) in p.faces.iter().zip(&turned) { let f = f.as_shape(); Builder.add(s.as_shape(), &if *t == Some(true) { f.reversed() } else { f.clone() }).because(what)?; }
+    s.as_shape().set_closed(p.edges.iter().all(|e| e.sides.len() == 2));
+    Ok(s.into_shape())
+}
+
+/// Fills the room between a surface and its likeness `front` before and `back` behind it, both as its first face looks.
+pub fn thicken(cx: &Ctx, b: &Body, front: f64, back: f64) -> Res<Body> {
+    let what = "the surface cannot get this thickness";
+    if !b.sheet { return Err(KernelError::failed("only a surface can get a thickness").hint("a solid is hollowed with .shell()")); }
+    let t = front + back;
+    if t.abs() < 1e-6 { return Err(KernelError::failed("the thickness has to be more than zero")); }
+    let sharp = b.edges()?.iter().any(|e| e.faces[0] != e.faces[1] && e.bend != Bend::Smooth);
+    guard(what, || {
+        let mut s = shell(&b.parts.faces.iter().map(|f| f.as_shape().clone()).collect::<Vec<_>>(), what)?;
+        if back != 0.0 {
+            let mut m = MakeOffsetShape::new();
+            m.perform_by_simple(&s, -back);
+            if !m.is_done() { return Err(KernelError::failed(what)); }
+            s = shell(&all(m.shape(), ShapeEnum::Face), what)?;
+        }
+        let mut m = MakeThickSolid::new();
+        m.make_thick_solid_by_simple(&s, t);
+        if !m.is_done() { return Err(KernelError::failed(what)); }
+        let made = match &all(m.shape(), ShapeEnum::Solid)[..] { [one] => one.clone(), _ => crate::sweep::glue(&all(m.shape(), ShapeEnum::Face), what)? };
+        let mut made = Body::made(made, cx.feature);
+        if made.mass()?.volume < 0.0 { made = Body::made(made.shape.reversed(), cx.feature); }
+        if sharp {
+            // Each corner has moved along the mean of its faces. Find them anew, where the moved faces really meet.
+            let mut net = Net::of(&made, &vec![0.0; made.parts.faces.len()], &[])?;
+            for f in &mut net.f { f.tilted = true; }
+            made = Moved::of(&made, net).map_err(stopped)?.body(&made, None)?;
+        }
+        filled(b, &made, front, back)?;
+        Ok(merge(made))
+    })
+}
+
+/// Whether the room on both sides of each face, and nothing beyond it, is filled.
+fn filled(b: &Body, made: &Body, front: f64, back: f64) -> Res<()> {
+    let thin = || KernelError::failed("the surface is bent too tightly for this thickness, or would run into itself").hint("make it thinner, or thicken it to the other side");
+    let bad = crate::ask::check(made)?;
+    if made.parts.open_edges() > 0 || !bad.is_empty() { note("thicken", &bad); return Err(thin()); }
+    let faces = shell(&b.parts.faces.iter().map(|f| f.as_shape().clone()).collect::<Vec<_>>(), "the surface is broken")?;
+    let (mut p, mut want) = (vec![], vec![]);
+    for f in Parts::of(&faces).faces {
+        let Some((o, _, n)) = crate::heal::middle(&f) else { continue };
+        let n = if f.as_shape().orientation() == Orientation::Reversed { -n } else { n };
+        let e = 0.02 * (front + back);
+        for (d, inside) in [(front - e, true), (e - back, true), (front + e, false), (-back - e, false)] { p.push(o + n * d); want.push(inside); }
+    }
+    let is = crate::ask::inside(made, &p)?;
+    note("filled", &(is.iter().zip(&want).filter(|(a, b)| a != b).count(), p.len()));
+    if is != want { return Err(thin()); }
+    Ok(())
+}
+
+impl History for Sewing {
+    fn modified(&mut self, s: &Shape) -> Vec<Shape> { let m = if s.shape_type() == ShapeEnum::Face { Sewing::modified(self, s) } else { self.modified_sub_shape(s).unwrap_or_else(|_| s.clone()) }; if m.is_null() || m.is_same(s) { vec![] } else { vec![m] } }
+    fn deleted(&mut self, _: &Shape) -> bool { false }
+}
+
+/// Joins surfaces along edges that lie closer than `gap`. What is closed then is solid.
+pub fn sew(cx: &Ctx, b: &[&Body], gap: f64) -> Res<Vec<Body>> {
+    let what = "the surfaces cannot be sewn";
+    if let Some(i) = b.iter().position(|b| !b.sheet) { return Err(KernelError::failed(if b.len() == 1 { "it is solid already".into() } else { format!("number {} is solid, only surfaces can be sewn", i + 1) }).hint("solids are joined with +")); }
+    if !(gap > 0.0) { return Err(KernelError::failed("the gap has to be more than zero")); }
+    guard(what, || {
+        let mut s = Sewing::new(gap, true, true, true, false);
+        for b in b { for f in &b.parts.faces { s.add(f.as_shape()).because(what)?; } }
+        s.perform().because(what)?;
+        if let Some(g) = s.gap() { note("sew", &g); return Err(KernelError::failed(what)); }
+        note("sew", &(s.nb_free_edges(), s.nb_multiple_edges(), s.nb_contigous_edges(), s.nb_deleted_faces(), s.nb_degenerated_shapes()));
+        let faces = all(s.sewed_shape(), ShapeEnum::Face);
+        if s.nb_deleted_faces() > 0 { return Err(KernelError::failed("a face is smaller than the gap").hint("choose a smaller gap")); }
+        let groups = sheets(faces)?;
+        if groups.len() == b.len() && b.len() > 1 { return Err(KernelError::failed("no two of the surfaces meet in an edge").hint(format!("their edges are further apart than the gap of {} mm", short(gap)))); }
+        groups.into_iter().map(|g| {
+            let p = Parts::of(&g);
+            let shut = p.edges.iter().all(|e| e.sides.len() == 2);
+            let g = if shut { crate::sweep::glue(&all(&g, ShapeEnum::Face), what)? } else { compound(all(&shell(&all(&g, ShapeEnum::Face), what)?, ShapeEnum::Face))? };
+            Ok(merge(trace(g, b, &mut s, cx.feature)))
+        }).collect()
+    })
 }

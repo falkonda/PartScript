@@ -30,6 +30,7 @@ occt-io = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace75842
 occt-mesh = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace75842f5acea5ee09ae27833c7d2ebf47e5a0" }
 occt-offset = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace75842f5acea5ee09ae27833c7d2ebf47e5a0" }
 occt-parallel = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace75842f5acea5ee09ae27833c7d2ebf47e5a0" }
+occt-sewing = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace75842f5acea5ee09ae27833c7d2ebf47e5a0" }
 occt-prim = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace75842f5acea5ee09ae27833c7d2ebf47e5a0" }
 occt-topo = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace75842f5acea5ee09ae27833c7d2ebf47e5a0" }
 
@@ -52,6 +53,7 @@ occt-io = { path = ".kernel/crates/occt-io" }
 occt-mesh = { path = ".kernel/crates/occt-mesh" }
 occt-offset = { path = ".kernel/crates/occt-offset" }
 occt-parallel = { path = ".kernel/crates/occt-parallel" }
+occt-sewing = { path = ".kernel/crates/occt-sewing" }
 occt-prim = { path = ".kernel/crates/occt-prim" }
 occt-topo = { path = ".kernel/crates/occt-topo" }
 

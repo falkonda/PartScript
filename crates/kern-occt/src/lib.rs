@@ -60,6 +60,8 @@ impl kern_script::Kernel for Occt {
     fn spin(&self, cx: &Ctx, p: &Path, origin: Vec3, axis: Vec3, angle: f64) -> Res<Body> { skin::revolve(cx, p, origin, axis, angle) }
     fn carry(&self, cx: &Ctx, p: &Path, way: &Path) -> Res<Body> { skin::sweep(cx, p, way) }
     fn stretch(&self, cx: &Ctx, p: &[Path], ruled: bool) -> Res<Body> { skin::loft(cx, p, ruled) }
+    fn thicken(&self, cx: &Ctx, b: &Body, front: f64, back: f64) -> Res<Body> { skin::thicken(cx, b, front, back) }
+    fn sew(&self, cx: &Ctx, b: &[&Body], gap: f64) -> Res<Vec<Body>> { skin::sew(cx, b, gap) }
     fn boolean(&self, cx: &Ctx, op: BoolOp, targets: &[&Body], tools: &[&Body]) -> Res<Vec<Body>> { boolean::boolean(cx, op, targets, tools) }
     fn skin(&self, out: &[Body], tools: &[&Body]) -> Option<(usize, String)> { miss::skin(out, tools) }
     fn section(&self, cx: &Ctx, b: &Body, plane: &Frame) -> Res<Vec<Body>> { boolean::section(cx, b, plane) }
