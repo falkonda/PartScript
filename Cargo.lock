@@ -75,6 +75,7 @@ dependencies = [
  "occt-offset",
  "occt-parallel",
  "occt-prim",
+ "occt-sewing",
  "occt-topo",
  "rayon",
 ]

@@ -329,6 +329,10 @@ pub trait Kernel: Send + Sync {
     /// The surface through lines, one after the other.
     fn stretch(&self, cx: &Ctx, lines: &[Path], ruled: bool) -> KResult<Self::Body>;
 
+    /// The profile itself as a flat surface.
+    fn flat(&self, cx: &Ctx, profile: &Profile) -> KResult<Self::Body>;
+    /// Some faces of a body as surfaces of their own.
+    fn take(&self, cx: &Ctx, body: &Self::Body, faces: &[usize]) -> KResult<Vec<Self::Body>>;
     /// Makes a surface solid: `front` thick on the side its first face looks to, and `back` on the other.
     fn thicken(&self, cx: &Ctx, body: &Self::Body, front: f64, back: f64) -> KResult<Self::Body>;
 

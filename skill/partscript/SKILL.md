@@ -97,6 +97,10 @@ height, `.sweep(path)`, `loft(s,t.at(0,0,9),...,ruled=True)`. Paths: `path([x,y,
 `nurbs([x,y],...,degree=3,knots=,weights=)` with the item before as first pole,
 `ellipse_arc([center],[a],[b],[end])` with half axes a, b.
 
+**Surfaces** have an area and no inside: `path.extrude(h)` `path.revolve()` `path.sweep(way)` `loft(path,path,...)`, `shape.outline()` as a
+closed path (with holes a list), `shape.surface()` flat. `.thicken(t)` makes a solid wall outwards, `-t` to the other side, `center=True` both;
+`sew(a,b,...,gap=0.01)` joins them at their edges, and what is closed is solid: `sew(s.outline().extrude(9),s.surface()).thicken(2)` is a tray.
+
 **Sketch**, when corners would need solving: draw roughly, then give rules and sizes.
 `s=sketch()`; `a=s.line([x,y],[x,y])` `s.arc(a.end,[mid],[end])` `s.circle(c,r)` `s.rect([x,y],[x,y])`
 `s.poly([x,y],...)` (lists of lines) `s.point([x,y])`; places drawn alike are one point; `help=True` draws guides. Rules:

@@ -47,6 +47,13 @@ pub enum Op {
     Revolve { profile: Arc<Profile>, origin: Vec3, axis: Vec3, angle: f64 },
     Sweep { profile: Arc<Profile>, path: Arc<Path> },
     Loft { profiles: Vec<Arc<Profile>>, ruled: bool },
+    /// Surfaces from lines, which have an area and no inside: pulled along `dir`, turned, carried along a way, and through several lines.
+    Pull { line: Arc<Path>, dir: Vec3 },
+    Spin { line: Arc<Path>, origin: Vec3, axis: Vec3, angle: f64 },
+    Carry { line: Arc<Path>, way: Arc<Path> },
+    Stretch { lines: Vec<Arc<Path>>, ruled: bool },
+    /// The shape itself as a flat surface.
+    Flat(Arc<Profile>),
     /// `digest` identifies the content.
     Load { bytes: Arc<[u8]>, digest: u128 },
 
@@ -55,6 +62,10 @@ pub enum Op {
     /// Input: body.
     Move(Transform),
     Offset(f64),
+    /// Makes a surface solid: so thick on the side its first face looks to, and on the other.
+    Thicken(f64, f64),
+    /// Joins surfaces along edges closer than this. All inputs are bodies.
+    Sew(f64),
     Section(Frame),
     /// What lies on one side of the plane: `above` is the side its normal points to.
     Half { plane: Frame, above: bool },
@@ -70,6 +81,8 @@ pub enum Op {
     Draft { sel: Option<Sel<Ids>>, neutral: Frame, angle: f64 },
     /// Takes faces away, and those around them close the gap.
     Remove(Sel<Ids>),
+    /// These faces alone, as surfaces.
+    Take(Sel<Ids>),
     /// Puts other surfaces in the place of faces: a plane, or faces of another body, which follows with its topology.
     Replace { sel: Sel<Ids>, plane: Option<Frame>, by: Option<Sel<Ids>> },
     Hole(HoleSpec),
@@ -150,6 +163,13 @@ impl Op {
             Op::Revolve { profile, origin, axis, angle } => { h.u64(7).f64(*angle); feed3(h, *origin); feed3(h, *axis); feed_profile(h, profile); }
             Op::Sweep { profile, path } => { h.u64(8); feed_profile(h, profile); feed_path(h, path); }
             Op::Loft { profiles, ruled } => { h.u64(9).u64(u64::from(*ruled)).u64(profiles.len() as u64); profiles.iter().for_each(|p| feed_profile(h, p)); }
+            Op::Pull { line, dir } => { h.u64(120); feed3(h, *dir); feed_path(h, line); }
+            Op::Spin { line, origin, axis, angle } => { h.u64(121).f64(*angle); feed3(h, *origin); feed3(h, *axis); feed_path(h, line); }
+            Op::Carry { line, way } => { h.u64(122); feed_path(h, line); feed_path(h, way); }
+            Op::Stretch { lines, ruled } => { h.u64(123).u64(u64::from(*ruled)).u64(lines.len() as u64); lines.iter().for_each(|p| feed_path(h, p)); }
+            Op::Flat(p) => { h.u64(124); feed_profile(h, p); }
+            Op::Thicken(a, b) => { h.u64(125).f64(*a).f64(*b); }
+            Op::Sew(gap) => { h.u64(126).f64(*gap); }
             Op::Load { bytes: _, digest } => { h.u64(10).u128(*digest); }
             Op::Bool(op) => { h.u64(11).u64(*op as u64); }
             Op::Move(t) => { h.u64(12).f64(t.scale()); for v in [Vec3::X, Vec3::Y, Vec3::Z] { feed3(h, t.direction(v)); } feed3(h, t.point(Vec3::ZERO)); }
@@ -161,6 +181,7 @@ impl Op {
             Op::Fillet { sel, r, smooth } => { h.u64(if *smooth { 116 } else { 16 }).f64(*r); sel.feed(h); }
             Op::Chamfer { sel, d1, d2, on } => { h.u64(17).f64(*d1).f64(*d2); sel.feed(h); h.u64(u64::from(on.is_some())); on.iter().for_each(|s| s.feed(h)); }
             Op::Remove(sel) => { h.u64(118); sel.feed(h); }
+            Op::Take(sel) => { h.u64(127); sel.feed(h); }
             Op::Replace { sel, plane, by } => { h.u64(119).u64(u64::from(plane.is_some())).u64(u64::from(by.is_some())); sel.feed(h); plane.iter().for_each(|f| feed_frame(h, f)); by.iter().for_each(|s| s.feed(h)); }
             Op::Shell { open, t } => { h.u64(18).f64(*t).u64(u64::from(open.is_some())); open.iter().for_each(|s| s.feed(h)); }
             Op::Draft { sel, neutral, angle } => { h.u64(19).f64(*angle).u64(u64::from(sel.is_some())); feed_frame(h, neutral); sel.iter().for_each(|s| s.feed(h)); }
@@ -202,10 +223,13 @@ impl Op {
             Op::Cone { .. } => "cone",
             Op::Sphere { .. } => "sphere",
             Op::Torus { .. } => "torus",
-            Op::Extrude { .. } => "extrude",
-            Op::Revolve { .. } => "revolve",
-            Op::Sweep { .. } => "sweep",
-            Op::Loft { .. } => "loft",
+            Op::Extrude { .. } | Op::Pull { .. } => "extrude",
+            Op::Revolve { .. } | Op::Spin { .. } => "revolve",
+            Op::Sweep { .. } | Op::Carry { .. } => "sweep",
+            Op::Loft { .. } | Op::Stretch { .. } => "loft",
+            Op::Flat(_) | Op::Take(_) => "surface",
+            Op::Thicken(..) => "thicken",
+            Op::Sew(_) => "sew",
             Op::Load { .. } => "load",
             Op::Bool(BoolOp::Union) => "union",
             Op::Bool(BoolOp::Difference) => "cut",
@@ -244,7 +268,7 @@ impl Op {
 
     /// The first input is a body whose features live on in the result.
     fn keeps_first(&self) -> bool {
-        matches!(self, Op::Offset(_) | Op::Half { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Replace { .. } | Op::Hole(_))
+        matches!(self, Op::Offset(_) | Op::Thicken(..) | Op::Half { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
     }
 }
 

@@ -6,9 +6,10 @@ use crate::fail::{Explain, Res, guard, note, short};
 use crate::grow::{Moved, Net, stopped};
 use crate::geom::{Curve, ax1, gauss, ovec};
 use crate::merge::merge;
+use crate::profile::Outline;
 use crate::sweep::{Piece, pieces, say, spine, strung};
 use kern_math::Vec3;
-use kern_script::kernel::{Bend, Ctx, KernelError, Path};
+use kern_script::kernel::{Bend, Ctx, KernelError, Path, Profile};
 use occt_brepfill::api::{MakePipeShell, ThruSections};
 use occt_prim::MakeRevol;
 use occt_prim::prism::MakePrism;
@@ -22,7 +23,7 @@ struct Thread { wire: Wire, edges: Vec<Curve> }
 
 fn thread(p: &Path) -> Res<Thread> {
     let v = pieces(p)?;
-    let ring = v.len() > 1 && v[0].point(false).0.dist(v[v.len() - 1].point(true).0) < 1e-7;
+    let ring = !matches!(&v[..], [Piece::Line { .. } | Piece::Helix { .. }]) && v[0].point(false).0.dist(v[v.len() - 1].point(true).0) < 1e-7;
     let (wire, _) = strung(&v, ring)?;
     let edges = all(wire.as_shape(), ShapeEnum::Edge).into_iter().map(|e| Curve::of(&Edge::from_shape_unchecked(e)).because("the line cannot be built")).collect::<Res<_>>()?;
     Ok(Thread { wire, edges })
@@ -34,6 +35,12 @@ impl Thread {
         self.edges.iter().flat_map(|c| { let b = c.breaks(); b.windows(2).map(|w| (c, w[0], (w[1] - w[0]) / 8.0)).collect::<Vec<_>>() })
             .flat_map(|(c, a, h)| (0..8).map(move |i| (c, a + h * i as f64, h)))
             .map(|(c, a, h)| gauss(16).iter().map(|(x, w)| { let (p, d) = c.d1(a + h * 0.5 * (1.0 + x)); 0.5 * h * w * f(p, d) }).sum::<f64>()).sum()
+    }
+    /// Whether it closes up and runs clockwise for one who looks against `up`.
+    fn clockwise(&self, up: Vec3) -> bool {
+        let (a, b) = (&self.edges[0], &self.edges[self.edges.len() - 1]);
+        let o = a.d0(a.a);
+        o.dist(b.d0(b.b)) < 1e-7 && up.dot(Vec3::new(self.sum(|p, d| (p - o).cross(d).x), self.sum(|p, d| (p - o).cross(d).y), self.sum(|p, d| (p - o).cross(d).z))) < 0.0
     }
     fn len(&self) -> f64 { self.sum(|_, d| d.norm()) }
     fn trail(&self) -> impl Iterator<Item = (Vec3, Vec3)> + '_ { self.edges.iter().flat_map(|c| (0..=64).map(move |i| c.d1(c.a + (c.b - c.a) * i as f64 / 64.0))) }
@@ -51,6 +58,7 @@ fn surface(cx: &Ctx, s: &Shape, what: &str, area: Option<f64>) -> Res<Body> {
     Ok(b)
 }
 
+/// Its front is the outside of a closed line. For an open one it is to the right, for one who looks ahead with `d` as up.
 pub fn extrude(cx: &Ctx, p: &Path, d: Vec3) -> Res<Body> {
     let what = "the surface cannot be pulled up";
     guard(what, || {
@@ -58,6 +66,7 @@ pub fn extrude(cx: &Ctx, p: &Path, d: Vec3) -> Res<Body> {
         let k = d.normalized().because("the direction has no length")?;
         if t.trail().any(|(_, v)| v.cross(k).norm() < 1e-6 * v.norm()) && t.sum(|_, v| v.cross(k).norm()) < 1e-6 * t.len() { return Err(KernelError::failed("the line runs along the direction it is pulled in").hint("pull it another way")); }
         let s = MakePrism::new(t.wire.as_shape(), &ovec(d), false, true).because(what)?.shape.clone();
+        let s = if t.clockwise(d) { s } else { s.reversed() };
         surface(cx, &s, what, Some(t.sum(|_, v| v.cross(d).norm())))
     })
 }
@@ -74,6 +83,7 @@ pub fn revolve(cx: &Ctx, p: &Path, origin: Vec3, axis: Vec3, angle: f64) -> Res<
         if q.windows(2).any(|w| w[0].dot(w[1]) < 0.0 && w[0].cross(w[1]).norm() < 1e-9 * size * size) { return Err(KernelError::failed("the line crosses the axis it turns about").hint("keep it on one side; it may end on the axis")); }
         let full = angle > TAU - 1e-9;
         let s = MakeRevol::new(t.wire.as_shape(), &ax1(origin, k)?, if full { TAU } else { angle }, false).because(what)?.shape().clone();
+        let s = if t.clockwise(mean(&q) * -1.0) { s.reversed() } else { s };
         surface(cx, &s, what, Some(t.sum(|p, v| v.cross(arm(p)).norm()) * if full { TAU } else { angle }))
     })
 }
@@ -88,8 +98,8 @@ pub fn sweep(cx: &Ctx, p: &Path, way: &Path) -> Res<Body> {
             let (a, b) = (w[0].point(true), w[1].point(false));
             if a.1.angle(b.1) > 1e-3 { return Err(KernelError::failed(format!("the way has a corner at {}", say(a.0))).hint("round the corners of the way with r=")); }
         }
-        if let [Piece::Line { a, b }] = &list[..] { let s = MakePrism::new(t.wire.as_shape(), &ovec(*b - *a), false, true).because(what)?.shape.clone(); return surface(cx, &s, what, Some(t.sum(|_, v| v.cross(*b - *a).norm()))); }
-        if let [Piece::Arc { c, n, turn, .. }] = &list[..] { let s = MakeRevol::new(t.wire.as_shape(), &ax1(*c, *n)?, *turn, false).because(what)?.shape().clone(); return surface(cx, &s, what, Some(t.sum(|p, v| v.cross(n.cross(p - *c)).norm()) * turn)); }
+        if let [Piece::Line { a, b }] = &list[..] { let s = MakePrism::new(t.wire.as_shape(), &ovec(*b - *a), false, true).because(what)?.shape.clone(); let s = if t.clockwise(*b - *a) { s } else { s.reversed() }; return surface(cx, &s, what, Some(t.sum(|_, v| v.cross(*b - *a).norm()))); }
+        if let [Piece::Arc { c, n, turn, .. }] = &list[..] { let s = MakeRevol::new(t.wire.as_shape(), &ax1(*c, *n)?, *turn, false).because(what)?.shape().clone(); let s = if t.clockwise(list[0].point(false).1) { s } else { s.reversed() }; return surface(cx, &s, what, Some(t.sum(|p, v| v.cross(n.cross(p - *c)).norm()) * turn)); }
         let (path, first) = spine(&list)?;
         let mut m = MakePipeShell::new(&path);
         m.set_tolerance(1e-6, 1e-6, 1e-4);
@@ -97,7 +107,8 @@ pub fn sweep(cx: &Ctx, p: &Path, way: &Path) -> Res<Body> {
         m.add_at(t.wire.as_shape(), &first, false, false).because(what)?;
         m.build().because(what)?;
         if !m.is_done() || m.error_on_surface() > 1e-3 { note(what, &(m.get_status(), m.error_on_surface())); return Err(KernelError::failed(what).hint("make the bends of the way wider")); }
-        surface(cx, m.shape(), what, None)
+        let s = if t.clockwise(list[0].point(false).1) { m.shape().reversed() } else { m.shape().clone() };
+        surface(cx, &s, what, None)
     })
 }
 
@@ -121,6 +132,8 @@ pub fn loft(cx: &Ctx, p: &[Path], ruled: bool) -> Res<Body> {
         m.build().because(what)?;
         if !m.is_done() { note(what, &m.get_status()); return Err(KernelError::failed(what)); }
         let s = compound(all(m.shape(), ShapeEnum::Face))?;
+        let mid = |t: &Thread| Vec3::new(t.sum(|p, d| p.x * d.norm()), t.sum(|p, d| p.y * d.norm()), t.sum(|p, d| p.z * d.norm())) / t.len();
+        let s = if t[0].clockwise(mid(&t[1]) - mid(&t[0])) { s.reversed() } else { s };
         if !ruled && p.len() > 2 { occt_brepbuilder2::brep_lib::same_parameter_shape(&s, 1e-6, false).because(what)?; }
         surface(cx, &s, what, None)
     })
@@ -134,6 +147,8 @@ fn turned(t: &Thread) -> Res<Wire> {
     w.as_shape().set_closed(false);
     Ok(w)
 }
+
+fn mean(v: &[Vec3]) -> Vec3 { v.iter().fold(Vec3::ZERO, |s, x| s + *x) }
 
 /// The faces as one shell, all looking to the same side: that of the first one.
 fn shell(faces: &[Shape], what: &str) -> Res<Shape> {
@@ -174,17 +189,34 @@ pub fn thicken(cx: &Ctx, b: &Body, front: f64, back: f64) -> Res<Body> {
             if !m.is_done() { return Err(KernelError::failed(what)); }
             s = shell(&all(m.shape(), ShapeEnum::Face), what)?;
         }
-        let mut m = MakeThickSolid::new();
-        m.make_thick_solid_by_simple(&s, t);
-        if !m.is_done() { return Err(KernelError::failed(what)); }
-        let made = match &all(m.shape(), ShapeEnum::Solid)[..] { [one] => one.clone(), _ => crate::sweep::glue(&all(m.shape(), ShapeEnum::Face), what)? };
-        let mut made = Body::made(made, cx.feature);
-        if made.mass()?.volume < 0.0 { made = Body::made(made.shape.reversed(), cx.feature); }
+        let thick = |s: &Shape| -> Res<Body> {
+            let mut m = MakeThickSolid::new();
+            m.make_thick_solid_by_simple(s, t);
+            if !m.is_done() { return Err(KernelError::failed(what)); }
+            let made = match &all(m.shape(), ShapeEnum::Solid)[..] { [one] => one.clone(), _ => crate::sweep::glue(&all(m.shape(), ShapeEnum::Face), what)? };
+            let made = Body::made(made, cx.feature);
+            if made.mass()?.volume < 0.0 { Ok(Body::made(made.shape.reversed(), cx.feature)) } else { Ok(made) }
+        };
+        let mut made = thick(&s)?;
         if sharp {
             // Each corner has moved along the mean of its faces. Find them anew, where the moved faces really meet.
             let mut net = Net::of(&made, &vec![0.0; made.parts.faces.len()], &[])?;
             for f in &mut net.f { f.tilted = true; }
-            made = Moved::of(&made, net).map_err(stopped)?.body(&made, None)?;
+            // The walls along the rims have moved with the corners. Those of each face alone are right.
+            let rims = Parts::of(&s);
+            let own = |b: &Body, e: &Edge| { let i = b.parts.edge_index().get(e.as_shape())?; b.parts.edges[i].sides.iter().map(|x| x.face).find(|f| !rims.faces.iter().any(|r| r.as_shape().is_same(b.parts.faces[*f].as_shape()))) };
+            for (k, f) in rims.faces.iter().enumerate() {
+                let on: Vec<&Edge> = rims.edges.iter().filter(|e| e.sides.len() == 1 && e.sides[0].face == k).map(|e| &e.edge).collect();
+                if on.is_empty() { continue; }
+                let alone = thick(&shell(&[f.as_shape().clone()], what)?)?;
+                for e in on {
+                    let (Some(i), Some(j)) = (own(&made, e), own(&alone, e)) else { return Err(KernelError::failed("a rim has no wall")) };
+                    if !net.f[i].becomes(&alone.parts.faces[j])? { return Err(KernelError::failed("a rim looks the wrong way")); }
+                }
+            }
+            // Where the rims of two faces that meet in an edge run different ways, a corner becomes two.
+            let one = |other: bool| { let mut net = net.clone(); net.part_corners(other)?; let m = Moved::of(&made, net).map_err(stopped)?.body(&made, None)?; filled(b, &m, front, back)?; Ok(merge(m)) };
+            return one(false).or_else(|e| one(true).map_err(|_| e));
         }
         filled(b, &made, front, back)?;
         Ok(merge(made))
@@ -215,7 +247,7 @@ impl History for Sewing {
     fn deleted(&mut self, _: &Shape) -> bool { false }
 }
 
-/// Joins surfaces along edges that lie closer than `gap`. What is closed then is solid.
+/// Joins surfaces along edges that lie closer than `gap`. The first one says where the front is. What is closed then is solid.
 pub fn sew(cx: &Ctx, b: &[&Body], gap: f64) -> Res<Vec<Body>> {
     let what = "the surfaces cannot be sewn";
     if let Some(i) = b.iter().position(|b| !b.sheet) { return Err(KernelError::failed(if b.len() == 1 { "it is solid already".into() } else { format!("number {} is solid, only surfaces can be sewn", i + 1) }).hint("solids are joined with +")); }
@@ -230,11 +262,36 @@ pub fn sew(cx: &Ctx, b: &[&Body], gap: f64) -> Res<Vec<Body>> {
         if s.nb_deleted_faces() > 0 { return Err(KernelError::failed("a face is smaller than the gap").hint("choose a smaller gap")); }
         let groups = sheets(faces)?;
         if groups.len() == b.len() && b.len() > 1 { return Err(KernelError::failed("no two of the surfaces meet in an edge").hint(format!("their edges are further apart than the gap of {} mm", short(gap)))); }
+        // The very first face, as it came out of this.
+        let lead = Sewing::modified(&s, b[0].parts.faces[0].as_shape());
         groups.into_iter().map(|g| {
             let p = Parts::of(&g);
             let shut = p.edges.iter().all(|e| e.sides.len() == 2);
-            let g = if shut { crate::sweep::glue(&all(&g, ShapeEnum::Face), what)? } else { compound(all(&shell(&all(&g, ShapeEnum::Face), what)?, ShapeEnum::Face))? };
+            let g = if shut { crate::sweep::glue(&all(&g, ShapeEnum::Face), what)? } else { {
+                let v = all(&shell(&all(&g, ShapeEnum::Face), what)?, ShapeEnum::Face);
+                let back = v.iter().any(|f| f.is_same(&lead) && f.orientation() != lead.orientation());
+                compound(v.into_iter().map(|f| if back { f.reversed() } else { f }))?
+            } };
             Ok(merge(trace(g, b, &mut s, cx.feature)))
+        }).collect()
+    })
+}
+
+/// The region itself as a flat surface.
+pub fn flat(cx: &Ctx, p: &Profile) -> Res<Body> { guard("the shape cannot become a surface", || Ok(Body::made(Outline::new(p)?.face()?.into_shape(), cx.feature))) }
+
+/// Some faces of a body as surfaces of their own. Those that share an edge stay together.
+pub fn take(_: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> {
+    if faces.is_empty() { return Err(KernelError::failed("no face is left")); }
+    let what = "the faces cannot become a surface";
+    guard(what, || {
+        let v = faces.iter().map(|i| Ok(b.face(*i)?.as_shape().clone())).collect::<Res<Vec<_>>>()?;
+        let (known, edges) = (b.parts.face_index(), b.parts.edge_index());
+        sheets(v)?.into_iter().map(|s| {
+            let p = Parts::of(&s);
+            let f = p.faces.iter().map(|f| known.get(f.as_shape()).map(|i| b.face_tags[i].clone()).unwrap_or_default()).collect();
+            let e = p.edges.iter().map(|e| edges.get(e.edge.as_shape()).map(|i| b.edge_tags[i].clone()).unwrap_or_default()).collect();
+            Ok(Body::new(s, p, f, e))
         }).collect()
     })
 }

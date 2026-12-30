@@ -418,6 +418,44 @@ fn heading(s: &Seg3) -> Option<Vec3> {
 
 /// Start point and direction. For a spline the direction is that of its first chord: the
 /// kernel's interpolation decides the exact tangent.
+/// The outline of a shape and those of its holes, each as a closed line in space.
+pub fn outlines(p: &Profile) -> Vec<Path> {
+    let w = |q: Point2| p.frame.to_world(Vec3::new(q.x, q.y, 0.0));
+    let d = |q: Vec2| p.frame.dir_to_world(Vec3::new(q.x, q.y, 0.0));
+    let oval = |c: Point2, a: Vec2, b: Vec2, from: f64, turn: f64| Seg3::Nurbs(Nurbs::oval(w(c), d(a), d(b), from, turn));
+    let one = |s: &Seg2| -> Vec<Seg3> {
+        match s {
+            Seg2::Line { a, b } => vec![Seg3::Line { a: w(*a), b: w(*b) }],
+            Seg2::Arc { a, b, center, ccw } => {
+                let turn = if *ccw { sweep_ccw(*a, *b, *center) } else { -sweep_ccw(*b, *a, *center) };
+                let (s, c) = (turn / 2.0).sin_cos();
+                let r = *a - *center;
+                vec![Seg3::Arc { a: w(*a), mid: w(*center + Vec2::new(r.x * c - r.y * s, r.x * s + r.y * c)), b: w(*b) }]
+            }
+            Seg2::Circle { center, r, ccw } => {
+                let at = |x: f64, y: f64| w(*center + Vec2::new(x * r, if *ccw { y * r } else { -y * r }));
+                vec![Seg3::Arc { a: at(1.0, 0.0), mid: at(0.0, 1.0), b: at(-1.0, 0.0) }, Seg3::Arc { a: at(-1.0, 0.0), mid: at(0.0, -1.0), b: at(1.0, 0.0) }]
+            }
+            Seg2::Spline(p) => vec![Seg3::Spline(p.iter().map(|p| w(*p)).collect())],
+            Seg2::Nurbs(c) => vec![Seg3::Nurbs(c.map(w))],
+            Seg2::Ellipse { center, a, b } => vec![oval(*center, *a, *b, 0.0, TAU)],
+            Seg2::EllipseArc { a, b, center, u, v } => { let (from, turn) = crate::flat::oval(*a, *b, *center, *u, *v); vec![oval(*center, *u, *v, from, turn)] }
+        }
+    };
+    std::iter::once(&p.outer).chain(&p.holes).map(|l| Path { segs: l.iter().flat_map(one).collect() }).collect()
+}
+
+/// Whether a line lies in the plane z=0.
+pub fn is_flat(p: &Path) -> bool {
+    p.segs.iter().all(|s| match s {
+        Seg3::Line { a, b } => a.z.abs().max(b.z.abs()) < tol::LINEAR,
+        Seg3::Arc { a, mid, b } => a.z.abs().max(b.z.abs()).max(mid.z.abs()) < tol::LINEAR,
+        Seg3::Spline(p) => p.iter().all(|p| p.z.abs() < tol::LINEAR),
+        Seg3::Nurbs(c) => c.poles.iter().all(|p| p.z.abs() < tol::LINEAR),
+        Seg3::Helix { frame, pitch, .. } => *pitch == 0.0 && frame.origin().z.abs() < tol::LINEAR && frame.z().cross(Vec3::Z).norm() < 1e-12,
+    })
+}
+
 pub fn path_start(p: &Path) -> (Point3, Vec3) {
     let s = &p.segs[0];
     let dir = match s {

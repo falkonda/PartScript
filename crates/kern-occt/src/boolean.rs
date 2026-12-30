@@ -217,7 +217,7 @@ fn groups(all: &[&Body]) -> Res<Vec<Vec<usize>>> {
 }
 
 fn unite(cx: &Ctx, all: &[&Body]) -> Res<Vec<Body>> {
-    if all.iter().any(|b| b.sheet) { return Err(KernelError::unsupported("flat sections cannot be joined").hint("join the bodies before taking the section")); }
+    if all.iter().any(|b| b.sheet) { return Err(KernelError::failed("surfaces are not joined with solids").hint("sew(a,b) joins surfaces that meet in an edge; or make them solid first with .thicken(t)")); }
     let parts: Vec<Vec<Body>> = groups(all)?.into_par_iter().map(|g| {
         let v: Vec<&Body> = g.iter().map(|i| all[*i]).collect();
         if v.len() == 1 { return Ok(vec![v[0].clone()]); }
@@ -230,7 +230,7 @@ fn unite(cx: &Ctx, all: &[&Body]) -> Res<Vec<Body>> {
 }
 
 pub fn boolean(cx: &Ctx, op: BoolOp, targets: &[&Body], tools: &[&Body]) -> Res<Vec<Body>> {
-    if tools.iter().any(|b| b.sheet) { return Err(KernelError::unsupported("a flat section cannot cut or be joined").hint("use a solid body")); }
+    if tools.iter().any(|b| b.sheet) { return Err(KernelError::failed("a surface cannot cut or be joined").hint("make it solid first with .thicken(t); surfaces that meet in an edge are joined by sew(a,b)")); }
     let near = |t: &Body| -> Res<Vec<&Body>> {
         let b = reach(t)?;
         tools.iter().filter_map(|x| match reach(x) { Ok(y) => y.intersects(&b).then_some(Ok(*x)), Err(e) => Some(Err(e)) }).collect()
@@ -253,7 +253,7 @@ pub fn boolean(cx: &Ctx, op: BoolOp, targets: &[&Body], tools: &[&Body]) -> Res<
 
 /// Flat faces where the body meets a plane.
 pub fn section(cx: &Ctx, body: &Body, plane: &Frame) -> Res<Vec<Body>> {
-    if body.sheet { return Err(KernelError::unsupported("a flat section has no section of its own")); }
+    if body.sheet { return Err(KernelError::failed("a surface has no flat section")); }
     let b = body.bounds()?;
     let corners = (0..8).map(|i| plane.to_local(Vec3::new(if i & 1 == 0 { b.min.x } else { b.max.x }, if i & 2 == 0 { b.min.y } else { b.max.y }, if i & 4 == 0 { b.min.z } else { b.max.z })));
     let l = Aabb3::from_points(corners);

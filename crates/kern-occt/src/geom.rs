@@ -143,7 +143,7 @@ impl Curve {
 
     pub fn whole(c: &HCurve) -> Self { Self::new(c.clone(), None, c.first_parameter(), c.last_parameter()) }
 
-    fn new(raw: HCurve, trsf: Option<Trsf>, a: f64, b: f64) -> Self {
+    pub fn new(raw: HCurve, trsf: Option<Trsf>, a: f64, b: f64) -> Self {
         let t = trsf.as_ref();
         let scale = t.map_or(1.0, |t| t.scale_factor().abs());
         let kind = match basis_curve(&raw) {

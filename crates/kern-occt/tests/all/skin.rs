@@ -114,11 +114,11 @@ fn a_surface_gets_a_thickness() {
     let cone = spin(&lines(&[v(0.0, 0.0, 0.0), v(20.0, 0.0, 0.0), v(30.0, 0.0, 10.0)]));
     // Rings of a cylinder: the outer radius squared times its height less the inner one's.
     let ring = |a: f64, b: f64, h: f64| PI * (a * a - b * b) * h;
-    is("half", &half, 2.0, 0.0, ring(20.0, 18.0, 5.0));
-    is("half", &half, -2.0, 0.0, ring(22.0, 20.0, 5.0));
+    is("half", &half, 0.0, 2.0, ring(20.0, 18.0, 5.0));
+    is("half", &half, 2.0, 0.0, ring(22.0, 20.0, 5.0));
     is("half", &half, 1.0, 1.0, ring(21.0, 19.0, 5.0));
-    is("corner", &corner, 2.0, 0.0, 960.0);
-    is("corner", &corner, 0.0, 2.0, 1040.0);
+    is("corner", &corner, 2.0, 0.0, 1040.0);
+    is("corner", &corner, 0.0, 2.0, 960.0);
     is("corner", &corner, 1.0, 1.0, 1000.0);
     is("ball", &ball, 2.0, 0.0, 2.0 / 3.0 * PI * (22f64.powi(3) - 8000.0));
     is("ball", &ball, 1.0, 1.0, 2.0 / 3.0 * PI * (21f64.powi(3) - 19f64.powi(3)));
@@ -137,8 +137,8 @@ fn a_surface_gets_a_thickness() {
     // Beside the line a strip up to where it meets the moved arc, and then half a ring.
     let under = |r: f64| 0.5 * ((r * r - 1.0).sqrt() + r * r * (1.0 / r).asin());
     let (left, right) = (10.0 * (40.0 - under(9.0)) + ring(10.0, 9.0, 5.0), 10.0 * (40.0 - under(11.0)) + ring(11.0, 10.0, 5.0));
-    is("arch", &arch, 1.0, 0.0, left);
-    is("arch", &arch, 0.0, 1.0, right);
+    is("arch", &arch, 1.0, 0.0, right);
+    is("arch", &arch, 0.0, 1.0, left);
     is("arch", &arch, 1.0, 1.0, left + right);
     let one = |f: f64, k: f64| Occt.mass(&Occt.thicken(&cx(), &bent, f, k).unwrap()).unwrap().volume;
     is("bent", &bent, 1.0, 1.0, one(1.0, 0.0) + one(0.0, 1.0));
@@ -147,7 +147,7 @@ fn a_surface_gets_a_thickness() {
     let (both, flat) = (Occt.mass(&Occt.thicken(&cx(), &saddle, 1.0, 1.0).unwrap()).unwrap().volume, 2.0 * Occt.mass(&saddle).unwrap().area);
     assert!(both < flat && flat - both < 0.1, "{both} {flat}");
     // Thicker than the bend allows.
-    for (b, f) in [(&half, 25.0), (&wave, 60.0), (&wave, -60.0), (&corner, 25.0)] { assert!(Occt.thicken(&cx(), b, f, 0.0).is_err(), "{f}"); }
+    for (b, f) in [(&half, -25.0), (&wave, 60.0), (&wave, -60.0), (&corner, -25.0)] { assert!(Occt.thicken(&cx(), b, f, 0.0).is_err(), "{f}"); }
     assert_eq!(Occt.thicken(&cx(), &Occt.sphere(&cx(), &Frame::WORLD, 5.0).unwrap(), 1.0, 0.0).err().unwrap().message, "only a surface can get a thickness");
 }
 
