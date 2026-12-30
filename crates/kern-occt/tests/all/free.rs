@@ -108,3 +108,13 @@ fn written_in_the_language() {
     // Without knots the poles are spread evenly.
     near(mass("b=poly([0,0],nurbs([20,-4],[40,-16],[40,16],[20,4],[0,0])).extrude(1)").volume, mass("b=poly([0,0],nurbs([20,-4],[40,-16],[40,16],[20,4],[0,0],knots=[0,0,0,0,1,2,3,3,3,3])).extrude(1)").volume, 1e-12, "even");
 }
+
+#[test]
+fn a_spline_as_a_curve() {
+    let q = [p(0., 0.), p(10., 5.), p(20., -3.), p(30., 0.)];
+    let c = kern_occt::through(&q.map(|p| Vec3::new(p.x, p.y, 0.0))).unwrap().map(|p| Vec2::new(p.x, p.y));
+    assert_eq!((c.wrong(), c.ends()), (None, (q[0], q[3])));
+    let base = [Seg2::Line { a: q[3], b: p(15., 40.) }, Seg2::Line { a: p(15., 40.), b: q[0] }];
+    let area = |s: Seg2| Occt.mass(&up(&flat(std::iter::once(s).chain(base.clone()).collect(), vec![]), 1.0)).unwrap().volume;
+    near(area(Seg2::Nurbs(c)), area(Seg2::Spline(q.to_vec())), 1e-10, "area");
+}

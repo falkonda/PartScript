@@ -1,6 +1,6 @@
 //! Outlines: checked for mistakes, then built as flat faces.
 use crate::fail::{Explain, Res};
-use crate::geom::{ax3, dir, pnt};
+use crate::geom::{at, ax3, dir, pnt};
 use kern_math::{Frame, Point2, Transform, Vec2, Vec3};
 use kern_script::kernel::{KernelError, Nurbs, Profile, Seg2};
 use occt_approx::GeomApiInterpolate;
@@ -168,6 +168,16 @@ pub fn spline(p: &[Vec3]) -> Res<HCurve> {
     let mut i = GeomApiInterpolate::new(&p.iter().map(|p| pnt(*p)).collect::<Vec<_>>(), false, 1e-9).because(what)?;
     i.perform().because(what)?;
     Ok(Arc::new(OCurve::BSpline(i.curve().because(what)?)))
+}
+
+/// The curve that a spline through these points is, exact.
+pub fn through(p: &[Vec3]) -> Res<Nurbs<Vec3>> {
+    let c = spline(p)?;
+    let OCurve::BSpline(c) = &*c else { return Err(KernelError::failed("a spline cannot pass through its points")) };
+    let mut poles: Vec<Vec3> = c.poles().iter().map(at).collect();
+    let l = poles.len() - 1;
+    (poles[0], poles[l]) = (p[0], p[p.len() - 1]);
+    Ok(Nurbs { degree: c.degree() as usize, knots: c.knot_sequence().to_vec(), poles, weights: if c.is_rational() { c.weights() } else { vec![] } })
 }
 
 /// A free curve in parts without corners.
