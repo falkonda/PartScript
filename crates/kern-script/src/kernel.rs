@@ -11,6 +11,7 @@
 //! - An operation that cannot do what it was asked returns an error, never a partial body.
 //!   What it did, but only roughly, it tells with [`Ctx::remark`].
 use kern_math::{Aabb3, Frame, Point2, Point3, Transform, Vec2, Vec3};
+pub use crate::nurbs::{Nurbs, Pole};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -105,14 +106,18 @@ pub enum Seg2 {
     Arc { a: Point2, b: Point2, center: Point2, ccw: bool },
     /// Interpolates the points (at least 2, consecutive ones distinct).
     Spline(Vec<Point2>),
+    /// Begins at its first pole and ends at its last one. One that ends where it begins is a whole loop by itself.
+    Nurbs(Nurbs<Point2>),
     /// A whole loop by itself.
     Circle { center: Point2, r: f64, ccw: bool },
     /// A whole loop by itself: `center + cos(t) a + sin(t) b`, with `a` and `b` perpendicular.
     Ellipse { center: Point2, a: Vec2, b: Vec2 },
+    /// From `a` to `b` on the ellipse `center + cos(t) u + sin(t) v`, with `t` growing. `u` and `v` are perpendicular.
+    EllipseArc { a: Point2, b: Point2, center: Point2, u: Vec2, v: Vec2 },
 }
 
 impl Seg2 {
-    /// Points along a spline or ellipse, ends included, for a host that has only lines and arcs.
+    /// Points along a free-form side, ends included, for a host that has only lines and arcs.
     /// `None` for the other pieces.
     pub fn points(&self) -> Option<Vec<Point2>> { crate::flat::free(self).then(|| crate::flat::rough(self)) }
 }
@@ -133,6 +138,7 @@ pub enum Seg3 {
     /// The arc from `a` through `mid` to `b`.
     Arc { a: Point3, mid: Point3, b: Point3 },
     Spline(Vec<Point3>),
+    Nurbs(Nurbs<Point3>),
     /// `frame.to_world([r cos t, r sin t, pitch t / 2pi])` for `t` in `0..=2pi * turns`.
     /// A negative `pitch` runs towards `-frame.z`, which makes a left-hand helix.
     Helix { frame: Frame, r: f64, pitch: f64, turns: f64 },

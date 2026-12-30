@@ -2,10 +2,10 @@
 use crate::fail::{Explain, Res};
 use crate::geom::{ax3, dir, pnt};
 use kern_math::{Frame, Point2, Transform, Vec2, Vec3};
-use kern_script::kernel::{KernelError, Profile, Seg2};
+use kern_script::kernel::{KernelError, Nurbs, Profile, Seg2};
 use occt_approx::GeomApiInterpolate;
 use occt_brepbuilder::{MakeEdge, MakeVertex};
-use occt_geom::{Circle, Curve as OCurve, Ellipse, HCurve, Line, Plane, Surface};
+use occt_geom::{BSplineCurve, Circle, Curve as OCurve, Ellipse, HCurve, Line, Plane, Surface};
 use occt_gp::{Ax1, Ax2};
 use occt_topo::{Builder, Edge, Face, Vertex, Wire};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -120,6 +120,13 @@ fn turn(a: Vec2, b: Vec2, c: Vec2, ccw: bool) -> f64 {
     if ccw { d } else { -d }
 }
 
+/// Where a part of an ellipse starts as an angle on it, and the angle to its end.
+fn angles(a: Vec2, b: Vec2, c: Vec2, u: Vec2, v: Vec2) -> (f64, f64) {
+    let at = |p: Vec2| ((p - c).dot(v) / v.norm2()).atan2((p - c).dot(u) / u.norm2());
+    let d = (at(b) - at(a)).rem_euclid(TAU);
+    (at(a), if d < 1e-12 { TAU } else { d })
+}
+
 /// The centre moved so that both ends are equally far from it.
 fn center(a: Vec2, b: Vec2, c: Vec2) -> Vec2 {
     let (m, n) = ((a + b) * 0.5, (b - a).perp());
@@ -143,7 +150,8 @@ fn joined(segs: &[Seg2]) -> Vec<Seg2> {
         }
     }
     let mut out: Vec<Seg2> = vec![];
-    for s in segs {
+    for s in segs.iter().flat_map(corners) {
+        let s = &s;
         match out.last().and_then(|l| pair(l, s)) { Some(m) => *out.last_mut().unwrap() = m, None => out.push(s.clone()) }
     }
     while out.len() > 2 {
@@ -162,6 +170,26 @@ pub fn spline(p: &[Vec3]) -> Res<HCurve> {
     Ok(Arc::new(OCurve::BSpline(i.curve().because(what)?)))
 }
 
+/// A free curve in parts without corners.
+fn corners(s: &Seg2) -> Vec<Seg2> {
+    match s {
+        // What is wrong with it is told later.
+        Seg2::Nurbs(c) if c.wrong().is_none() => c.smooth_parts().into_iter().map(|c| if c.poles.len() == 2 { Seg2::Line { a: c.poles[0], b: c.poles[1] } } else { Seg2::Nurbs(c) }).collect(),
+        _ => vec![s.clone()],
+    }
+}
+
+/// A free curve, exactly as it is given.
+pub fn nurbs(c: &Nurbs<Vec3>) -> Res<HCurve> {
+    if let Some(why) = c.wrong() { return Err(KernelError::failed(why)); }
+    let what = "a free curve cannot be built";
+    let (mut knots, mut mults): (Vec<f64>, Vec<i32>) = (vec![], vec![]);
+    for k in &c.knots { if knots.last() == Some(k) { *mults.last_mut().unwrap() += 1; } else { knots.push(*k); mults.push(1); } }
+    let poles = c.poles.iter().map(|p| pnt(*p)).collect();
+    let made = if c.weights.is_empty() { BSplineCurve::new(poles, knots, mults, c.degree as i32, false) } else { BSplineCurve::new_rational(poles, c.weights.clone(), knots, mults, c.degree as i32, false, true) };
+    Ok(Arc::new(OCurve::BSpline(made.because(what)?)))
+}
+
 impl Loop {
     fn new(segs: &[Seg2], f: &Frame) -> Res<Self> {
         let segs = joined(segs);
@@ -173,6 +201,15 @@ impl Loop {
                 Seg2::Arc { a, b, center: c, ccw } => { let c = center(*a, *b, *c); pieces.push(Piece::Arc { c, r: a.dist(c), t: angle(*a - c), d: turn(*a, *b, c, *ccw) }); }
                 Seg2::Circle { center, r, ccw } => pieces.push(Piece::Arc { c: *center, r: *r, t: 0.0, d: if *ccw { TAU } else { -TAU } }),
                 Seg2::Ellipse { center, a, b } => chain((0..=256).map(|i| { let (s, c) = (TAU * (i % 256) as f64 / 256.0).sin_cos(); *center + *a * c + *b * s }).collect(), &mut pieces),
+                Seg2::EllipseArc { a, b, center, u, v } => {
+                    let (from, turn) = angles(*a, *b, *center, *u, *v);
+                    let n = (turn / TAU * 256.0).ceil().max(8.0) as usize;
+                    chain((0..=n).map(|i| if i == 0 { *a } else if i == n { *b } else { let (s, c) = (from + turn * i as f64 / n as f64).sin_cos(); *center + *u * c + *v * s }).collect(), &mut pieces);
+                }
+                Seg2::Nurbs(c) => {
+                    if let Some(why) = c.wrong() { return Err(KernelError::failed(why)); }
+                    chain(c.points(if c.degree == 1 { 1 } else { 48 }), &mut pieces);
+                }
                 Seg2::Spline(p) => {
                     let c = spline(&p.iter().map(|p| f.to_world(Vec3::new(p.x, p.y, 0.0))).collect::<Vec<_>>())?;
                     let n = 16 * p.len();
@@ -335,11 +372,21 @@ pub fn circle(c: Vec3, z: Vec3, x: Vec3, r: f64) -> Res<OCurve> {
     Ok(OCurve::Circle(Circle::new(Ax2::new(pnt(c), dir(z)?, dir(x)?).because(what)?, r).because(what)?))
 }
 
+/// The ellipse `center + cos(t) a + sin(t) b`, and its half axes with the long one first. Then it starts there.
+fn ellipse(f: &Frame, center: Vec2, a: Vec2, b: Vec2) -> Res<(OCurve, Vec2, Vec2)> {
+    let (what, z) = ("an ellipse cannot be built", f.z());
+    let (major, minor) = if a.norm2() >= b.norm2() { (a, b) } else { (b, -a) };
+    let axes = Ax2::new(pnt(f.to_world(Vec3::new(center.x, center.y, 0.0))), dir(if a.cross(b) > 0.0 { z } else { -z })?, dir(f.dir_to_world(Vec3::new(major.x, major.y, 0.0)))?).because(what)?;
+    let c = if major.norm() - minor.norm() < 1e-9 * major.norm() { OCurve::Circle(Circle::new(axes, major.norm()).because(what)?) } else { OCurve::Ellipse(Ellipse::new(axes, major.norm(), minor.norm()).because(what)?) };
+    Ok((c, major, minor))
+}
+
 fn wire(segs: &[Seg2], f: &Frame) -> Res<Wire> {
     let to = |p: Point2| f.to_world(Vec3::new(p.x, p.y, 0.0));
     let start = |s: &Seg2| match s {
-        Seg2::Line { a, .. } | Seg2::Arc { a, .. } => *a,
+        Seg2::Line { a, .. } | Seg2::Arc { a, .. } | Seg2::EllipseArc { a, .. } => *a,
         Seg2::Spline(p) => p[0],
+        Seg2::Nurbs(c) => c.poles[0],
         Seg2::Circle { center, r, .. } => *center + Vec2::new(*r, 0.0),
         Seg2::Ellipse { center, a, b } => *center + if a.norm2() >= b.norm2() { *a } else { *b },
     };
@@ -361,12 +408,15 @@ fn wire(segs: &[Seg2], f: &Frame) -> Res<Wire> {
                 hedge(&c, p, q, a, b)?
             }
             Seg2::Circle { center, r, ccw } => edge(circle(to(*center), if *ccw { z } else { -z }, f.x(), *r)?, p, q, 0.0, TAU)?,
-            Seg2::Ellipse { center, a, b } => {
-                let what = "an ellipse cannot be built";
-                let (major, minor) = if a.norm2() >= b.norm2() { (*a, *b) } else { (*b, -*a) };
-                let axes = Ax2::new(pnt(to(*center)), dir(if a.cross(*b) > 0.0 { z } else { -z })?, dir(f.dir_to_world(Vec3::new(major.x, major.y, 0.0)))?).because(what)?;
-                if major.norm() - minor.norm() < 1e-9 * major.norm() { edge(OCurve::Circle(Circle::new(axes, major.norm()).because(what)?), p, q, 0.0, TAU)? }
-                else { edge(OCurve::Ellipse(Ellipse::new(axes, major.norm(), minor.norm()).because(what)?), p, q, 0.0, TAU)? }
+            Seg2::Nurbs(c) => {
+                let (from, to) = c.domain();
+                hedge(&nurbs(&c.map(|p| f.to_world(Vec3::new(p.x, p.y, 0.0))))?, p, q, from, to)?
+            }
+            Seg2::Ellipse { center, a, b } => edge(ellipse(f, *center, *a, *b)?.0, p, q, 0.0, TAU)?,
+            Seg2::EllipseArc { a, b, center, u, v } => {
+                let (c, major, minor) = ellipse(f, *center, *u, *v)?;
+                let (from, turn) = angles(*a, *b, *center, major, minor);
+                edge(c, p, q, from, from + turn)?
             }
         });
     }

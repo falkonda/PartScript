@@ -1,0 +1,110 @@
+//! Sides that are parts of ellipses and exact free curves, given to the kernel directly.
+use crate::common::near;
+use kern_math::{Frame, Vec2, Vec3};
+use kern_occt::{Body, Occt};
+use kern_script::Kernel;
+use kern_script::kernel::{BoolOp, Cancel, Ctx, Format, Nurbs, Part, Path, Profile, Seg2, Seg3};
+use std::f64::consts::PI;
+
+fn cx(f: u32) -> Ctx { Ctx::new(f, Cancel::default()) }
+fn p(x: f64, y: f64) -> Vec2 { Vec2::new(x, y) }
+fn flat(outer: Vec<Seg2>, holes: Vec<Vec<Seg2>>) -> Profile { Profile { frame: Frame::WORLD, outer, holes } }
+fn up(f: &Profile, h: f64) -> Body { let b = Occt.extrude(&cx(1), f, Vec3::Z * h).unwrap(); sound(&b); b }
+#[track_caller]
+fn sound(b: &Body) { assert_eq!(Occt.check(b).unwrap(), Vec::<String>::new()); }
+#[track_caller]
+fn volume(b: &Body, v: f64, rel: f64) { sound(b); near(Occt.mass(b).unwrap().volume, v, rel, "volume"); }
+/// Written as STEP and read again it is the same.
+fn kept(b: &Body) {
+    let bytes = Occt.write(&cx(9), Format::Step, &[Part { name: "part", bodies: std::slice::from_ref(b) }]).unwrap();
+    let r = Occt.read(&cx(10), &bytes).unwrap();
+    assert_eq!(r.len(), 1);
+    volume(&r[0], Occt.mass(b).unwrap().volume, 1e-9);
+    assert_eq!(Occt.faces(&r[0]).unwrap().len(), Occt.faces(b).unwrap().len());
+}
+/// A quarter of a circle about the origin, exact.
+fn quarter(r: f64) -> Nurbs<Vec2> { Nurbs { degree: 2, knots: vec![0., 0., 0., 1., 1., 1.], poles: vec![p(r, 0.), p(r, r), p(0., r)], weights: vec![1., 0.5f64.sqrt(), 1.] } }
+/// A closed drop with a point at the origin.
+fn drop() -> Nurbs<Vec2> { Nurbs { degree: 3, knots: vec![0., 0., 0., 0., 1., 2., 3., 3., 3., 3.], poles: vec![p(0., 0.), p(20., -4.), p(40., -16.), p(40., 16.), p(20., 4.), p(0., 0.)], weights: vec![] } }
+
+#[test]
+fn half_an_ellipse() {
+    for (u, v) in [(p(30., 0.), p(0., 10.)), (p(10., 0.), p(0., 30.)), (p(20., 0.), p(0., 20.))] {
+        let half = flat(vec![Seg2::EllipseArc { a: u, b: -u, center: Vec2::ZERO, u, v }, Seg2::Line { a: -u, b: u }], vec![]);
+        let area = PI * u.norm() * v.norm() / 2.0;
+        let b = up(&half, 5.0);
+        volume(&b, area * 5.0, 1e-9);
+        assert_eq!(Occt.faces(&b).unwrap().len(), 4);
+        kept(&b);
+        // Turned about its straight side.
+        volume(&Occt.revolve(&cx(2), &half, Vec3::ZERO, Vec3::X, 2.0 * PI).unwrap(), 4.0 / 3.0 * PI * u.norm() * v.norm().powi(2), 1e-6);
+        // As a hole of two parts it runs the other way round.
+        let (a, c) = (p(0., v.y), p(0., -v.y));
+        let hole = vec![Seg2::EllipseArc { a, b: c, center: Vec2::ZERO, u, v: -v }, Seg2::EllipseArc { a: c, b: a, center: Vec2::ZERO, u, v: -v }];
+        let q = [p(-40., -40.), p(40., -40.), p(40., 40.), p(-40., 40.)];
+        let plate = flat((0..4).map(|i| Seg2::Line { a: q[i], b: q[(i + 1) % 4] }).collect(), vec![hole]);
+        volume(&up(&plate, 2.0), 2.0 * (6400.0 - 2.0 * area), 1e-9);
+    }
+}
+
+#[test]
+fn free_curves_are_exact() {
+    let f = flat(vec![Seg2::Nurbs(quarter(20.0)), Seg2::Line { a: p(0., 20.), b: p(0., 0.) }, Seg2::Line { a: p(0., 0.), b: p(20., 0.) }], vec![]);
+    let b = up(&f, 7.0);
+    volume(&b, PI * 100.0 * 7.0, 1e-9);
+    kept(&b);
+    volume(&Occt.revolve(&cx(2), &f, Vec3::ZERO, Vec3::Y, 2.0 * PI).unwrap(), 2.0 / 3.0 * PI * 8000.0, 1e-6);
+}
+
+#[test]
+fn work_on_a_free_body() {
+    let d = drop();
+    let area: f64 = d.points(4000).windows(2).map(|w| w[0].cross(w[1]) / 2.0).sum();
+    let b = up(&flat(vec![Seg2::Nurbs(d.clone())], vec![]), 10.0);
+    volume(&b, area * 10.0, 1e-6);
+    kept(&b);
+    // A hole through it, a round along the top and a hollow inside.
+    let pin = Occt.cylinder(&cx(3), &Frame::WORLD.with_origin(Vec3::new(30., 0., -1.)), 3.0, 12.0).unwrap();
+    let cut = Occt.boolean(&cx(4), BoolOp::Difference, &[&b], &[&pin]).unwrap();
+    volume(&cut[0], area * 10.0 - PI * 90.0, 1e-6);
+    let top = |b: &Body| Occt.edges(b).unwrap().iter().position(|e| (e.mid.z - 10.0).abs() < 1e-6 && !e.inner).unwrap();
+    let soft = up(&flat(vec![Seg2::Nurbs(Nurbs { degree: 3, knots: vec![0., 0., 0., 0., 1., 2., 3., 3., 3., 3.], poles: vec![p(0., 0.), p(0., -10.), p(40., -16.), p(40., 16.), p(0., 10.), p(0., 0.)], weights: vec![] })], vec![]), 10.0);
+    let r = Occt.fillet(&cx(7), &soft, &[(top(&soft), 2.0)]).unwrap();
+    sound(&r);
+    let round = Occt.fillet(&cx(5), &cut[0], &[(top(&cut[0]), 0.5)]).unwrap();
+    sound(&round);
+    assert!(Occt.mass(&round).unwrap().volume < Occt.mass(&cut[0]).unwrap().volume);
+    let lid = Occt.faces(&b).unwrap().iter().position(|f| (f.mid.z - 10.0).abs() < 1e-6).unwrap();
+    let cup = Occt.shell(&cx(6), &b, &[lid], 0.6).unwrap();
+    sound(&cup);
+}
+
+#[test]
+fn along_a_free_curve() {
+    let path = Path { segs: vec![Seg3::Nurbs(quarter(20.0).map(|p| Vec3::new(p.x, 0.0, p.y)))] };
+    let ring = Profile { frame: Frame::new(Vec3::new(20., 0., 0.), Vec3::Z, Vec3::X).unwrap(), outer: vec![Seg2::Circle { center: Vec2::ZERO, r: 3.0, ccw: true }], holes: vec![] };
+    let b = Occt.sweep(&cx(1), &ring, &path).unwrap();
+    volume(&b, PI * 9.0 * PI * 10.0, 1e-5);
+}
+
+#[test]
+fn what_is_wrong_is_told() {
+    let c = Nurbs { degree: 2, knots: vec![0., 0., 0., 1., 1., 1., 2., 2., 2.], poles: vec![p(20., 0.), p(20., 5.), p(18., 9.), p(15., 15.), p(9., 18.), p(0., 20.)], weights: vec![] };
+    let f = flat(vec![Seg2::Nurbs(c), Seg2::Line { a: p(0., 20.), b: p(0., 0.) }, Seg2::Line { a: p(0., 0.), b: p(20., 0.) }], vec![]);
+    assert_eq!(Occt.extrude(&cx(1), &f, Vec3::Z).err().unwrap().message, "a knot is repeated more often than the degree");
+    let eight = Nurbs { degree: 3, knots: vec![0., 0., 0., 0., 1., 1., 1., 1.], poles: vec![p(0., 0.), p(40., 30.), p(40., -30.), p(0., 0.1)], weights: vec![] };
+    let f = flat(vec![Seg2::Nurbs(eight), Seg2::Line { a: p(0., 0.1), b: p(-5., 5.) }, Seg2::Line { a: p(-5., 5.), b: p(0., 0.) }], vec![]);
+    assert!(Occt.extrude(&cx(1), &f, Vec3::Z).err().unwrap().message.contains("crosses"));
+}
+
+#[test]
+fn written_in_the_language() {
+    use crate::common::mass;
+    // A quarter of a circle by its poles, half an ellipse, and both as ways to sweep along.
+    near(mass("b=poly([0,0],[20,0],nurbs([20,20],[0,20],degree=2,knots=[0,0,0,1,1,1],weights=[1,0.7071067811865476,1])).extrude(7)").volume, PI * 700.0, 1e-9, "quarter");
+    near(mass("b=poly([30,0],ellipse_arc([0,0],[30,0],[0,10],[-30,0])).extrude(5)").volume, PI * 750.0, 1e-9, "half");
+    near(mass("b=poly([30,0],ellipse_arc([0,0],[30,0],[0,-10],[-30,0]),ellipse_arc([0,0],[30,0],[0,-10],[30,0])).extrude(5)").volume, PI * 1500.0, 1e-9, "both halves");
+    near(mass("b=circle(2).sweep(path([20,0,0],ellipse_arc([0,0,0],[20,0,0],[0,0,20],[-20,0,0])))").volume, 4.0 * PI * PI * 20.0, 1e-5, "half ring");
+    // Without knots the poles are spread evenly.
+    near(mass("b=poly([0,0],nurbs([20,-4],[40,-16],[40,16],[20,4],[0,0])).extrude(1)").volume, mass("b=poly([0,0],nurbs([20,-4],[40,-16],[40,16],[20,4],[0,0],knots=[0,0,0,0,1,2,3,3,3,3])).extrude(1)").volume, 1e-12, "even");
+}

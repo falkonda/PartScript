@@ -105,9 +105,17 @@ fn feed_profile(h: &mut Hasher, p: &Profile) {
                 Seg2::Spline(p) => { h.u64(4).u64(p.len() as u64); p.iter().for_each(|p| feed2(h, *p)); }
                 Seg2::Circle { center, r, ccw } => { h.u64(5 + u64::from(*ccw)).f64(*r); feed2(h, *center); }
                 Seg2::Ellipse { center, a, b } => { h.u64(7); feed2(h, *center); feed2(h, *a); feed2(h, *b); }
+                Seg2::Nurbs(c) => { h.u64(8); feed_nurbs(h, c); c.poles.iter().for_each(|p| feed2(h, *p)); }
+                Seg2::EllipseArc { a, b, center, u, v } => { h.u64(9); for p in [a, b, center, u, v] { feed2(h, *p); } }
             }
         }
     }
+}
+
+/// All of it but the poles.
+fn feed_nurbs<P>(h: &mut Hasher, c: &crate::nurbs::Nurbs<P>) {
+    h.u64(c.degree as u64).u64(c.poles.len() as u64).u64(c.weights.len() as u64);
+    for x in c.knots.iter().chain(&c.weights) { h.f64(*x); }
 }
 
 fn feed_path(h: &mut Hasher, p: &Path) {
@@ -117,6 +125,7 @@ fn feed_path(h: &mut Hasher, p: &Path) {
             Seg3::Line { a, b } => { h.u64(1); feed3(h, *a); feed3(h, *b); }
             Seg3::Arc { a, mid, b } => { h.u64(2); feed3(h, *a); feed3(h, *mid); feed3(h, *b); }
             Seg3::Spline(p) => { h.u64(3).u64(p.len() as u64); p.iter().for_each(|p| feed3(h, *p)); }
+            Seg3::Nurbs(c) => { h.u64(5); feed_nurbs(h, c); c.poles.iter().for_each(|p| feed3(h, *p)); }
             Seg3::Helix { frame, r, pitch, turns } => { h.u64(4).f64(*r).f64(*pitch).f64(*turns); feed_frame(h, frame); }
         }
     }

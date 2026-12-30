@@ -71,6 +71,13 @@ const CASES: &[(&str, &[&str])] = &[
     ("a=poly([0,0],arc([5,5]),[0,5])", &["1: arc([end]) goes on smoothly from the piece before, and there is none | give the arc a middle point too: arc([middle],[end])"]),
     ("a=poly([0,0],[5,0],arc([9,0]),[0,5])", &["1: the arc from [5,0] to [9,0] is straight: its end lies straight ahead | write only the point"]),
     ("a=poly([0,0],[5,0],spline([8,1],[9,4]),arc([0,5]))", &["1: after a spline the direction is not known exactly | give the arc a middle point too: arc([middle],[end])"]),
+    // Exact free sides.
+    ("a=poly([0,0],nurbs([5,0],[5,5]))", &["1: nurbs: a curve needs more poles than its degree, and that is 1 to 25 | the item before is the first pole; with n poles in all it takes n+degree+1 knots, the first and the last degree+1 times"]),
+    ("a=poly([0,0],nurbs([5,0],[5,5],degree=2,knots=[0,0,1,1]))", &["1: nurbs: the knots do not fit the poles | the item before is the first pole; with n poles in all it takes n+degree+1 knots, the first and the last degree+1 times"]),
+    ("a=poly([0,0],nurbs([5,0],[5,5],degree=0))", &["1: the degree is 0 | use 1 to 25; 3 is usual"]),
+    ("a=poly([30,0],ellipse_arc([0,0],[30,0],[0,10],[-31,0]))", &["1: [-31,0,0] does not lie on the ellipse | the ellipse passes it at a distance of about 1"]),
+    ("a=poly([30,0],ellipse_arc([0,0],[30,0],[5,10],[-30,0]))", &["1: the half axes of the ellipse are not square to each other | ellipse_arc([center],[a],[b],[end]), with a and b as directions from the center"]),
+    ("a=poly([30,0],ellipse_arc([0,0],[30,0],[0,10],[30,0]))", &["1: the part of the ellipse ends where it starts | write ellipse(rx,ry) for a whole one"]),
     ("a=path([0,0,0],[0,0,9],arc([9,0,18],r=5))", &["1: an arc of radius 5 does not go on smoothly from [0,0,9] to [9,0,18]; that takes r=9 | leave out r=, or give the arc a middle point too: arc([middle],[end])"]),
     ("a=path([0,0,0],arc([9,0,9],r=9))", &["1: arc([end],r=) has more than one meaning here | give the arc a middle point too: arc([middle],[end]), or draw the corner instead and round it with path(...,r=)"]),
     ("a=poly([0,0],[5,0],arc([5,1],[5,5],r=2))", &["1: arc got both a middle point and a radius, or r=0 | arc([middle],[end]), arc([end],r=5), or arc([end]) to go on smoothly"]),

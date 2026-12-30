@@ -101,6 +101,7 @@ fn trace(s: &Seg2) -> (Vec<kern_math::Point2>, Option<(kern_math::Point2, f64, b
             (p, Some((*center, u.norm(), *ccw)))
         }
         Seg2::Spline(p) => (p.clone(), None),
+        Seg2::Nurbs(_) | Seg2::EllipseArc { .. } => (crate::flat::rough(s), None),
         Seg2::Circle { center, r, ccw } => (arc(0.0, TAU, *center, *r), Some((*center, *r, *ccw))),
         Seg2::Ellipse { center, a, b } => ((0..=16).map(|i| { let (s, k) = (TAU * i as f64 / 16.0).sin_cos(); *center + *a * k + *b * s }).collect(), None),
     }
@@ -300,6 +301,7 @@ impl Kernel for Recorder {
                     Seg3::Line { a, b } => pts.extend([*a, *b]),
                     Seg3::Arc { a, mid, b } => pts.extend([*a, *mid, *b]),
                     Seg3::Spline(p) => pts.extend(p),
+                    Seg3::Nurbs(c) => pts.extend(c.points(16)),
                     Seg3::Helix { frame, r, pitch, turns } => pts.extend((0..=64).map(|i| { let t = TAU * turns * i as f64 / 64.0; frame.to_world(Vec3::new(r * t.cos(), r * t.sin(), pitch * t / TAU)) })),
                 }
             }

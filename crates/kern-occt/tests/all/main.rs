@@ -4,6 +4,7 @@ mod docs;
 mod draft;
 mod files;
 mod flat;
+mod free;
 mod known;
 mod mirrored;
 mod offset;

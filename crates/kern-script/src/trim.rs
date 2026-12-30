@@ -42,6 +42,11 @@ pub fn headings(s: &Seg2) -> Option<(Vec2, Vec2)> {
             Some((at(*a)?, at(*b)?))
         }
         Seg2::Spline(_) => { let p = rough(s); let n = p.len(); Some(((p[1] - p[0]).normalized()?, (p[n - 1] - p[n - 2]).normalized()?)) }
+        Seg2::Nurbs(c) => { let r = c.reversed(); Some(((c.ahead() - c.poles[0]).normalized()?, (r.poles[0] - r.ahead()).normalized()?)) }
+        Seg2::EllipseArc { a, b, center, u, v } => {
+            let at = |p: Point2| (*v * ((p - *center).dot(*u) / u.norm2()) - *u * ((p - *center).dot(*v) / v.norm2())).normalized();
+            Some((at(*a)?, at(*b)?))
+        }
         Seg2::Circle { .. } | Seg2::Ellipse { .. } => None,
     }
 }

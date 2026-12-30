@@ -217,6 +217,8 @@ fn moved(l: &Loop, d: Vec2) -> Loop {
         Seg2::Circle { center, r, ccw } => Seg2::Circle { center: *center + d, r: *r, ccw: *ccw },
         Seg2::Spline(p) => Seg2::Spline(p.iter().map(|p| *p + d).collect()),
         Seg2::Ellipse { center, a, b } => Seg2::Ellipse { center: *center + d, a: *a, b: *b },
+        Seg2::Nurbs(c) => Seg2::Nurbs(c.map(|p| p + d)),
+        Seg2::EllipseArc { a, b, center, u, v } => Seg2::EllipseArc { a: *a + d, b: *b + d, center: *center + d, u: *u, v: *v },
     }).collect()
 }
 

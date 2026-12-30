@@ -30,7 +30,14 @@ pub fn round(s: &Seg2) -> Option<(Point2, f64, f64, f64)> {
     }
 }
 
-pub fn free(s: &Seg2) -> bool { matches!(s, Seg2::Spline(_) | Seg2::Ellipse { .. }) }
+pub fn free(s: &Seg2) -> bool { matches!(s, Seg2::Spline(_) | Seg2::Nurbs(_) | Seg2::Ellipse { .. } | Seg2::EllipseArc { .. }) }
+
+/// Where a part of an ellipse starts as an angle on it, and the angle to its end, always more than zero.
+pub fn oval(a: Point2, b: Point2, center: Point2, u: Vec2, v: Vec2) -> (f64, f64) {
+    let at = |p: Point2| ((p - center).dot(v) / v.norm2()).atan2((p - center).dot(u) / u.norm2());
+    let turn = (at(b) - at(a)).rem_euclid(TAU);
+    (at(a), if turn < 1e-12 { TAU } else { turn })
+}
 
 pub fn length(s: &Seg2) -> f64 {
     match (s, round(s)) {
@@ -68,6 +75,12 @@ fn on(s: &Seg2, p: Point2) -> bool { !free(s) && point(s, share(s, p).clamp(0.0,
 pub fn rough(s: &Seg2) -> Vec<Point2> {
     match s {
         Seg2::Ellipse { center, a, b } => (0..=128).map(|i| { let (y, x) = (TAU * (i % 128) as f64 / 128.0).sin_cos(); *center + *a * x + *b * y }).collect(),
+        Seg2::EllipseArc { a, b, center, u, v } => {
+            let (from, turn) = oval(*a, *b, *center, *u, *v);
+            let n = 2 * (turn / TAU * 64.0).ceil().max(4.0) as usize;
+            (0..=n).map(|i| if i == 0 { *a } else if i == n { *b } else { let (y, x) = (from + turn * i as f64 / n as f64).sin_cos(); *center + *u * x + *v * y }).collect()
+        }
+        Seg2::Nurbs(c) => c.points(if c.degree == 1 { 2 } else { 16 }),
         Seg2::Spline(p) => {
             let n = p.len();
             if n < 3 { return p.clone(); }
@@ -194,7 +207,7 @@ fn seen(s: &Seg2, p: Point2) -> f64 {
             let v = p - *center;
             if (v.dot(*a) / a.norm2()).powi(2) + (v.dot(*b) / b.norm2()).powi(2) < 1.0 { TAU * a.cross(*b).signum() } else { 0.0 }
         }
-        Seg2::Spline(_) => rough(s).windows(2).map(|w| chord(w[0], w[1], p)).sum(),
+        Seg2::Spline(_) | Seg2::Nurbs(_) | Seg2::EllipseArc { .. } => rough(s).windows(2).map(|w| chord(w[0], w[1], p)).sum(),
     }
 }
 
@@ -351,6 +364,8 @@ fn split(f: &Flat, met: &[bool], corners: &mut Corners, order: &[usize]) -> (Vec
                     Seg2::Line { .. } => Seg2::Line { a, b },
                     Seg2::Arc { center, ccw, .. } | Seg2::Circle { center, ccw, .. } => Seg2::Arc { a, b, center: *center, ccw: *ccw },
                     Seg2::Spline(p) => { let mut p = p.clone(); let n = p.len(); p[0] = a; p[n - 1] = b; Seg2::Spline(p) }
+                    Seg2::Nurbs(c) => { let mut c = c.clone(); let n = c.poles.len(); c.poles[0] = a; c.poles[n - 1] = b; Seg2::Nurbs(c) }
+                    Seg2::EllipseArc { center, u, v, .. } => Seg2::EllipseArc { a, b, center: *center, u: *u, v: *v },
                     Seg2::Ellipse { .. } => continue,
                 };
                 if w[0] != w[1] { pieces.push(Piece { from: w[0], to: w[1], seg, first: pieces.len() == start }); }
@@ -524,7 +539,7 @@ pub struct Extent { pub area: f64, pub min: Vec3, pub max: Vec3, /// Whether no 
 
 /// The area of a shape and its box in model coordinates.
 pub fn extent(p: &Profile) -> Extent {
-    let (f, exact) = (&p.frame, !p.outer.iter().chain(p.holes.iter().flatten()).any(|s| matches!(s, Seg2::Spline(_))));
+    let (f, exact) = (&p.frame, !p.outer.iter().chain(p.holes.iter().flatten()).any(|s| matches!(s, Seg2::Spline(_) | Seg2::Nurbs(_) | Seg2::EllipseArc { .. })));
     let area = std::iter::once(&p.outer).chain(&p.holes).map(|l| signed_area(&l.iter().map(|s| if matches!(s, Seg2::Spline(_)) { Seg2::Spline(rough(s)) } else { s.clone() }).collect::<Vec<_>>())).sum();
     // How far the outline reaches along a model axis, whose view in the plane is `d`.
     let along = |x: f64, y: f64, o: f64| {
@@ -563,6 +578,8 @@ mod tests {
             Seg2::Spline(p) => Seg2::Spline(p.into_iter().map(&f).collect()),
             Seg2::Circle { center, r, ccw } => Seg2::Circle { center: f(center), r, ccw },
             Seg2::Ellipse { center, a, b } => Seg2::Ellipse { center: f(center), a: f(a) - o, b: f(b) - o },
+            Seg2::Nurbs(c) => Seg2::Nurbs(c.map(&f)),
+            Seg2::EllipseArc { a, b, center, u, v } => Seg2::EllipseArc { a: f(a), b: f(b), center: f(center), u: f(u) - o, v: f(v) - o },
         }).collect()).collect()
     }
     fn at(l: Vec<Loop>, x: f64, y: f64) -> Vec<Loop> { map(l, |p| p + Vec2::new(x, y)) }

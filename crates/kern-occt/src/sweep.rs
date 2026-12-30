@@ -88,6 +88,7 @@ fn pieces(path: &Path) -> Res<Vec<Piece>> {
         Seg3::Line { a, b } => Some(Piece::Line { a: *a, b: *b }),
         Seg3::Arc { a, mid, b } => Some(arc(*a, *mid, *b)?),
         Seg3::Spline(_) => None,
+        Seg3::Nurbs(c) => Some(Piece::Spline(profile::nurbs(c)?)),
         Seg3::Helix { frame, r, pitch, turns } => Some(Piece::Helix { f: *frame, r: *r, pitch: *pitch, turns: *turns }),
     })).collect::<Res<_>>()?;
     for i in 0..v.len() {

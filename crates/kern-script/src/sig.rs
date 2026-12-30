@@ -148,6 +148,8 @@ nut(size:str,plain:bool=,gap:num=) body
 path(*points:list|elem,r:num=) path
 arc(mid:list,end:list=,r:num=) elem
 spline(*points:list) elem
+nurbs(*poles:list,degree:num=,knots:list=,weights:list=) elem
+ellipse_arc(center:list,a:list,b:list,end:list) elem
 helix(r:num,pitch:num,turns:num) path
 loft(*shapes:shape|list,ruled:bool=) body
 union(*bodies:body|shape|list) body|shape
