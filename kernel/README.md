@@ -21,6 +21,8 @@ repairs. On that revision [brep-conformance](https://github.com/springcraft-ai/b
 | `0007` | volumes on every processor core |
 | `0008` | round and bevel solids with left-handed frames: the ends of an extruded circle, edges of mirrored bodies |
 | `0009`, `0010`, `0012`, `0020` | draft and hollow such solids, keep the hollow inside them, and tell which way their flat faces look; a test that says so |
+| `0021`, `0025`, `0027`, `0028` | read large STEP files side by side and each shape once, name what is lost, and work the curves on free-form faces out ahead; tests for large files |
+| `0022` to `0024`, `0026` | seams and rims of cones and other round faces in files of other programs |
 | `0011`, `0019` | sines and cosines computed in Rust in our own changes too, so that results depend less on the computer |
 | `0013` | a round or chamfer along an edge that a hole touches goes on along the edge, not round the hole |
 | `0014`, `0015` | smooth rounds run along lines and arcs without cutting into the solid beside them, and do not overlap on a narrow face |

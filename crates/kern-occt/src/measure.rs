@@ -618,3 +618,35 @@ pub fn onwards(body: &Body, chosen: &[usize]) -> Res<Vec<(usize, usize, [(usize,
 
 /// True if the port sees the surface as one of its elementary kinds.
 pub fn elementary(f: &Face) -> bool { Surf::of(f).is_ok_and(|s| !matches!(s.kind, SurfKind::Other)) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use occt_geom::{BSplineSurface, Surface as OSurface, geom2d::Circle2d};
+    use occt_gp::{Ax2d, Dir2d, Pnt};
+
+    /// The surface z = u v in many pieces, inside of a circle, has integrals that can be written down.
+    #[test]
+    fn a_round_piece_of_a_surface_with_many_knots() {
+        for (p, q, n) in [(3, 3, 30), (2, 5, 12), (1, 3, 40)] {
+            let knots = |n: usize| -> Vec<f64> { (0..=n).map(|i| { let x = i as f64 / n as f64; 10.0 * x + 0.1 * (9.0 * x).sin() * x * (1.0 - x) }).collect() };
+            let (ku, kv) = (knots(n), knots(n + 3));
+            let times = |p: i32, n: usize| -> Vec<i32> { (0..=n).map(|i| if i == 0 || i == n { p + 1 } else { 1 }).collect() };
+            // where a pole stands that makes the surface follow its own parameters
+            let places = |p: usize, k: &[f64]| -> Vec<f64> { let all: Vec<f64> = std::iter::repeat_n(k[0], p).chain(k.iter().copied()).chain(std::iter::repeat_n(k[k.len() - 1], p)).collect(); (0..k.len() + p - 1).map(|i| all[i + 1..=i + p].iter().sum::<f64>() / p as f64).collect() };
+            let (gu, gv) = (places(p, &ku), places(q, &kv));
+            let poles: Vec<Pnt> = gu.iter().flat_map(|u| gv.iter().map(move |v| Pnt::new(*u, *v, u * v))).collect();
+            let s = BSplineSurface::new(&poles, gv.len(), &ku, &kv, &times(p as i32, n), &times(q as i32, n + 3), p as i32, q as i32, false, false).unwrap();
+            let face = occt_topo::Builder.make_face(Some(std::sync::Arc::new(OSurface::BSpline(s))), 1e-7);
+            let (c, d, r) = (4.3, 5.1, 3.7);
+            let ring = Circle2d::new(&Ax2d::new(Pnt2d::new(c, d), Dir2d::new(1.0, 0.0).unwrap()), r, true).unwrap();
+            let skin = Skin { surf: Surf::of(&face).unwrap(), turned: false, face, passes: vec![Pass { pc: std::sync::Arc::new(Curve2d::Circle(ring)), a: 0.0, b: TAU, reversed: false }], uv: [c - r, c + r, d - r, d + r], rect: false };
+            assert!(Strips::new(&skin, skin.surf.fast().unwrap(), d - r, 2 * p + 1).is_some());
+            let (got, a) = (skin.sum(Vec3::ZERO), r * r * std::f64::consts::PI);
+            let flux = -c * d * a;
+            let moment = Vec3::new(-d * (c * c + r * r / 4.0) * a, -c * (d * d + r * r / 4.0) * a, 0.0);
+            assert!((got.flux - flux).abs() < 1e-7 * flux.abs(), "{p} {q}: {} {flux}", got.flux);
+            assert!((got.moment.x - moment.x).abs() < 1e-7 * moment.x.abs() && (got.moment.y - moment.y).abs() < 1e-7 * moment.y.abs(), "{p} {q}: {:?} {moment:?}", got.moment);
+        }
+    }
+}

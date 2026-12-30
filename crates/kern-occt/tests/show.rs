@@ -165,8 +165,9 @@ fn equal_parts_are_shown_once_and_moved() {
         let place = a.shape.moved(&occt_topo::Location::new(&t));
         let (c, d) = (Body::like(&a, place.clone(), 2), Body::made(place, 2));
         assert!(c.kin().is_some_and(|k| k.0.id() == a.id()) && d.kin().is_none());
-        let (reach, exact) = (c.reach().unwrap(), d.bounds().unwrap());
-        assert!(reach.inflate(1e-9).contains(exact.min) && reach.inflate(1e-9).contains(exact.max));
+        let (reach, exact) = (c.reach(), d.bounds().unwrap());
+        let near = 0.05 * exact.size().norm();
+        assert!(reach.inflate(near).contains(exact.min) && reach.inflate(near).contains(exact.max) && reach.size().norm() < 2.0 * exact.size().norm());
         let (m, n) = (Occt.mass(&c).unwrap(), Occt.mass(&d).unwrap());
         assert!((m.volume - n.volume).abs() < 1e-9 && m.center.dist(n.center) < 1e-9);
         assert!(c.bounds().unwrap().min.dist(exact.min) < 1e-9 && c.bounds().unwrap().max.dist(exact.max) < 1e-9);
