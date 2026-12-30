@@ -1,5 +1,5 @@
 //! Joining, cutting and intersecting, with the origin of every face and edge.
-use crate::body::{Body, Parts, Tags, all, compound};
+use crate::body::{Body, Parts, Tags, all, children, compound};
 use crate::fail::{Explain, Res, guard, note, short};
 use crate::geom::{Curve, Surf, ax3};
 use crate::merge::merge;
@@ -8,7 +8,7 @@ use kern_math::{Aabb3, Frame, Vec3};
 use kern_script::kernel::{BoolOp, Ctx, ErrorKind, KernelError};
 use occt_bop::bopalgo::Operation;
 use occt_bop::{BooleanOperation, ShapeKey};
-use occt_topo::{Edge, Face, Orientation, Shape, ShapeEnum};
+use occt_topo::{Builder, Edge, Face, Orientation, Shape, ShapeEnum};
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -102,6 +102,20 @@ pub fn trace(shape: Shape, from: &[&Body], h: &mut dyn History, feature: u32) ->
     Body::new(shape, parts, face_tags, edge_tags)
 }
 
+/// Where an edge of one body runs across a flat face of the other, and the face beside it is swallowed, the port leaves
+/// the edge behind in the middle of the face. It bounds nothing, so it goes. The faces are new ones, no operand has them.
+fn swept(shape: &Shape) -> Res<()> {
+    for f in all(shape, ShapeEnum::Face) {
+        let f = f.oriented(Orientation::Forward);
+        let stray: Vec<Shape> = children(&f).into_iter().filter(|w| { let e = children(w); !e.is_empty() && e.iter().all(|e| e.orientation() == Orientation::Internal) }).collect();
+        if stray.is_empty() { continue; }
+        f.set_free(true);
+        for w in &stray { Builder.remove(&f, w).because("the edges inside a face cannot be taken away")?; }
+        f.set_free(false);
+    }
+    Ok(())
+}
+
 fn run(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body]) -> Res<Vec<Body>> {
     if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
     let (name, what) = match op { Operation::Fuse => ("join", "the bodies cannot be joined"), Operation::Cut => ("cut", "the cut failed"), _ => ("intersection", "the intersection failed") };
@@ -113,6 +127,7 @@ fn run(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body]) -> Res<Vec<Body>> {
         o.build();
         if !o.is_done() || o.has_errors() { note(name, o.report()); return Err(KernelError::failed(what)); }
         let result = o.shape().clone();
+        swept(&result)?;
         let sheet = a.iter().any(|b| b.sheet);
         let mut out = vec![];
         for s in if sheet { sheets(all(&result, ShapeEnum::Face))? } else { all(&result, ShapeEnum::Solid) } {

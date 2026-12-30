@@ -136,7 +136,7 @@ fn bodies(all: &[(String, Arc<Vec<Body>>)]) -> Result<(Vec<Json>, Vec<u8>), Stri
             size = Some(size.map_or(s, |o| o.union(s)));
         }
         let Some(size) = size.map(|s| s.size()) else { continue };
-        let shown: Vec<Shown> = list.iter().map(|b| show(b, Fine { chord: 5e-4 * size.norm(), turn: 0.15 })).collect::<Result<_, _>>().map_err(text)?;
+        let shown: Vec<Shown> = list.iter().map(|b| show(b, Fine { chord: 5e-4 * size.norm(), turn: 0.15, small: 0.0 })).collect::<Result<_, _>>().map_err(text)?;
         let (mut at, mut tri, mut line, mut faces) = (vec![], vec![], vec![], vec![]);
         for s in &shown {
             let (from, first) = ((at.len() / 28) as u32, faces.len() as u32);
