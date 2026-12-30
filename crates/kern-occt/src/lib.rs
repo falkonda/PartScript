@@ -17,6 +17,7 @@ mod measure;
 mod miss;
 mod profile;
 pub mod show;
+mod skin;
 mod sheet;
 mod spline;
 mod sweep;
@@ -55,6 +56,10 @@ impl kern_script::Kernel for Occt {
     fn revolve(&self, cx: &Ctx, p: &Profile, origin: Vec3, axis: Vec3, angle: f64) -> Res<Body> { fail::guard("the revolution failed", || make::revolve(cx, p, origin, axis, angle)) }
     fn sweep(&self, cx: &Ctx, p: &Profile, path: &Path) -> Res<Body> { sweep::sweep(cx, p, path) }
     fn loft(&self, cx: &Ctx, p: &[Profile], ruled: bool) -> Res<Body> { sweep::loft(cx, p, ruled) }
+    fn pull(&self, cx: &Ctx, p: &Path, dir: Vec3) -> Res<Body> { skin::extrude(cx, p, dir) }
+    fn spin(&self, cx: &Ctx, p: &Path, origin: Vec3, axis: Vec3, angle: f64) -> Res<Body> { skin::revolve(cx, p, origin, axis, angle) }
+    fn carry(&self, cx: &Ctx, p: &Path, way: &Path) -> Res<Body> { skin::sweep(cx, p, way) }
+    fn stretch(&self, cx: &Ctx, p: &[Path], ruled: bool) -> Res<Body> { skin::loft(cx, p, ruled) }
     fn boolean(&self, cx: &Ctx, op: BoolOp, targets: &[&Body], tools: &[&Body]) -> Res<Vec<Body>> { boolean::boolean(cx, op, targets, tools) }
     fn skin(&self, out: &[Body], tools: &[&Body]) -> Option<(usize, String)> { miss::skin(out, tools) }
     fn section(&self, cx: &Ctx, b: &Body, plane: &Frame) -> Res<Vec<Body>> { boolean::section(cx, b, plane) }

@@ -146,7 +146,7 @@ fn miss_of(e: &KernelError, from: &[&Body]) -> Option<String> { if e.kind == Err
 fn coarse(b: &Body) -> f64 { b.parts.edges.iter().map(|e| occt_topo::brep::tool::tolerance_edge(&e.edge)).fold(0.0, f64::max) }
 
 /// Faces that share an edge belong to one sheet: a cut through the level of a step gives several.
-fn sheets(faces: Vec<Shape>) -> Res<Vec<Shape>> {
+pub fn sheets(faces: Vec<Shape>) -> Res<Vec<Shape>> {
     let mut groups: Vec<(Vec<Shape>, Vec<Shape>)> = vec![];
     for f in faces {
         let (mut faces, mut edges) = (vec![f.clone()], all(&f, ShapeEnum::Edge));
