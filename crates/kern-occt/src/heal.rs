@@ -25,7 +25,7 @@ use occt_topo::{Edge, Face, Orientation, Shape, ShapeEnum, State};
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-const WHAT: &str = "the faces around cannot close the gap";
+pub const WHAT: &str = "the faces around cannot close the gap";
 
 /// A surface that goes on beyond a face, with the side the material is on: `turned` as for a face.
 struct Sheet { surf: Surf, turned: bool, raw: HSurface, /// The face it goes on from; none for a new one.
@@ -157,7 +157,15 @@ pub fn heal(cx: &Ctx, b: &Body, gone: &[usize], new: &[Face]) -> Res<Vec<Body>> 
         let s = Sheet::of(b.face(*i)?, Some(*i))?;
         if !sheets.iter().any(|t| t.surf.same(&s.surf) && t.surf.faces_like(&s.surf, t.turned != s.turned)) { sheets.push(s); }
     }
-    for f in new { sheets.push(Sheet::of(f, None)?); }
+    // a new face looks the way the old ones did
+    let old: Vec<(Vec3, Vec3)> = if new.is_empty() { vec![] } else { gone.iter().filter_map(|i| { let f = b.face(*i).ok()?; let (p, _, n) = middle(f)?; Some((p, if f.as_shape().orientation() == Orientation::Reversed { -n } else { n })) }).collect() };
+    for f in new {
+        let mut s = Sheet::of(f, None)?;
+        let along: f64 = old.iter().filter_map(|(p, n)| Some(s.out(*p, Vec2::ZERO)?.dot(*n))).sum();
+        if along.abs() < 1e-6 { return Err(KernelError::failed("the new face stands upright on the old one").hint("choose a face that looks roughly the same way")); }
+        if along < 0.0 { s.turned = !s.turned; }
+        sheets.push(s);
+    }
     let whole = b.bounds()?;
     let near = gone.iter().filter_map(|i| b.faces().ok()?.get(*i).map(|f| f.bounds)).fold(Aabb3::EMPTY, |a, b| a.union(b));
     let (small, large) = (near.size().norm(), whole.size().norm());

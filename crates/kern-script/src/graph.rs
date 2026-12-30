@@ -70,6 +70,8 @@ pub enum Op {
     Draft { sel: Option<Sel<Ids>>, neutral: Frame, angle: f64 },
     /// Takes faces away, and those around them close the gap.
     Remove(Sel<Ids>),
+    /// Puts other surfaces in the place of faces: a plane, or faces of another body, which follows with its topology.
+    Replace { sel: Sel<Ids>, plane: Option<Frame>, by: Option<Sel<Ids>> },
     Hole(HoleSpec),
 
     /// Input: body.
@@ -159,6 +161,7 @@ impl Op {
             Op::Fillet { sel, r, smooth } => { h.u64(if *smooth { 116 } else { 16 }).f64(*r); sel.feed(h); }
             Op::Chamfer { sel, d1, d2, on } => { h.u64(17).f64(*d1).f64(*d2); sel.feed(h); h.u64(u64::from(on.is_some())); on.iter().for_each(|s| s.feed(h)); }
             Op::Remove(sel) => { h.u64(118); sel.feed(h); }
+            Op::Replace { sel, plane, by } => { h.u64(119).u64(u64::from(plane.is_some())).u64(u64::from(by.is_some())); sel.feed(h); plane.iter().for_each(|f| feed_frame(h, f)); by.iter().for_each(|s| s.feed(h)); }
             Op::Shell { open, t } => { h.u64(18).f64(*t).u64(u64::from(open.is_some())); open.iter().for_each(|s| s.feed(h)); }
             Op::Draft { sel, neutral, angle } => { h.u64(19).f64(*angle).u64(u64::from(sel.is_some())); feed_frame(h, neutral); sel.iter().for_each(|s| s.feed(h)); }
             Op::Hole(HoleSpec { d, at, depth, on, cbore, csink }) => {
@@ -217,6 +220,7 @@ impl Op {
             Op::Shell { .. } => "shell",
             Op::Draft { .. } => "draft",
             Op::Remove(_) => "remove",
+            Op::Replace { .. } => "replace",
             Op::Hole(_) => "hole",
             Op::Topo => "faces and edges",
             Op::Mass => "volume",
@@ -240,7 +244,7 @@ impl Op {
 
     /// The first input is a body whose features live on in the result.
     fn keeps_first(&self) -> bool {
-        matches!(self, Op::Offset(_) | Op::Half { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Hole(_))
+        matches!(self, Op::Offset(_) | Op::Half { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Replace { .. } | Op::Hole(_))
     }
 }
 
@@ -406,7 +410,7 @@ impl Graph {
         let out = sel.map(&mut |f| {
             let (have, passing) = all.get_or_insert_with(|| {
                 let have = self.features(body, false);
-                let passing: Arc<[u32]> = have.iter().copied().filter(|f| matches!(self.maker(*f), Some(Op::Draft { .. }))).collect();
+                let passing: Arc<[u32]> = have.iter().copied().filter(|f| matches!(self.maker(*f), Some(Op::Draft { .. } | Op::Replace { .. }))).collect();
                 (have, passing)
             });
             let ids = match f {

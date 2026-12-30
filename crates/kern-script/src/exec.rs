@@ -214,6 +214,21 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             let v: Vec<Vec<K::Body>> = body()?.par_iter().enumerate().map(|(i, b)| if parts[i].is_empty() { Ok(vec![b.clone()]) } else { Ok(k.remove(cx, b, &parts[i])?) }).collect::<Res<_>>()?;
             Val::Body(Arc::new(v.into_iter().flatten().collect()))
         }
+        Op::Replace { sel, plane, by } => {
+            let topo = topology(&input[1])?;
+            let parts = split(topo, &pick(sel, topo, What::Faces)?, What::Faces);
+            let (other, on) = match by {
+                None => (&[][..], vec![]),
+                Some(s) => { let t = topology(&input[3])?; (&bodies(&input[2])?[..], split(t, &pick(s, t, What::Faces)?, What::Faces)) }
+            };
+            let by = match (plane, on.iter().position(|p| !p.is_empty())) {
+                (Some(f), _) => By::Plane(*f),
+                (None, Some(i)) => By::Faces(&other[i], &on[i]),
+                _ => return Err(Fail::op("no face is given to take their place", "such as b.replace(c.faces(bottom),top)")),
+            };
+            let v: Vec<Vec<K::Body>> = body()?.par_iter().enumerate().map(|(i, b)| if parts[i].is_empty() { Ok(vec![b.clone()]) } else { Ok(k.replace(cx, b, &parts[i], &by)?) }).collect::<Res<_>>()?;
+            Val::Body(Arc::new(v.into_iter().flatten().collect()))
+        }
         Op::Hole(spec) => hole(k, cx, body()?, topology(&input[1])?, spec)?,
 
         Op::Topo => {

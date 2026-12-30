@@ -583,6 +583,7 @@ b.faces(all).count>5 = True
 | `.shell(t,sel...)` | hollows with wall `t` inwards; the selected faces are open |
 | `.draft(deg,sel...,pull=,at=)` | tilts faces, without `sel` all flat and round ones that stand along `pull`, z by default; the size stays at the level `at`, z=0 by default, and gets smaller above |
 | `.remove(sel...)` | takes faces away, and those around them go on until the body is closed again: a hole, a pocket, a boss, rounds or chamfers are gone as if they had never been there. `b.remove("screw")` takes all faces of a named step |
+| `.replace(by,sel...)` | puts another surface in the place of faces, and those around them follow: `b.replace(c.faces(bottom),top)` lets the top end at the bottom of `c`, with its slope or curve. `by` is a face, a ball or other body with one fitting face, or a 2D shape for its whole plane |
 | `.offset(d)` | grows by `d`, shrinks if negative |
 | `.section(normal,pos)` | the flat cut at that position along the normal |
 | `.split(normal,pos)` | cuts the body in two there and gives both pieces, first the one below the plane: `low,high=b.split(Z,5)`. For parts that are printed in halves |
@@ -599,6 +600,8 @@ All of them take `name="..."` for later selection. `fillet`, `chamfer` and `offs
   body it came from, and `new` and the name of the step find it as well.
 - `remove` needs all faces of what shall go: for a blind hole its wall and its floor. If the faces around it never
   meet, such as those around the top of a block, it says that they cannot close the gap.
+- `replace` takes the surface of the new face, not its outline. A flat, round or conical one goes on as far as it has to,
+  a freely formed one has to reach past the walls.
 - `shell` and `offset` keep sharp edges sharp. Rounds that they use up become sharp edges,
   and pins and ribs thinner than two walls stay solid. If the wall does not fit, the error
   says how thick it may be.
@@ -626,6 +629,7 @@ b.hole(5,on=front,at=[[-15,10],[15,10]],name="screw")
 b.chamfer(0.5,"screw",front)
 plain=box(20,20,5)-cylinder(3,9,center=True)
 plain.remove(round)
+plain.replace(sphere(40).at(0,0,50),top)
 c=box(30,30,10)
 c.chamfer(1,top,d2=2,on=top)
 c.hole(4,depth=6,csink=[8,90])

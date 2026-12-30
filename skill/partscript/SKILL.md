@@ -126,7 +126,7 @@ another side with `on=bottom`, starting where it meets the body, and right throu
 `.shell(t,open faces)` `.offset(d)` `.section(normal,pos)`,
 `low,high=b.split(normal,pos)` cuts in two. `.draft(deg,faces)`, without faces all
 upright ones, keeps the size at z=0 and narrows upwards; holes widen. `.remove(faces)` takes a hole, boss
-or round away and closes the gap.
+or round away and closes the gap. `b.replace(c.faces(bottom),top)` lets the top of `b` end at that face.
 
 **Selectors** choose edges and faces; different kinds narrow, equal kinds add, and `and` `or`
 `not` work: `top` `bottom` `left` `right` `front` `back`; edges along `X` `Y` `Z`; `line` `circle`

@@ -162,6 +162,10 @@ pub struct Path {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoolOp { Union, Difference, Intersection }
 
+/// What takes the place of faces: the surfaces of others, which go on as far as they have to, or a plane.
+#[derive(Clone, Copy, Debug)]
+pub enum By<'a, B> { Faces(&'a B, &'a [usize]), Plane(Frame) }
+
 /// How the radius of a round changes along a smooth run of edges.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Law {
@@ -312,6 +316,9 @@ pub trait Kernel: Send + Sync {
     /// Takes faces away. Those around them grow or shrink along their own surfaces until the body is closed
     /// again. It may come apart.
     fn remove(&self, cx: &Ctx, body: &Self::Body, faces: &[usize]) -> KResult<Vec<Self::Body>>;
+    /// Puts other surfaces in the place of faces, looking the same way. The faces around grow or shrink until they meet
+    /// the new ones.
+    fn replace(&self, cx: &Ctx, body: &Self::Body, faces: &[usize], by: &By<'_, Self::Body>) -> KResult<Vec<Self::Body>>;
 
     /// Moves the body and replaces `Origin::feature` by the second of the matching pair.
     /// `relabel` is sorted by its first member and covers every feature on the body.

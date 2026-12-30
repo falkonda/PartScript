@@ -1,7 +1,8 @@
 //! Faces that are taken away, and faces that get another place, with the volumes they have to leave.
 use crate::common::*;
 use kern_occt::Occt;
-use kern_script::kernel::{Cancel, Ctx, FaceInfo, FaceKind, Kernel};
+use kern_math::{Frame, Vec3};
+use kern_script::kernel::{By, Cancel, Ctx, FaceInfo, FaceKind, Kernel};
 use std::f64::consts::PI;
 
 fn cx() -> Ctx { Ctx::new(9, Cancel::default()) }
@@ -130,4 +131,61 @@ fn as_a_word_in_a_script() {
     near(volume("b=box(40,30,10)\nb.fillet(2,all,name=\"soft\")\nb.remove(\"soft\")"), 12000.0, 1e-9, "a named step");
     near(volume("b=box(40,30,10)\npin=cylinder(4,6).on(b,top)\nb+=pin\nb.remove(pin)"), 12000.0, 1e-9, "what a body brought");
     near(volume("b=box(40,30,10)-cylinder(4,30,center=True)\nb.faces(round).remove()"), 12000.0, 1e-9, "a pick");
+    near(volume("b=box(40,30,10)\nb.replace(rect(1,1).at(0,0,15),top)"), 18000.0, 1e-9, "up to a plane");
+    near(volume("b=box(40,30,10)\nc=box(5,5,5).at(100,0,20)\nb.faces(top).replace(c.faces(bottom))"), 24000.0, 1e-9, "up to a face of another body");
+    near(volume("b=box(40,30,10)\nb.replace(sphere(40).at(0,0,60),top)"), volume("b=box(40,30,60)-sphere(40).at(0,0,60)"), 1e-9, "up to a ball");
+}
+
+/// The body with other surfaces in place of the faces that `f` takes.
+#[track_caller]
+fn with(src: &str, f: impl Fn(&FaceInfo) -> bool, by: &By<'_, Body>) -> Body {
+    let b = bodies(src, "b").remove(0);
+    let old: Vec<usize> = Occt.faces(&b).unwrap().iter().enumerate().filter(|x| f(x.1)).map(|x| x.0).collect();
+    assert!(!old.is_empty(), "{src}: no face is taken");
+    let mut v = Occt.replace(&cx(), &b, &old, by).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    assert_eq!(v.len(), 1, "{src} falls apart");
+    let bad = Occt.check(&v[0]).unwrap();
+    assert!(bad.is_empty(), "{src}: {bad:?}");
+    v.remove(0)
+}
+fn plane(o: Vec3, z: Vec3) -> By<'static, Body> { By::Plane(Frame::new(o, z, if z.x.abs() < 0.9 { Vec3::X } else { Vec3::Y }).unwrap()) }
+fn volume(b: &Body) -> f64 { Occt.mass(b).unwrap().volume }
+fn top(f: &FaceInfo) -> bool { matches!(f.kind, FaceKind::Flat { normal } if normal.z > 0.9) }
+
+#[test]
+fn faces_get_another_place() {
+    // higher, lower, leaning, and given from the other side
+    for (z, up) in [(15.0, 1.0), (4.0, 1.0), (15.0, -1.0)] { near(volume(&with(BLOCK, top, &plane(Vec3::Z * z, Vec3::Z * up))), 1200.0 * z, 1e-9, "a flat top"); }
+    let b = with(BLOCK, top, &plane(Vec3::Z * 10.0, Vec3::new(0.2, 0.1, 1.0)));
+    near(volume(&b), 12000.0, 1e-9, "a leaning top keeps the volume around its middle");
+    assert_eq!(Occt.faces(&b).unwrap().len(), 6);
+    // a hole and a boss reach the new face
+    near(volume(&with("b=box(40,30,10)-cylinder(4,30,center=True)", top, &plane(Vec3::Z * 14.0, Vec3::new(0.0, 0.2, 1.0)))), 14.0 * (1200.0 - 16.0 * PI), 1e-9, "a hole goes on");
+    near(volume(&with("b=box(40,30,10)+cylinder(4,6).at(0,0,10)", |f| top(f) && f.bounds.min.z > 15.0, &plane(Vec3::Z * 20.0, Vec3::new(0.3, 0.0, 1.0)))), 12000.0 + 160.0 * PI, 1e-9, "a boss goes on");
+}
+
+#[test]
+fn a_face_of_another_body_takes_the_place() {
+    // up to a cylinder lying across, larger than the block
+    let c = bodies("b=cylinder(30,60,center=True,axis=X)", "b").remove(0);
+    let i: Vec<usize> = Occt.faces(&c).unwrap().iter().enumerate().filter(|f| curved(f.1)).map(|f| f.0).collect();
+    let b = with(BLOCK, top, &By::Faces(&c, &i));
+    let like = bodies("b=box(40,30,40)&cylinder(30,60,center=True,axis=X)", "b").remove(0);
+    near(volume(&b), volume(&like), 1e-9, "a bulging top");
+    // up to the ball from below: the top becomes a hollow
+    let s = bodies("b=sphere(40).at(0,0,60)", "b").remove(0);
+    let b = with(BLOCK, top, &By::Faces(&s, &[0]));
+    near(volume(&b), volume(&bodies("b=box(40,30,60)-sphere(40).at(0,0,60)", "b")[0]), 1e-9, "a hollow top");
+}
+
+#[test]
+fn a_new_face_that_does_not_fit_is_said() {
+    let b = bodies(BLOCK, "b").remove(0);
+    let i = Occt.faces(&b).unwrap().iter().position(top).unwrap();
+    let say = |by: &By<'_, Body>| Occt.replace(&cx(), &b, &[i], by).map(|v| v.len()).unwrap_err().message;
+    assert_eq!(say(&plane(Vec3::ZERO, Vec3::X)), "the new face stands upright on the old one");
+    let open = "the new face and the faces around do not close the body";
+    assert_eq!(say(&plane(Vec3::Z * -5.0, Vec3::Z)), open);
+    let ball = bodies("b=sphere(5).at(0,0,20)", "b").remove(0);
+    assert_eq!(say(&By::Faces(&ball, &[0])), open);
 }

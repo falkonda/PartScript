@@ -109,6 +109,7 @@ const CASES: &[(&str, &[&str])] = &[
     ("a=[1,2].extrude(3)", &["1: .extrude needs a 2D shape | start from rect, circle, poly"]),
     ("a=rect(9,9)\na.hole(1)", &["2: a 2D shape has no `.hole` | extrude or revolve the shape first"]),
     ("a=box(9,9,9)\na.remove()", &["2: remove needs the faces to take away | such as b.remove(round and r=3), or b.remove(\"boss\") for those of a named step"]),
+    ("a=box(9,9,9)\na.replace(rect(1,1))", &["2: replace needs the faces that go | such as b.replace(c.faces(bottom),top), or b.replace(rect(1,1).at(0,0,15),top) for a plane"]),
     ("a=rect(9,9)\na.shell(1)", &["2: a 2D shape has no `.shell` | for a wall of 2 write s-s.offset(-2)"]),
     ("a=rect(9,9)\na.fillet(5)", &["2: r=5 is too large for the 9 long side | use r of at most 4.5"]),
     ("a=rect(9,9)\na.chamfer(5,left)", &["2: d=5 is too large for the 9 long side | use d of at most 4.5"]),
