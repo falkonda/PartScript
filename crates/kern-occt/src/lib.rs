@@ -7,6 +7,7 @@ mod body;
 mod boolean;
 mod change;
 mod fail;
+pub mod file;
 mod geom;
 mod fit;
 mod grow;
@@ -68,6 +69,6 @@ impl kern_script::Kernel for Occt {
     fn contains(&self, b: &Body, p: Vec3) -> Res<bool> { ask::contains(b, p) }
     fn check(&self, b: &Body) -> Res<Vec<String>> { ask::check(b) }
     fn write(&self, cx: &Ctx, format: Format, parts: &[Part<'_, Body>]) -> Res<Vec<u8>> { ask::write(cx, format, parts) }
-    fn read(&self, cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> { ask::read(cx, bytes) }
-    fn size(&self, b: &Body) -> usize { 4096 * (b.parts.faces.len() + 1) + 1024 * b.parts.edges.len() }
+    fn read(&self, cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> { file::solids(cx, bytes) }
+    fn size(&self, b: &Body) -> usize { if b.kin().is_some() { 1024 * (b.parts.faces.len() + 1) + 512 * b.parts.edges.len() } else { 4096 * (b.parts.faces.len() + 1) + 1024 * b.parts.edges.len() } }
 }
