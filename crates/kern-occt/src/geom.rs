@@ -159,6 +159,9 @@ impl Curve {
         Self { kind, raw, trsf, a, b }
     }
 
+    /// The curve itself where it stands, with the same parameters.
+    pub fn standing(&self) -> Option<HCurve> { match &self.trsf { None => Some(self.raw.clone()), Some(t) => self.raw.transformed(t).ok().map(Arc::new) } }
+
     pub fn d0(&self, t: f64) -> Vec3 {
         match self.kind {
             CurveKind::Line { o, d } => o + d * t,

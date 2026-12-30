@@ -333,7 +333,12 @@ impl Kernel for Recorder {
         })
     }
 
-    fn pull(&self, cx: &Ctx, line: &Path, dir: Vec3) -> KResult<Solid> { self.op(cx, || { let b = Aabb3::from_points(along(line)); Ok(sheet(cx, "pull", (line, dir), b.union(Aabb3 { min: b.min + dir, max: b.max + dir }))) }) }
+    fn pull(&self, cx: &Ctx, line: &Path, dir: Vec3) -> KResult<Solid> { self.op(cx, || { 
+        let b = Aabb3::from_points(along(line));
+        let mut s = sheet(cx, "pull", (line, dir), b.union(Aabb3 { min: b.min + dir, max: b.max + dir }));
+        s.edges = [Vec3::ZERO, dir].into_iter().enumerate().map(|(i, d)| self::line(cx, 1 + i, b.min + d, b.max + d, [0, 0])).collect();
+        Ok(s)
+    }) }
     fn spin(&self, cx: &Ctx, line: &Path, o: Point3, axis: Vec3, angle: f64) -> KResult<Solid> { self.op(cx, || { let p = along(line); let r = p.iter().map(|p| p.dist(o)).fold(0.0, f64::max); Ok(sheet(cx, "spin", (line, o, axis, angle), Aabb3::from_points(p).inflate(r))) }) }
     fn carry(&self, cx: &Ctx, line: &Path, way: &Path) -> KResult<Solid> { self.op(cx, || { let (a, b) = (Aabb3::from_points(along(line)), Aabb3::from_points(along(way))); Ok(sheet(cx, "carry", (line, way), b.inflate(a.size().norm()))) }) }
     fn stretch(&self, cx: &Ctx, lines: &[Path], ruled: bool) -> KResult<Solid> { self.op(cx, || Ok(sheet(cx, "stretch", (lines, ruled), lines.iter().map(|l| Aabb3::from_points(along(l))).fold(Aabb3::EMPTY, Aabb3::union)))) }
@@ -346,6 +351,15 @@ impl Kernel for Recorder {
             let tag = match by { By::Plane(f) => log(cx, "split", f, &[b]), By::Faces(o, n) => log(cx, "split", n, &[b, o]) };
             let part = |i: u64| { let mut s = b.clone(); let mut h = Hasher::new("side"); h.u128(tag).u64(i); s.volume *= 0.5; s.log = h.finish(); s };
             Ok([vec![part(0)], vec![part(1)]])
+        })
+    }
+    fn patch(&self, cx: &Ctx, edges: &[(&Solid, &[usize])], lines: &[Path], smooth: bool, full: f64) -> KResult<Vec<Solid>> {
+        self.op(cx, || {
+            let x = lines.iter().map(|l| Aabb3::from_points(along(l))).chain(edges.iter().flat_map(|(b, e)| e.iter().map(|i| b.edges[*i].bounds))).fold(Aabb3::EMPTY, Aabb3::union);
+            let what = (edges.iter().map(|e| e.1).collect::<Vec<_>>(), lines, smooth, full);
+            let mut s = sheet(cx, "patch", &what, x);
+            s.log = log(cx, "patch", &what, &edges.iter().map(|e| e.0).collect::<Vec<_>>());
+            Ok(vec![s])
         })
     }
     fn sew(&self, cx: &Ctx, b: &[&Solid], gap: f64) -> KResult<Vec<Solid>> { self.op(cx, || { let x = b.iter().fold(Aabb3::EMPTY, |x, s| x.union(s.bounds)); let mut s = sheet(cx, "sew", gap, x); s.log = log(cx, "sew", gap, b); Ok(vec![s]) }) }

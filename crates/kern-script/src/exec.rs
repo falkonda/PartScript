@@ -159,6 +159,17 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             for i in input { v.extend(bodies(i)?.iter()); }
             Val::Body(Arc::new(k.sew(cx, &v, *gap)?))
         }
+        Op::Patch { sels, lines, smooth, bulge } => {
+            let mut v: Vec<(&K::Body, Vec<usize>)> = vec![];
+            for (s, i) in sels.iter().zip(input.chunks(2)) {
+                let t = topology(&i[1])?;
+                let hit = match s { Some(s) => pick(s, t, What::Edges)?, None => (0..t.edges.len()).filter(|e| t.edges[*e].faces[0] == t.edges[*e].faces[1]).collect() };
+                if s.is_none() && hit.is_empty() { return Err(Fail::op("the body has no open edge", "choose edges, such as patch(b.edges(top))")); }
+                v.extend(bodies(&i[0])?.iter().zip(split(t, &hit, What::Edges)));
+            }
+            let v: Vec<(&K::Body, &[usize])> = v.iter().map(|(b, e)| (*b, &e[..])).collect();
+            Val::Body(Arc::new(k.patch(cx, &v, &lines.iter().map(|p| (**p).clone()).collect::<Vec<_>>(), *smooth, *bulge)?))
+        }
         Op::Section(plane) => {
             let v: Vec<Vec<K::Body>> = body()?.par_iter().map(|b| k.section(cx, b, plane)).collect::<KResult<_>>()?;
             let v: Vec<K::Body> = v.into_iter().flatten().collect();

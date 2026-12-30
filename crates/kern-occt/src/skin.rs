@@ -28,6 +28,9 @@ fn thread(p: &Path) -> Res<Thread> {
     Ok(Thread { wire, edges })
 }
 
+/// The pieces of a line as curves.
+pub fn curves(p: &Path) -> Res<Vec<Curve>> { Ok(thread(p)?.edges) }
+
 impl Thread {
     /// The sum of something along the line, given its places and their derivatives.
     fn sum(&self, f: impl Fn(Vec3, Vec3) -> f64) -> f64 {
