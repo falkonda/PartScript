@@ -174,7 +174,7 @@ fn three() -> String {
 
 #[test]
 fn what_cannot_be_read_is_told_and_the_rest_comes() {
-    use kern_occt::file::{Lost, read, solids};
+    use kern_occt::file::{Lost, bodies, read};
     use kern_script::Kernel;
     let cx = || kern_script::kernel::Ctx::new(0, Default::default());
     let text = three();
@@ -188,7 +188,7 @@ fn what_cannot_be_read_is_told_and_the_rest_comes() {
     assert_eq!(whole.len(), 2);
     near(whole[0], 125.0, 1e-9, "the second box");
     let c = cx();
-    solids(&c, holed.as_bytes()).unwrap();
+    bodies(&c, holed.as_bytes()).unwrap();
     assert!(c.remarks().iter().any(|r| r.0.contains("1 solid of the STEP file is without some faces")), "{:?}", c.remarks());
     // all of the ball is gone
     let gone = text.replace("SPHERICAL_SURFACE(", "NOTHING(");

@@ -127,17 +127,14 @@ pub fn read(cx: &Ctx, bytes: &[u8], eyes: &dyn Eyes) -> Res<Brought> {
     })
 }
 
-/// The solids alone, for scripts. What is left out is told.
-pub fn solids(cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> { Ok(numbered(cx, bytes, &|_: usize, _: usize| {})?.into_iter().map(|p| p.body).collect()) }
-
-/// The same with the place that each has among the solids of the file. `eyes` as for [`read`].
-pub fn numbered(cx: &Ctx, bytes: &[u8], eyes: &dyn Eyes) -> Res<Vec<Piece>> {
-    let r = read(cx, bytes, eyes)?;
+/// Solids, then surfaces, for scripts. What cannot be read is told.
+pub fn bodies(cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> {
+    let r = read(cx, bytes, &|_: usize, _: usize| {})?;
     let many = |n: usize, one: &str, more: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {more}") };
-    let (gone, holed) = (r.lost.iter().filter(|l| l.solid && l.faces.is_none()).count(), r.lost.iter().filter(|l| l.solid && l.faces.is_some()).count());
-    if gone > 0 { cx.remark(format!("{} of the STEP file cannot be read and {} missing", many(gone, "solid", "solids"), if gone == 1 { "is" } else { "are" }), "write the file again, as AP214 or AP242"); }
-    if holed > 0 { cx.remark(format!("{} of the STEP file {} without some faces", many(holed, "solid", "solids"), if holed == 1 { "is" } else { "are" }), "write the file again, as AP214 or AP242"); }
-    let (all, thin): (Vec<Piece>, Vec<Piece>) = r.pieces.into_iter().partition(|p| !p.body.sheet);
-    if !thin.is_empty() { cx.remark(format!("{} without a volume in the STEP file {} left out", many(thin.len(), "surface", "surfaces"), if thin.len() == 1 { "is" } else { "are" }), "sew the surfaces to a solid in the program that wrote it"); }
-    Ok(all)
+    for (solid, one, more) in [(true, "solid", "solids"), (false, "surface", "surfaces")] {
+        let (gone, holed) = (r.lost.iter().filter(|l| l.solid == solid && l.faces.is_none()).count(), r.lost.iter().filter(|l| l.solid == solid && l.faces.is_some()).count());
+        if gone > 0 { cx.remark(format!("{} of the STEP file cannot be read and {} missing", many(gone, one, more), if gone == 1 { "is" } else { "are" }), "write the file again, as AP214 or AP242"); }
+        if holed > 0 { cx.remark(format!("{} of the STEP file {} without some faces", many(holed, one, more), if holed == 1 { "is" } else { "are" }), "write the file again, as AP214 or AP242"); }
+    }
+    Ok(r.pieces.into_iter().map(|p| p.body).collect())
 }

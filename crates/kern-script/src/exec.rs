@@ -123,6 +123,11 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
         Op::Revolve { profile, origin, axis, angle } => one(k.revolve(cx, profile, *origin, *axis, *angle)?),
         Op::Sweep { profile, path } => one(k.sweep(cx, profile, path)?),
         Op::Loft { profiles, ruled } => one(k.loft(cx, &profiles.iter().map(|p| (**p).clone()).collect::<Vec<_>>(), *ruled)?),
+        Op::Pull { line, dir } => one(k.pull(cx, line, *dir)?),
+        Op::Spin { line, origin, axis, angle } => one(k.spin(cx, line, *origin, *axis, *angle)?),
+        Op::Carry { line, way } => one(k.carry(cx, line, way)?),
+        Op::Stretch { lines, ruled } => one(k.stretch(cx, &lines.iter().map(|p| (**p).clone()).collect::<Vec<_>>(), *ruled)?),
+        Op::Flat(p) => one(k.flat(cx, p)?),
         Op::Load { bytes, digest: _ } => {
             let b = k.read(cx, bytes)?;
             if b.is_empty() { return Err(Fail::op("the file holds no solids", "load a file with solid bodies")); }
@@ -148,6 +153,12 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             Val::Body(Arc::new(out))
         }
         Op::Offset(d) => each(body()?, |_, b| Ok(k.offset(cx, b, *d)?))?,
+        Op::Thicken(front, back) => each(body()?, |_, b| Ok(k.thicken(cx, b, *front, *back)?))?,
+        Op::Sew(gap) => {
+            let mut v = vec![];
+            for i in input { v.extend(bodies(i)?.iter()); }
+            Val::Body(Arc::new(k.sew(cx, &v, *gap)?))
+        }
         Op::Section(plane) => {
             let v: Vec<Vec<K::Body>> = body()?.par_iter().map(|b| k.section(cx, b, plane)).collect::<KResult<_>>()?;
             let v: Vec<K::Body> = v.into_iter().flatten().collect();
@@ -212,6 +223,12 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             let topo = topology(&input[1])?;
             let parts = split(topo, &pick(sel, topo, What::Faces)?, What::Faces);
             let v: Vec<Vec<K::Body>> = body()?.par_iter().enumerate().map(|(i, b)| if parts[i].is_empty() { Ok(vec![b.clone()]) } else { Ok(k.remove(cx, b, &parts[i])?) }).collect::<Res<_>>()?;
+            Val::Body(Arc::new(v.into_iter().flatten().collect()))
+        }
+        Op::Take(sel) => {
+            let topo = topology(&input[1])?;
+            let parts = split(topo, &pick(sel, topo, What::Faces)?, What::Faces);
+            let v: Vec<Vec<K::Body>> = body()?.par_iter().enumerate().filter(|(i, _)| !parts[*i].is_empty()).map(|(i, b)| k.take(cx, b, &parts[i])).collect::<KResult<_>>()?;
             Val::Body(Arc::new(v.into_iter().flatten().collect()))
         }
         Op::Replace { sel, plane, by } => {
@@ -290,7 +307,7 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
         }
         Op::Info => {
             let (Val::Mass(m), Val::Bounds(b), Val::Topo(t), Val::Text(bad)) = (&input[0], &input[1], &input[2], &input[3]) else { return Err(internal()) };
-            let solids = if t.parts.len() == 1 { String::new() } else { format!("{} solids, ", t.parts.len()) };
+            let solids = match (t.parts.len(), m.volume == 0.0) { (1, false) => String::new(), (1, true) => "surface, ".into(), (n, false) => format!("{n} solids, "), (n, true) => format!("{n} surfaces, ") };
             let state = if bad.is_empty() { "valid".to_string() } else { format!("INVALID: {bad}") };
             Val::Text(format!("{solids}volume {}, area {}, box {}..{}, {} {}, {} {}, {state}", num(m.volume), num(m.area), point(b.min), point(b.max), t.faces.len(), What::Faces.word(t.faces.len()), t.edges.len(), What::Edges.word(t.edges.len())))
         }
@@ -311,7 +328,7 @@ fn bounds<K: Kernel>(k: &K, b: &[K::Body]) -> Res<Aabb3> {
 
 /// Whether a piece is still as large as what it was cut from.
 fn same_extent<K: Kernel>(k: &K, a: &K::Body, b: &K::Body) -> bool {
-    match (k.mass(a), k.mass(b)) { (Ok(a), Ok(b)) => (a.volume - b.volume).abs() <= 1e-9 * b.volume.abs(), _ => false }
+    match (k.mass(a), k.mass(b)) { (Ok(a), Ok(b)) => (a.volume - b.volume).abs() <= 1e-9 * b.volume.abs() && (a.area - b.area).abs() <= 1e-9 * b.area, _ => false }
 }
 
 /// The pieces of one solid on one side of a plane.
@@ -545,6 +562,7 @@ fn from_side<K: Kernel>(k: &K, body: &[K::Body], topo: &Topo, spec: &HoleSpec, a
 }
 
 fn hole<K: Kernel>(k: &K, cx: &Ctx, body: &[K::Body], topo: &Topo, spec: &HoleSpec) -> Res<Val<K::Body>> {
+    if body.iter().any(|b| k.mass(b).is_ok_and(|m| m.volume == 0.0)) { return Err(Fail::op("a surface has no material to drill", "cut it with a cylinder, or make it solid first with .thicken(t)")); }
     let b = bounds(k, body)?;
     let (points, n) = starts(k, body, topo, spec, &b)?;
     let corners: Vec<Vec3> = (0..8).map(|i| Vec3::new(if i & 1 == 0 { b.min.x } else { b.max.x }, if i & 2 == 0 { b.min.y } else { b.max.y }, if i & 4 == 0 { b.min.z } else { b.max.z })).collect();

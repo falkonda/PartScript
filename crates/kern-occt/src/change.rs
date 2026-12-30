@@ -19,6 +19,9 @@ use std::collections::HashMap;
 use std::f64::consts::SQRT_2;
 use std::time::{Duration, Instant};
 
+/// Only a solid has walls to work on.
+fn firm(b: &Body) -> Res<()> { if b.sheet { Err(KernelError::failed("a surface has no inside to work on").hint("make it solid first with .thicken(t) or sew(...)")) } else { Ok(()) } }
+
 fn trsf(t: &Transform) -> Res<Trsf> {
     let (x, y, z, o) = (t.vector(Vec3::X), t.vector(Vec3::Y), t.vector(Vec3::Z), t.point(Vec3::ZERO));
     // A plain move stays exact.
@@ -234,6 +237,7 @@ fn try_fillet(cx: &Ctx, b: &Body, edges: &[usize], r: impl Fn(usize) -> f64, gro
 
 /// A round, or with `smooth` a blend that meets the faces without a jump in curvature.
 pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<Body> {
+    firm(b)?;
     if let Some(found) = along_rounds(b, edges)? {
         // An earlier step has gone on around them, as around a block whose upright edges are round.
         if !smooth && found.iter().zip(edges).all(|(a, (_, r))| (a - r).abs() < 1e-9 * (1.0 + r)) {
@@ -305,6 +309,7 @@ fn try_law(cx: &Ctx, b: &Body, v: &[usize], law: &(dyn Fn(bool) -> Law + Sync), 
 
 /// Rounds whose radius changes along each smooth run of edges. The law may be another one where a run comes back to its start.
 pub fn swell(cx: &Ctx, b: &Body, edges: &[usize], law: &(dyn Fn(bool) -> Law + Sync)) -> Res<Body> {
+    firm(b)?;
     let (v, grows) = corners(b, edges.iter().copied(), "round")?;
     let (first, spare) = Spare::after(|| try_law(cx, b, &v, law, grows));
     let (why, big) = match first { Ok(b) => return Ok(b), Err(e) => e };
@@ -330,6 +335,7 @@ fn try_chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)], k: f64, grows: Gr
 }
 
 pub fn chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)]) -> Res<Body> {
+    firm(b)?;
     if along_chamfers(b, edges)? {
         cx.remark("these edges are cut already, because chamfers go on along smooth edges", "leave this step out");
         return Ok(b.clone());
@@ -378,6 +384,7 @@ fn moved(b: &Body, own: impl FnOnce() -> Res<Body>, port: impl FnOnce() -> Res<B
 }
 
 pub fn offset(cx: &Ctx, b: &Body, d: f64) -> Res<Body> {
+    firm(b)?;
     let (grows, margin) = if d > 0.0 { (Grows::Yes, 1e3 * d) } else { (Grows::No, 1e-6) };
     let one = |d: f64| moved(b, || grow::offset(b, d), || grown(b, d).map(|s| Body::made(s, cx.feature)), grows, margin);
     let (first, spare) = Spare::after(|| one(d));
@@ -389,6 +396,7 @@ pub fn offset(cx: &Ctx, b: &Body, d: f64) -> Res<Body> {
 }
 
 pub fn shell(cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> {
+    firm(b)?;
     let one = |t: f64| moved(b, || grow::shell(cx, b, open, t), || thick(cx, b, open, t), Grows::No, 1e-6);
     let (first, spare) = Spare::after(|| one(t));
     first.or_else(|e| {
@@ -419,6 +427,7 @@ fn thick(cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> {
 
 /// Tilts faces towards the axis of `neutral`, in whose plane they keep their size.
 pub fn draft(cx: &Ctx, b: &Body, faces: &[usize], neutral: &Frame, angle: f64) -> Res<Body> {
+    firm(b)?;
     let what = "these faces cannot be tilted";
     let size = b.bounds()?.size().norm();
     let one = |k: f64| guard(what, || tilt::draft(cx, b, faces, neutral, k * angle)).and_then(|n| sound(b, n, Grows::Unsure, size).map_err(|e| { note("draft", &e); KernelError::failed(what) }));
@@ -440,6 +449,7 @@ pub fn draft(cx: &Ctx, b: &Body, faces: &[usize], neutral: &Frame, angle: f64) -
 
 /// The body without some faces. Those around them grow until it is closed again.
 pub fn remove(cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> {
+    if b.sheet { return crate::skin::take(cx, b, &(0..b.parts.faces.len()).filter(|i| !faces.contains(i)).collect::<Vec<_>>()); }
     let what = "the faces around cannot close the gap";
     let v = guard(what, || crate::heal::heal(cx, b, faces, &[]))?;
     let size = b.bounds()?.size().norm();
@@ -448,6 +458,7 @@ pub fn remove(cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> {
 
 /// The body with other surfaces in the place of some faces.
 pub fn replace(cx: &Ctx, b: &Body, faces: &[usize], by: &By<'_, Body>) -> Res<Vec<Body>> {
+    firm(b)?;
     let what = "the new face and the faces around do not close the body";
     let new = match by {
         By::Faces(o, i) => i.iter().map(|i| o.face(*i).cloned()).collect::<Res<Vec<_>>>()?,

@@ -82,6 +82,8 @@ fn facets(all: Vec<Sel<Feat>>) -> Sel<Feat> {
 
 /// Ten turns.
 const MAX_TWIST: f64 = 3600.0;
+/// How far apart edges may lie that are sewn, if the script says nothing.
+const SEWN: f64 = 0.01;
 
 /// Where `on` puts something: the faces, the own face that comes to lie there, and how far off.
 struct Seat { sel: Sel<Ids>, by: Option<Sel<Feat>>, gap: f64, text: Arc<str> }
@@ -920,14 +922,27 @@ impl<K: Kernel> Eval<'_, K> {
             "helix" => { let (r, p, t) = (self.length(line, b, "r")?, self.opt_num(line, b, "pitch")?.unwrap_or(0.0), self.length(line, b, "turns")?); let g = self.opt_num(line, b, "grow")?.unwrap_or(0.0); Ok(Value::Path(Arc::new(bad(line, shape::helix(r, p, t, g))?))) }
             "loft" => {
                 let ruled = match b.take("ruled") { Some(v) => matches!(self.settle(line, v)?, Value::Bool(true)), None => false };
-                let mut profiles = vec![];
+                let (mut profiles, mut lines) = (vec![], vec![]);
                 let mut todo: Vec<Value> = std::mem::take(&mut b.rest).into_iter().rev().collect();
                 while let Some(v) = todo.pop() {
                     self.charge(line, 1)?;
-                    match v { Value::Shape(p) => profiles.push(p), Value::List(l) => todo.extend(l.items.iter().rev().cloned()), v => return err(line, format!("loft takes 2D shapes, not {}", self.what(&v)), "loft(rect(20,20), circle(5).at(0,0,30))") }
+                    match v { Value::Shape(p) => profiles.push(p), Value::Path(p) => lines.push(p), Value::List(l) => todo.extend(l.items.iter().rev().cloned()), v => return err(line, format!("loft takes 2D shapes, not {}", self.what(&v)), "loft(rect(20,20), circle(5).at(0,0,30))") }
+                }
+                if !lines.is_empty() {
+                    if !profiles.is_empty() { return err(line, "loft got shapes and paths", "a surface goes through paths only: take s.outline() of a shape"); }
+                    if lines.len() < 2 { return err(line, "loft needs at least 2 paths", "loft(path([0,0],[20,0]), path([0,0,30],[20,5,30]))"); }
+                    return self.body(line, Op::Stretch { lines, ruled });
                 }
                 if profiles.len() < 2 { return err(line, "loft needs at least 2 shapes", "loft(rect(20,20), circle(5).at(0,0,30))"); }
                 self.body(line, Op::Loft { profiles, ruled })
+            }
+            "sew" => {
+                let gap = match self.opt_num(line, b, "gap")? { Some(x) => self.positive(line, x, "gap")?, None => SEWN };
+                let rest = std::mem::take(&mut b.rest);
+                let rest = self.list(line, rest)?;
+                let v = self.bodies(line, rest, "an argument of sew")?;
+                if v.is_empty() { return err(line, "sew needs surfaces", "sew(a, b, c)"); }
+                Ok(Value::Body(self.push(line, Op::Sew(gap), v)?))
             }
             "union" => { let rest = std::mem::take(&mut b.rest); self.join(line, rest, "an argument of union") }
             "load" => {
@@ -1124,6 +1139,11 @@ impl<K: Kernel> Eval<'_, K> {
         self.settle_lists(line, b)?;
         let (recv, picked) = match recv {
             Value::Pick(p) if name == "count" => return self.count(line, &p),
+            Value::Pick(p) if name == "surface" => {
+                if p.what != What::Faces { return err(line, ".surface works on faces, not edges", "write b.faces(...).surface()"); }
+                let (topo, sel) = self.resolve(line, &p.sel, p.body, p.what, &p.text)?;
+                return Ok(Value::Body(self.push_text(line, Op::Take(sel), vec![p.body, topo], p.text.clone())?));
+            }
             Value::Pick(p) => (Value::Body(p.body), Some(p)),
             Value::Sketch(s) => return self.sketch_word(line, name, s, b),
             Value::Mark(s, m) => return self.mark_word(line, name, s, m),
@@ -1196,12 +1216,18 @@ impl<K: Kernel> Eval<'_, K> {
                     let Some(Value::Shape(s)) = b.vals[0].replace(Value::Path(p)) else { return Err(Halt::Poison) };
                     self.solid(line, name, &s, b)
                 }
+                Value::Path(p) => self.surface(line, name, &p, b),
                 Value::List(l) if !l.items.is_empty() => {
                     let v = l.items.iter().map(|v| self.apply(line, name, v.clone(), b.clone(), text.clone())).collect::<Ev<Vec<_>>>()?;
                     self.list(line, v)
                 }
                 _ => err(line, format!(".{name} needs a 2D shape"), "start from rect, circle, poly"),
             },
+            "surface" if let Value::Shape(p) = &recv => self.body(line, Op::Flat(p.clone())),
+            "outline" if let Value::Shape(p) = &recv => {
+                let mut v: Vec<Value> = shape::outlines(p).into_iter().map(|p| Value::Path(Arc::new(p))).collect();
+                if v.len() == 1 { Ok(v.remove(0)) } else { self.list(line, v) }
+            }
             "area" | "box" | "size" if let Value::Shape(p) = &recv => {
                 let e = flat::extent(p);
                 if !e.exact { return err(line, format!("the {name} of a shape with a spline is not known exactly"), "extrude it first and ask the body"); }
@@ -1261,6 +1287,48 @@ impl<K: Kernel> Eval<'_, K> {
                 let [(p, n)] = at[..] else { return err(line, format!("a 2D shape goes to one place, and `{}` matches {} holes", seat.text, at.len()), "extrude it first; a body goes to all of them") };
                 let Some(f) = shape::face_frame(p + n * seat.gap, n) else { return Err(Halt::Poison) };
                 self.moved(line, v, &Transform::from_frame(&f))
+            }
+        }
+    }
+
+    /// A line that is pulled, turned or carried along.
+    fn surface(&mut self, line: u32, name: &str, p: &Arc<crate::kernel::Path>, b: &mut Bound) -> Ev<Value> {
+        let level = shape::is_flat(p);
+        match name {
+            "extrude" => {
+                let center = self.centred(line, b)?;
+                if b.take("twist").is_some() || b.take("at").is_some() { return err(line, "a path is extruded without a twist", "use loft(p, p.rotate(Z,30).at(0,0,20)) for a twisted surface"); }
+                let v = b.take("h").unwrap_or(Value::None);
+                let dir = match self.settle(line, v)? { v @ Value::List(_) => self.point(line, v, "the direction")?, v => Vec3::Z * self.number(line, v, "h")? };
+                if !(dir.norm() > tol::LINEAR) { return err(line, "the extrusion has no height", "give a height, or a direction such as [0,30,0]"); }
+                if !is_length(dir.norm()) { return err(line, "the extrusion is over the limit of 1e6 mm", "use mm"); }
+                let p = if center { Arc::new(shape::transform_path(p, &Transform::translation(-dir * 0.5)).ok_or(Halt::Poison)?) } else { p.clone() };
+                self.body(line, Op::Pull { line: p, dir })
+            }
+            "revolve" => {
+                let deg = self.num_or(line, b, "deg", 360.0)?;
+                if !(deg.abs() > 1e-9 && deg.abs() <= 360.0) { return err(line, format!("cannot revolve by {} degrees", num(deg)), "use up to 360"); }
+                let axis = self.direction(line, b, "axis", Vec3::Z)?;
+                let at = self.opt_point(line, b, "at", Vec3::ZERO)?;
+                let Some(dir) = axis.normalized() else { return err(line, "the axis has no direction", "use X, Y or Z") };
+                // As with shapes: drawn flat it is a half section, x the radius and y the height.
+                let p = if level && dir.cross(Vec3::Z).norm() < 1e-12 { Arc::new(rotation(Vec3::ZERO, Vec3::X, 90.0).and_then(|t| shape::transform_path(p, &t)).ok_or(Halt::Poison)?) } else { p.clone() };
+                self.body(line, Op::Spin { line: p, origin: at, axis: if deg < 0.0 { -dir } else { dir }, angle: deg.abs().to_radians().min(TAU) })
+            }
+            _ => {
+                let way = match b.take("path") {
+                    Some(Value::Path(p)) => p,
+                    Some(v) => { let e = self.elems(line, vec![v], "a point")?; Arc::new(bad(line, shape::path(&e, 0.0))?) }
+                    None => return err(line, "sweep needs a path to go along", "line.sweep(path([0,0,0],[0,0,50]))"),
+                };
+                // Drawn flat, the line is put at the start of the way, square to it, unless it begins there already.
+                let (at, dir) = shape::path_start(&way);
+                let from = shape::path_start(p).0;
+                let p = if level && from.dist(at) > 1e-6 || level && dir.z.abs() < 1e-9 {
+                    let back = if from.dist(at) < 1e-6 { -at } else { Vec3::ZERO };
+                    Arc::new(shape::face_frame(at, dir).and_then(|f| shape::transform_path(p, &Transform::translation(back).then(&Transform::from_frame(&f)))).ok_or(Halt::Poison)?)
+                } else { p.clone() };
+                self.body(line, Op::Carry { line: p, way })
             }
         }
     }
@@ -1381,6 +1449,12 @@ impl<K: Kernel> Eval<'_, K> {
                 let sel = self.selection(line, b)?.unwrap_or(Sel::Word(Word::All));
                 if let Some((m, f)) = sel.misuse(what) { return err(line, m, f); }
                 Ok(Value::Pick(Arc::new(Pick { body: n, what, sel: Arc::new(sel), text })))
+            }
+            "thicken" => {
+                let (t, both) = (self.num_or(line, b, "t", 0.0)?, self.centred(line, b)?);
+                if !is_length(t.abs()) { return err(line, "the thickness is zero or too large", "give it in mm; a negative one goes to the other side"); }
+                let (front, back) = if both { (t.abs() / 2.0, t.abs() / 2.0) } else { (t.max(0.0), (-t).max(0.0)) };
+                Ok(Value::Body(self.push(line, Op::Thicken(front, back), vec![n])?))
             }
             "offset" => {
                 let d = self.num_or(line, b, "d", 0.0)?;

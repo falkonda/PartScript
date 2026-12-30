@@ -116,6 +116,23 @@ fn bend(a: &Seg2, b: &Seg2) -> Bend {
     if turn.abs() < 0.2 { Bend::Smooth } else if turn > 0.0 { Bend::Convex } else { Bend::Concave }
 }
 
+/// Places along a line in space.
+fn along(path: &Path) -> Vec<Point3> {
+    let mut pts = vec![];
+    for s in &path.segs {
+        match s {
+            Seg3::Line { a, b } => pts.extend([*a, *b]),
+            Seg3::Arc { a, mid, b } => pts.extend([*a, *mid, *b]),
+            Seg3::Spline(p) => pts.extend(p),
+            Seg3::Nurbs(c) => pts.extend(c.points(16)),
+            Seg3::Helix { frame, r, pitch, turns, grow } => { let n = (turns.ceil() as usize).clamp(1, 64) * 64; pts.extend((0..=n).map(|i| frame.to_world(crate::kernel::wound(*r, *pitch, *grow, TAU * turns * i as f64 / n as f64)[0]))) }
+        }
+    }
+    pts
+}
+/// A surface without an inside, as one face.
+fn sheet(cx: &Ctx, name: &str, text: impl std::fmt::Debug, bounds: Aabb3) -> Solid { solid(0.0, vec![curved(cx, 0, FaceKind::Other, bounds, bounds.size().norm(), true)], vec![], log(cx, name, text, &[])) }
+
 fn prism(cx: &Ctx, p: &Profile, dir: Vec3, log: u128) -> Solid {
     let w = |q: kern_math::Point2| p.frame.to_world(Vec3::new(q.x, q.y, 0.0));
     let area = crate::shape::signed_area(&p.outer) + p.holes.iter().map(|h| crate::shape::signed_area(h)).sum::<f64>();
@@ -295,16 +312,7 @@ impl Kernel for Recorder {
     fn sweep(&self, cx: &Ctx, profile: &Profile, path: &Path) -> KResult<Solid> {
         self.op(cx, || {
             let area = crate::shape::signed_area(&profile.outer) + profile.holes.iter().map(|h| crate::shape::signed_area(h)).sum::<f64>();
-            let mut pts = vec![];
-            for s in &path.segs {
-                match s {
-                    Seg3::Line { a, b } => pts.extend([*a, *b]),
-                    Seg3::Arc { a, mid, b } => pts.extend([*a, *mid, *b]),
-                    Seg3::Spline(p) => pts.extend(p),
-                    Seg3::Nurbs(c) => pts.extend(c.points(16)),
-                    Seg3::Helix { frame, r, pitch, turns, grow } => { let n = (turns.ceil() as usize).clamp(1, 64) * 64; pts.extend((0..=n).map(|i| frame.to_world(crate::kernel::wound(*r, *pitch, *grow, TAU * turns * i as f64 / n as f64)[0]))) }
-                }
-            }
+            let pts = along(path);
             let len: f64 = pts.windows(2).map(|p| p[0].dist(p[1])).sum();
             let reach = profile.outer.iter().flat_map(|s| trace(s).0).map(|q| q.x.hypot(q.y)).fold(0.0, f64::max);
             let b = Aabb3::from_points(pts.iter().copied()).inflate(reach);
@@ -325,6 +333,14 @@ impl Kernel for Recorder {
         })
     }
 
+    fn pull(&self, cx: &Ctx, line: &Path, dir: Vec3) -> KResult<Solid> { self.op(cx, || { let b = Aabb3::from_points(along(line)); Ok(sheet(cx, "pull", (line, dir), b.union(Aabb3 { min: b.min + dir, max: b.max + dir }))) }) }
+    fn spin(&self, cx: &Ctx, line: &Path, o: Point3, axis: Vec3, angle: f64) -> KResult<Solid> { self.op(cx, || { let p = along(line); let r = p.iter().map(|p| p.dist(o)).fold(0.0, f64::max); Ok(sheet(cx, "spin", (line, o, axis, angle), Aabb3::from_points(p).inflate(r))) }) }
+    fn carry(&self, cx: &Ctx, line: &Path, way: &Path) -> KResult<Solid> { self.op(cx, || { let (a, b) = (Aabb3::from_points(along(line)), Aabb3::from_points(along(way))); Ok(sheet(cx, "carry", (line, way), b.inflate(a.size().norm()))) }) }
+    fn stretch(&self, cx: &Ctx, lines: &[Path], ruled: bool) -> KResult<Solid> { self.op(cx, || Ok(sheet(cx, "stretch", (lines, ruled), lines.iter().map(|l| Aabb3::from_points(along(l))).fold(Aabb3::EMPTY, Aabb3::union)))) }
+    fn flat(&self, cx: &Ctx, p: &Profile) -> KResult<Solid> { self.op(cx, || { let mut s = prism(cx, p, p.frame.z() * 1e-3, 0); s.volume = 0.0; s.log = log(cx, "flat", p, &[]); Ok(s) }) }
+    fn take(&self, cx: &Ctx, b: &Solid, faces: &[usize]) -> KResult<Vec<Solid>> { self.op(cx, || Ok(vec![solid(0.0, faces.iter().map(|i| b.faces[*i].clone()).collect(), vec![], log(cx, "take", faces, &[b]))])) }
+    fn thicken(&self, cx: &Ctx, b: &Solid, front: f64, back: f64) -> KResult<Solid> { self.op(cx, || { let s = b.bounds.size(); Ok(solid((s.x * s.y + s.y * s.z + s.z * s.x) * (front + back), vec![curved(cx, 0, FaceKind::Other, b.bounds.inflate(front.abs().max(back.abs())), 1.0, true)], vec![], log(cx, "thicken", (front, back), &[b]))) }) }
+    fn sew(&self, cx: &Ctx, b: &[&Solid], gap: f64) -> KResult<Vec<Solid>> { self.op(cx, || { let x = b.iter().fold(Aabb3::EMPTY, |x, s| x.union(s.bounds)); let mut s = sheet(cx, "sew", gap, x); s.log = log(cx, "sew", gap, b); Ok(vec![s]) }) }
     fn boolean(&self, cx: &Ctx, op: BoolOp, targets: &[&Solid], tools: &[&Solid]) -> KResult<Vec<Solid>> {
         self.op(cx, || {
             let all: Vec<&Solid> = targets.iter().chain(tools).copied().collect();
@@ -359,7 +375,7 @@ impl Kernel for Recorder {
                     let mut out = (*t).clone();
                     for tool in tools {
                         let Some(common) = clip(&tool.bounds, &t.bounds) else { continue };
-                        out.volume -= tool.volume * (box_volume(&common) / box_volume(&tool.bounds)).min(1.0);
+                        if t.volume > 0.0 { out.volume -= tool.volume * (box_volume(&common) / box_volume(&tool.bounds)).min(1.0); }
                         let limit = t.bounds;
                         let skin: Vec<Aabb3> = t.faces.iter().filter(|f| matches!(f.kind, FaceKind::Flat { .. })).map(|f| f.bounds).collect();
                         append(&mut out, tool, true, &|b, cap| {
@@ -385,7 +401,8 @@ impl Kernel for Recorder {
                         }
                         for e in &mut out.edges[n..] { e.origin = origin(cx, 0); }
                     }
-                    (out.volume > 1e-9).then(|| part(i, out))
+                    // A surface has no volume to begin with.
+                    (out.volume > 1e-9 || t.volume == 0.0).then(|| part(i, out))
                 }).collect()),
                 BoolOp::Intersection => {
                     let mut out = vec![];

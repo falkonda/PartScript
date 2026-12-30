@@ -180,7 +180,7 @@ A shape is drawn in the xy plane, centred at the origin, and turned into a body.
 | `ngon(n,r=)` or `ngon(n,across=)` | corner radius, or width across flats |
 | `poly([x,y],[x,y],...,r=)` | closed outline through points; `r` rounds every corner |
 | `hull(shape,[x,y],...)` | the outline that a tight string around shapes and points takes; exact, for straight and round sides |
-| `path([x,y,z],...,r=)` | open line for `sweep` |
+| `path([x,y,z],...,r=)` | open line, for `sweep` and for surfaces |
 | `helix(r,pitch,turns)` | path for `sweep`, starting at `[r,0,0]`. With `grow=` the radius changes by that much each turn: a cone, or a flat spiral with `pitch` 0 |
 
 Inside `poly` and `path`, an item may also be `arc([mid],[end])`, an arc through a middle
@@ -239,6 +239,42 @@ tray=rect(40,20).fillet(4,left).chamfer(2,near(20,10))-circle(3)
 rim=(tray-tray.offset(-2)).extrude(6)
 oval=ellipse(10,5).extrude([0,2,5])
 half=rect(4,4).at(10,0).revolve(180,axis=Y)
+```
+
+### Surfaces
+
+A path that is not closed makes a surface: it has an area and no inside. So do the outline of a shape
+and the shape itself, laid flat. `thicken` and `sew` make solid bodies of them.
+
+| Call | Result |
+|---|---|
+| `path.extrude(h)` | pulls the line up, or along `[x,y,z]`; `center=True` half each way |
+| `path.revolve(deg=,axis=,at=)` | turns it about z: drawn flat, x is the radius and y the height. A line drawn in space is taken as it stands |
+| `path.sweep(way)` | carries it along another path. Drawn flat, it is put at the start, square to it |
+| `loft(p,q,...,ruled=)` | a skin through lines, one after the other |
+| `shape.outline()` | the outline as a closed path; with holes a list, the outer one first |
+| `shape.surface()` | the shape as a flat surface |
+| `b.faces(sel...).surface()` | a copy of these faces of a body |
+| `surface.thicken(t,center=)` | a solid wall of thickness `t`. Corners stay sharp, and the rims are square to the surface. `-t` goes to the other side, `center=True` half each way |
+| `sew(a,b,...,gap=)` | joins surfaces where their edges meet, up to `gap` apart (0.01). As soon as it is closed all around, the result is solid |
+
+The front, to which `thicken` goes, is the outside of an outline and the upper side of a flat shape. With an open line
+it is on the right for one who follows the line, seen from the end it is pulled to. After `sew` it is that of the first surface.
+Surfaces move, are measured, split and cut by solid bodies as those are, and `.remove(sel...)` leaves faces out. Holes, rounds
+and `+` come after they are solid.
+
+```kern
+gutter=path([-30,20],[-30,0],[30,0],[30,20],r=8).sweep(path([0,0,0],[0,0,150])).thicken(2)
+bowl=path([0,0],[20,0],spline([35,15],[40,40])).revolve().thicken(1.5)
+funnel=loft(circle(10).outline(),rect(40,40).outline().at(0,0,30)).thicken(1)
+side=rect(40,30).outline().extrude(20)
+tray=sew(side,rect(40,30).surface()).thicken(2)
+block=sew(side,rect(40,30).surface(),rect(40,30).surface().at(0,0,20))
+roof=path([-50,0,0],spline([0,0,20],[50,0,0])).extrude([0,80,0],center=True)
+roof=(roof-cylinder(10,60)).thicken(-3)
+case=box(60,40,30)
+case.fillet(8,Z)
+cover=case.faces(top or round).surface().thicken(1.5)
 ```
 
 ### Sketches that solve themselves

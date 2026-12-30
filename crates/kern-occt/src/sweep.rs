@@ -23,11 +23,11 @@ const SMOOTH: f64 = 1e-3;
 /// Sharper corners would need a very long mitre.
 const SHARPEST: f64 = 170.0 / 180.0 * PI;
 
-fn say(p: Vec3) -> String { format!("[{},{},{}]", short(p.x), short(p.y), short(p.z)) }
+pub fn say(p: Vec3) -> String { format!("[{},{},{}]", short(p.x), short(p.y), short(p.z)) }
 
 /// One curve of the path.
 #[derive(Clone, Debug)]
-enum Piece {
+pub enum Piece {
     Line { a: Vec3, b: Vec3 },
     /// From `a` about the axis `n` through `c`.
     Arc { a: Vec3, c: Vec3, n: Vec3, turn: f64 },
@@ -38,7 +38,7 @@ enum Piece {
 fn about(c: Vec3, n: Vec3, t: f64) -> Res<Transform> { Transform::rotation(c, n, t).because("the path has no direction") }
 
 impl Piece {
-    fn point(&self, end: bool) -> (Vec3, Vec3) {
+    pub fn point(&self, end: bool) -> (Vec3, Vec3) {
         let unit = |v: Vec3| v.normalized().unwrap_or(v);
         match self {
             Piece::Line { a, b } => (if end { *b } else { *a }, unit(*b - *a)),
@@ -79,7 +79,7 @@ fn spline(p: &[Vec3], from: Option<Vec3>, to: Option<Vec3>) -> Res<HCurve> {
 
 /// The curves of a path. Straight pieces in one line and arcs on one circle become one, and a
 /// spline leaves and meets its neighbours smoothly.
-fn pieces(path: &Path) -> Res<Vec<Piece>> {
+pub fn pieces(path: &Path) -> Res<Vec<Piece>> {
     let mut v: Vec<Option<Piece>> = path.segs.iter().map(|s| Ok(match s {
         Seg3::Line { a, b } => Some(Piece::Line { a: *a, b: *b }),
         Seg3::Arc { a, mid, b } => Some(arc(*a, *mid, *b)?),
@@ -288,11 +288,15 @@ fn cone(f: &Frame, r: f64, pitch: f64, turns: f64, grow: f64) -> Nurbs<Vec3> {
 fn shared(p: Vec3) -> Vertex { profile::vertex(p) }
 
 /// The path as edges with shared ends, and its first end.
-fn spine(pieces: &[Piece]) -> Res<(Wire, Vertex)> {
+pub fn spine(pieces: &[Piece]) -> Res<(Wire, Vertex)> { strung(pieces, false) }
+
+/// The same, and with `ring` the last end is the first one again.
+pub fn strung(pieces: &[Piece], ring: bool) -> Res<(Wire, Vertex)> {
     let what = "the path cannot be built";
     let mut v = shared(pieces[0].point(false).0);
+    let begin = v.clone();
     let mut edges = vec![];
-    for p in pieces {
+    for (i, p) in pieces.iter().enumerate() {
         if let Piece::Helix { f, r, pitch, turns, grow } = p && *grow != 0.0 {
             let c = profile::nurbs(&cone(f, *r, *pitch, *turns, *grow))?;
             let w = shared(p.point(true).0);
@@ -310,7 +314,7 @@ fn spine(pieces: &[Piece]) -> Res<(Wire, Vertex)> {
             edges.push(e);
             continue;
         }
-        let w = shared(p.point(true).0);
+        let w = if ring && i + 1 == pieces.len() { begin.clone() } else { shared(p.point(true).0) };
         edges.push(match p {
             Piece::Line { a, b } => profile::edge(profile::line(*a, *b)?, &v, &w, 0.0, a.dist(*b))?,
             Piece::Arc { a, c, n, turn } => profile::edge(profile::circle(*c, *n, *a - *c, a.dist(*c))?, &v, &w, 0.0, *turn)?,
@@ -320,7 +324,7 @@ fn spine(pieces: &[Piece]) -> Res<(Wire, Vertex)> {
         v = w;
     }
     let w = profile::close(&edges)?;
-    w.as_shape().set_closed(false);
+    w.as_shape().set_closed(ring);
     Ok((w, top_exp::first_vertex(&edges[0], true)))
 }
 

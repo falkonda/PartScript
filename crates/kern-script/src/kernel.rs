@@ -320,6 +320,25 @@ pub trait Kernel: Send + Sync {
     /// the new ones.
     fn replace(&self, cx: &Ctx, body: &Self::Body, faces: &[usize], by: &By<'_, Self::Body>) -> KResult<Vec<Self::Body>>;
 
+    /// The surface that a line leaves behind on its way along `dir`.
+    fn pull(&self, cx: &Ctx, line: &Path, dir: Vec3) -> KResult<Self::Body>;
+    /// The surface that a line leaves behind while it turns by `angle` in `(0, 2pi]`, right-handed about `axis`.
+    fn spin(&self, cx: &Ctx, line: &Path, origin: Point3, axis: Vec3, angle: f64) -> KResult<Self::Body>;
+    /// The surface that a line leaves behind on its way along another one.
+    fn carry(&self, cx: &Ctx, line: &Path, way: &Path) -> KResult<Self::Body>;
+    /// The surface through lines, one after the other.
+    fn stretch(&self, cx: &Ctx, lines: &[Path], ruled: bool) -> KResult<Self::Body>;
+
+    /// The profile itself as a flat surface.
+    fn flat(&self, cx: &Ctx, profile: &Profile) -> KResult<Self::Body>;
+    /// Some faces of a body as surfaces of their own.
+    fn take(&self, cx: &Ctx, body: &Self::Body, faces: &[usize]) -> KResult<Vec<Self::Body>>;
+    /// Makes a surface solid: `front` thick on the side its first face looks to, and `back` on the other.
+    fn thicken(&self, cx: &Ctx, body: &Self::Body, front: f64, back: f64) -> KResult<Self::Body>;
+
+    /// Joins surfaces along edges closer than `gap`. What is closed then comes back solid.
+    fn sew(&self, cx: &Ctx, bodies: &[&Self::Body], gap: f64) -> KResult<Vec<Self::Body>>;
+
     /// Moves the body and replaces `Origin::feature` by the second of the matching pair.
     /// `relabel` is sorted by its first member and covers every feature on the body.
     fn transform(&self, cx: &Ctx, body: &Self::Body, t: &Transform, relabel: &[(u32, u32)]) -> KResult<Self::Body>;

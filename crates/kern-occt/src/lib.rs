@@ -18,6 +18,7 @@ mod measure;
 mod miss;
 mod profile;
 pub mod show;
+mod skin;
 mod sheet;
 mod spline;
 mod sweep;
@@ -56,6 +57,14 @@ impl kern_script::Kernel for Occt {
     fn revolve(&self, cx: &Ctx, p: &Profile, origin: Vec3, axis: Vec3, angle: f64) -> Res<Body> { fail::guard("the revolution failed", || make::revolve(cx, p, origin, axis, angle)) }
     fn sweep(&self, cx: &Ctx, p: &Profile, path: &Path) -> Res<Body> { sweep::sweep(cx, p, path) }
     fn loft(&self, cx: &Ctx, p: &[Profile], ruled: bool) -> Res<Body> { sweep::loft(cx, p, ruled) }
+    fn pull(&self, cx: &Ctx, p: &Path, dir: Vec3) -> Res<Body> { skin::extrude(cx, p, dir) }
+    fn spin(&self, cx: &Ctx, p: &Path, origin: Vec3, axis: Vec3, angle: f64) -> Res<Body> { skin::revolve(cx, p, origin, axis, angle) }
+    fn carry(&self, cx: &Ctx, p: &Path, way: &Path) -> Res<Body> { skin::sweep(cx, p, way) }
+    fn stretch(&self, cx: &Ctx, p: &[Path], ruled: bool) -> Res<Body> { skin::loft(cx, p, ruled) }
+    fn flat(&self, cx: &Ctx, p: &Profile) -> Res<Body> { skin::flat(cx, p) }
+    fn take(&self, cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> { skin::take(cx, b, faces) }
+    fn thicken(&self, cx: &Ctx, b: &Body, front: f64, back: f64) -> Res<Body> { skin::thicken(cx, b, front, back) }
+    fn sew(&self, cx: &Ctx, b: &[&Body], gap: f64) -> Res<Vec<Body>> { skin::sew(cx, b, gap) }
     fn boolean(&self, cx: &Ctx, op: BoolOp, targets: &[&Body], tools: &[&Body]) -> Res<Vec<Body>> { boolean::boolean(cx, op, targets, tools) }
     fn skin(&self, out: &[Body], tools: &[&Body]) -> Option<(usize, String)> { miss::skin(out, tools) }
     fn section(&self, cx: &Ctx, b: &Body, plane: &Frame) -> Res<Vec<Body>> { boolean::section(cx, b, plane) }
@@ -77,6 +86,6 @@ impl kern_script::Kernel for Occt {
     fn contains(&self, b: &Body, p: Vec3) -> Res<bool> { ask::contains(b, p) }
     fn check(&self, b: &Body) -> Res<Vec<String>> { ask::check(b) }
     fn write(&self, cx: &Ctx, format: Format, parts: &[Part<'_, Body>]) -> Res<Vec<u8>> { ask::write(cx, format, parts) }
-    fn read(&self, cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> { file::solids(cx, bytes) }
+    fn read(&self, cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> { file::bodies(cx, bytes) }
     fn size(&self, b: &Body) -> usize { if b.kin().is_some() { 1024 * (b.parts.faces.len() + 1) + 512 * b.parts.edges.len() } else { 4096 * (b.parts.faces.len() + 1) + 1024 * b.parts.edges.len() } }
 }

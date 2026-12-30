@@ -14,7 +14,7 @@ use occt_geom::geom2d::GeomCurve2d;
 use occt_extrema2::brep_extrema::DistShapeShape;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use rayon::prelude::*;
-use occt_topo::{Edge, Orientation, Shape, ShapeEnum, State, Vertex};
+use occt_topo::{Edge, Explorer, Orientation, Shape, ShapeEnum, State, Vertex};
 
 pub fn contains(b: &Body, p: Vec3) -> Res<bool> { Ok(inside(b, &[p])?[0]) }
 

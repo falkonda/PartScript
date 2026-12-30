@@ -151,7 +151,8 @@ spline(*points:list) elem
 nurbs(*poles:list,degree:num=,knots:list=,weights:list=) elem
 ellipse_arc(center:list,a:list,b:list,end:list) elem
 helix(r:num,pitch:num,turns:num,grow:num=) path
-loft(*shapes:shape|list,ruled:bool=) body
+loft(*shapes:shape|path|list,ruled:bool=) body
+sew(*bodies:body|list,gap:num=) body
 union(*bodies:body|shape|list) body|shape
 load(name:str,layer:str=) body|shape|list
 table(name:str) list
@@ -196,13 +197,16 @@ body|shape|path|list.scale(k:num,at:list=) same
 body|shape|list.on(place:body|plane|pick,*sel:sel,by:sel=,gap:num=) same
 body|shape|list.around(n:num,axis:list=,deg:num=,at:list=) list
 
-shape|list.extrude(h:num|list,center:bool=,twist:num=,at:list=) body
-shape|list.revolve(deg:num=,axis:list=,at:list=) body
+shape|path|list.extrude(h:num|list,center:bool=,twist:num=,at:list=) body
+shape|path|list.revolve(deg:num=,axis:list=,at:list=) body
 shape|list|path.sweep(path:path|list|shape) body
 
 body|pick.hole(d:num|str,at:list=,depth:num=,on:sel=,cbore:list=,csink:list=,head:str=) body
 body|pick|shape|list.fillet(r:num,*sel:sel,smooth:bool=,to:num|list=,ease:bool=) same
 body|pick|shape|list.chamfer(d:num,*sel:sel,d2:num=,on:sel=) same
+shape|pick.surface() body
+shape.outline() path|list
+body.thicken(t:num,center:bool=) body
 body|pick.shell(t:num,*sel:sel) body
 body|pick.draft(deg:num,*sel:sel,pull:list=,at:list=) body
 body|pick.remove(*sel:sel) body
