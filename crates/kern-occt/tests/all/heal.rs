@@ -82,3 +82,43 @@ fn slants_that_meet_further_away() {
     let v = kern_occt::remove(&cx(), &b, &[top]).unwrap();
     near(Occt.mass(&v[0]).unwrap().volume, PI * 100.0 * 20.0 / 3.0, 1e-9, "a cone gets its tip");
 }
+
+#[test]
+fn hard_cases() {
+    // leaning walls: the gap closes along the slopes
+    leaves("b=box(40,30,10).draft(5)-cylinder(4,30,center=True)", |f| radius(f) == 4.0, "b=box(40,30,10).draft(5)");
+    // a pocket in a pocket: only the inner one, then both
+    let (one, two) = ("b=box(40,30,20)-box(20,16,8).at(0,0,12)", "b=box(40,30,20)-box(20,16,8).at(0,0,12)-box(10,8,6).at(0,0,6)");
+    leaves(two, |f| f.bounds.min.x > -6.0 && f.bounds.max.x < 6.0, one);
+    leaves(two, |f| f.bounds.min.x > -11.0 && f.bounds.max.x < 11.0, "b=box(40,30,20)");
+    // a hole across another, and a hole in a round bar
+    leaves("b=cylinder(10,40)-cylinder(3,40,center=True,axis=X).at(0,0,20)", |f| radius(f) == 3.0, "b=cylinder(10,40)");
+    leaves("b=sphere(10)-cylinder(3,40,center=True)", |f| radius(f) == 3.0, "b=sphere(10)");
+    leaves("b=torus(20,5)-cylinder(2,40,center=True).at(20,0,0)", |f| radius(f) == 2.0, "b=torus(20,5)");
+    // the same with something that stays: a hole beside, a cut through the pole, a tip
+    leaves("b=torus(20,5)-cylinder(2,40,center=True).at(-14,14,0)-cylinder(1,40,center=True).at(14,14,0)", |f| radius(f) == 1.0, "b=torus(20,5)-cylinder(2,40,center=True).at(-14,14,0)");
+    leaves("b=sphere(10)-cylinder(3,40,center=True)-cylinder(2,40,center=True,axis=X)", |f| radius(f) == 2.0, "b=sphere(10)-cylinder(3,40,center=True)");
+    leaves("b=sphere(10)-cylinder(2,40,center=True,axis=X)", |f| radius(f) == 2.0, "b=sphere(10)");
+    leaves("b=cone(10,0,20)-cylinder(2,40,center=True,axis=X).at(0,0,5)", |f| radius(f) == 2.0, "b=cone(10,0,20)");
+}
+
+/// A face that nothing around it can replace is an error and never a wrong body.
+#[test]
+fn what_cannot_close_is_said() {
+    for (src, z) in [("b=box(40,30,10)", 9.0), ("b=cylinder(10,20)", 19.0)] {
+        let b = bodies(src, "b").remove(0);
+        let top = Occt.faces(&b).unwrap().iter().position(|f| f.bounds.min.z > z).unwrap();
+        let e = kern_occt::remove(&cx(), &b, &[top]);
+        println!("{src}: {:?}", e.as_ref().map(|v| v.len()));
+        assert!(e.is_err(), "{src}");
+    }
+    let b = bodies("b=sphere(10)", "b").remove(0);
+    assert!(kern_occt::remove(&cx(), &b, &[0]).is_err());
+}
+
+#[test]
+fn many_faces_at_once() {
+    let src = "b=box(60,60,10)-cylinder(1.5,30,center=True).at(grid(10,10,5,5))";
+    leaves(src, curved, "b=box(60,60,10)");
+    without(src, |f| curved(f) && f.bounds.min.x < -23.5 && f.bounds.min.y < -23.5);
+}
