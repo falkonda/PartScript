@@ -688,6 +688,8 @@ impl Kernel for Recorder {
     fn faces(&self, body: &Solid) -> KResult<Vec<FaceInfo>> { Ok(body.faces.clone()) }
     fn edges(&self, body: &Solid) -> KResult<Vec<EdgeInfo>> { Ok(body.edges.clone()) }
     fn mass(&self, body: &Solid) -> KResult<Mass> { Ok(Mass { volume: body.volume, area: body.faces.iter().map(|f| f.area).sum(), center: body.bounds.center() }) }
+    /// Those of its box.
+    fn squares(&self, body: &Solid) -> KResult<[f64; 6]> { let s = body.bounds.max - body.bounds.min; Ok([s.x, s.y, s.z].map(|a| body.volume * a * a / 12.0).into_iter().chain([0.0; 3]).collect::<Vec<_>>().try_into().unwrap()) }
     fn bounds(&self, body: &Solid) -> KResult<Aabb3> { Ok(body.bounds) }
     fn distance(&self, cx: &Ctx, a: &Solid, b: &Solid) -> KResult<f64> {
         self.op(cx, || {

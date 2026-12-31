@@ -379,6 +379,9 @@ pub trait Kernel: Send + Sync {
     fn faces(&self, body: &Self::Body) -> KResult<Vec<FaceInfo>>;
     fn edges(&self, body: &Self::Body) -> KResult<Vec<EdgeInfo>>;
     fn mass(&self, body: &Self::Body) -> KResult<Mass>;
+    /// How the volume lies around its centre: the products of two coordinates measured from there, xx, yy, zz, yz, zx and xy,
+    /// integrated over it. For a sheet, such as a section, the area takes its place.
+    fn squares(&self, _body: &Self::Body) -> KResult<[f64; 6]> { Err(KernelError::failed("this kernel does not work out moments of inertia")) }
     fn bounds(&self, body: &Self::Body) -> KResult<Aabb3>;
     /// 0 if they touch or overlap.
     fn distance(&self, cx: &Ctx, a: &Self::Body, b: &Self::Body) -> KResult<f64>;

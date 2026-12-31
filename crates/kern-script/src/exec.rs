@@ -334,6 +334,14 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             let weight = |m: &Mass| if volume > 0.0 { m.volume / volume } else { m.area / area };
             Val::Mass(Mass { volume, area, center: if let [m] = m[..] { m.center } else { m.iter().fold(Vec3::ZERO, |c, m| c + m.center * weight(m)) } })
         }
+        Op::Inertia => {
+            // each one around its own centre, and its volume that far from the common one
+            let m: Vec<(Mass, [f64; 6])> = body()?.par_iter().map(|b| Ok((k.mass(b)?, k.squares(b)?))).collect::<KResult<_>>()?;
+            let weight = |m: &Mass| if m.volume > 0.0 { m.volume } else { m.area };
+            let c = m.iter().fold(Vec3::ZERO, |c, m| c + m.0.center * weight(&m.0)) / m.iter().map(|m| weight(&m.0)).sum::<f64>();
+            let s = m.iter().fold(Vec3::ZERO, |s, (m, q)| { let (d, w) = (m.center - c, weight(m)); s + Vec3::new(q[0] + w * d.x * d.x, q[1] + w * d.y * d.y, q[2] + w * d.z * d.z) });
+            Val::Vec(Vec3::new(s.y + s.z, s.z + s.x, s.x + s.y))
+        }
         Op::Bounds => Val::Bounds(bounds(k, body()?)?),
         Op::Check => {
             let v: Vec<Vec<String>> = body()?.par_iter().map(|b| k.check(b)).collect::<KResult<_>>()?;
