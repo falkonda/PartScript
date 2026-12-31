@@ -1,12 +1,17 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/pictures/radial-engine.webp">
+    <img src="docs/pictures/engine-turning.webp" width="100%" alt="A radial engine with seven finned cylinders runs: its crank turns, and in two cylinders that are cut open the pistons go up and down">
+  </picture>
+</p>
+
 # PartScript
 
 PartScript is a small scripting language for 3D parts. An AI can write it in few words, and people can
 still read it. The program `kern` turns a script into exact solids and writes STEP, STL, 3MF,
 GLB for Blender, and pictures. It runs on your own computer and has no window.
 
-![A radial engine with seven finned cylinders, two of them cut open so that their pistons show, orange covers and a copper exhaust ring](docs/pictures/radial-engine.webp)
-
-This engine is a [script of 123 lines](examples/radial-engine.kern). It has 85 parts, and `kern` makes them in about 5 seconds.
+The engine above is a [script of 123 lines](examples/radial-engine.kern). It has 85 parts, and `kern` makes them in about 5 seconds.
 
 ```kern
 b=box(80,60,10)
@@ -27,12 +32,17 @@ exported plate.step
 exported plate.png
 ```
 
-![A planetary gearbox, open: an orange gear in the middle drives five brass gears inside a black ring](docs/pictures/gears.webp)
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/pictures/gears.webp">
+    <img src="docs/pictures/gears-turning.webp" width="100%" alt="A planetary gearbox turning: an orange gear in the middle drives five brass gears inside a black ring">
+  </picture>
+</p>
 
 This gearbox takes [95 lines](examples/gearbox.kern).
 
-Both pictures were made in [Falkonda](https://github.com/falkonda/falkonda), our free program for 3D parts and circuit boards, which knows
-the same language. `kern` alone draws simple pictures like this one, for people and AIs to check a part:
+Both films were made in [Falkonda](https://github.com/falkonda/falkonda), our free program for 3D parts and circuit boards, which knows
+the same language and lets parts move. `kern` alone draws simple pictures like this one, for people and AIs to check a part:
 
 ![The gearbox as kern draws it by itself, from four sides](docs/pictures/gearbox.png)
 
