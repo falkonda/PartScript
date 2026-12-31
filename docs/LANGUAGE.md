@@ -181,7 +181,7 @@ A shape is drawn in the xy plane, centred at the origin, and turned into a body.
 | `poly([x,y],[x,y],...,r=)` | closed outline through points; `r` rounds every corner |
 | `hull(shape,[x,y],...)` | the outline that a tight string around shapes and points takes; exact, for straight and round sides |
 | `path([x,y,z],...,r=)` | open line, for `sweep` and for surfaces |
-| `helix(r,pitch,turns)` | path for `sweep`, starting at `[r,0,0]`. With `grow=` the radius changes by that much each turn: a cone, or a flat spiral with `pitch` 0 |
+| `helix(r,pitch,turns)` | path for `sweep`, starting at `[r,0,0]`. With `grow=` the radius changes by that much each turn: a cone, or a flat spiral with `pitch` 0. A flat shape is put there square to the path; one that you stand at the start yourself keeps its plane, as for a thread: `.rotate(X,90).at(r,0,0)` |
 
 Inside `poly` and `path`, an item may also be `arc([mid],[end])`, an arc through a middle
 point, `arc([end])`, the arc that goes on from the item before without a corner,

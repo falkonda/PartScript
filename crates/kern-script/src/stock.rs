@@ -91,10 +91,8 @@ impl Thread {
         let half = |depth: f64| (0.875 * p - 2.0 * depth * t) / 2.0;
         // A little beyond the crest, so that no face lies in the cylinder.
         let out = -0.05 * p;
-        // A sweep puts the outline square to the helix, so it is drawn narrower by as much as it leans.
-        let lead = p / TAU;
-        let (sin, cos) = (lead / self.root()).atan().sin_cos();
-        let c = |depth: f64, up: f64| { let x = self.r - depth; Point2::new(x, up * half(depth) / (cos + sin * lead / x)) };
+        // It stands in the plane through the axis, where the form of a thread is given, and keeps it along a helix.
+        let c = |depth: f64, up: f64| Point2::new(self.r - depth, up * half(depth));
         let q = [c(self.depth, -1.0), c(out, -1.0), c(out, 1.0), c(self.depth, 1.0)];
         let outer = (0..4).map(|i| Seg2::Line { a: q[i], b: q[(i + 1) % 4] }).collect();
         let frame = Frame::new(Vec3::Z * from, -Vec3::Y, Vec3::X).unwrap_or(Frame::WORLD);
