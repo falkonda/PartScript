@@ -20,7 +20,7 @@ pub fn contains(b: &Body, p: Vec3) -> Res<bool> { Ok(inside(b, &[p])?[0]) }
 
 /// Which of these places are inside. Quicker than to ask for one after the other.
 pub fn inside(b: &Body, all: &[Vec3]) -> Res<Vec<bool>> {
-    if b.net.is_some() { return crate::net::inside(b, all); }
+    if b.net.is_some() { return crate::tri::inside(b, all); }
     let what = "it cannot be told whether the point is inside";
     let x = b.bounds()?.inflate(1e-3 * b.bounds()?.size().norm());
     if b.sheet || !all.iter().any(|p| x.contains(*p)) { return Ok(vec![false; all.len()]); }

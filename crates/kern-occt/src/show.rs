@@ -85,7 +85,7 @@ pub struct Fine {
 }
 
 /// One face in triangles.
-struct Patch { at: Vec<Vec3>, out: Vec<Vec3>, tri: Vec<[u32; 3]>, face: ShownFace }
+struct Patch { at: Vec<Vec3>, out: Vec<Vec3>, tri: Vec<[u32; 3]>, face: ShownFace, /** Where on its surface every corner lies; none at a tip that was divided. */ uv: Vec<Option<(f64, f64)>> }
 
 /// Where a face lies, known without any triangles.
 #[derive(Clone, Debug)]
@@ -167,6 +167,7 @@ fn patch(face: &Face, was: &Face, t: &Triangulation, from: &[u32]) -> Res<Patch>
         for (o, s) in out.iter_mut().zip(sum) { if o.is_none() { *o = s.normalized(); } }
     }
     let mut out: Vec<Vec3> = out.into_iter().map(|n| n.unwrap_or(Vec3::Z)).collect();
+    let mut place: Vec<Option<(f64, f64)>> = (0..pts.len()).map(uv).collect();
     // Around a tip every triangle needs a direction of its own there.
     for t in &mut tri {
         let Some(n) = square(&pts, t).normalized() else { continue };
@@ -176,6 +177,7 @@ fn patch(face: &Face, was: &Face, t: &Triangulation, from: &[u32]) -> Res<Patch>
             let Some(m) = (p + q).normalized().filter(|m| p.dot(n) > 0.6 && q.dot(n) > 0.6 && m.is_finite()) else { continue };
             pts.push(pts[t[k] as usize]);
             out.push(m);
+            place.push(None);
             t[k] = pts.len() as u32 - 1;
         }
     }
@@ -191,15 +193,39 @@ fn patch(face: &Face, was: &Face, t: &Triangulation, from: &[u32]) -> Res<Patch>
         if let Some(n) = n.filter(|_| p.is_finite() && p.dist(spot) <= long) { (spot, dir) = (p, if turned { -n } else { n }); }
     }
     let (sits, hollow) = sits(&surf, turned, spot);
-    Ok(Patch { at: pts, out, tri, face: ShownFace { sits, spot, out: dir, hollow, from: from.to_vec() } })
+    Ok(Patch { at: pts, out, tri, face: ShownFace { sits, spot, out: dir, hollow, from: from.to_vec() }, uv: place })
+}
+
+fn divided(b: &Body, fine: Fine) -> occt_mesh::MeshResult { IncrementalMesh::with_parameters(&b.shape, Parameters { deflection: fine.chord, angle: fine.turn, min_size: if fine.small > 0.0 { fine.small } else { -1.0 }, ..Parameters::default() }).into_result() }
+
+/// How much the body bends at every corner of what [`show`] makes of it with the same `fine`: the most and the least of all
+/// directions, as 1 / radius. More than zero where it bulges outwards, less where it is hollow. Taken from the surfaces, not from the triangles.
+/// At the tip of a cone, where there is no such number, it is that of the corners beside it.
+pub fn bows(b: &Body, fine: Fine) -> Res<Vec<[f64; 2]>> {
+    let what = "the bending of the body cannot be measured";
+    guard(what, || {
+        let mesh = divided(b, fine);
+        let known: HashMap<usize, usize> = mesh.faces.iter().enumerate().map(|(k, (f, _))| (f.as_shape().tshape_addr(), k)).collect();
+        let all: Vec<Vec<[f64; 2]>> = b.parts.faces.par_iter().enumerate().map(|(i, f)| {
+            // what `show` leaves out has no corners here either
+            let Some(p) = known.get(&f.as_shape().tshape_addr()).and_then(|k| Some((&mesh.faces[*k].0, mesh.faces[*k].1.as_ref()?))).and_then(|(was, t)| patch(f, was, t, &b.face_tags[i]).ok()) else { return vec![] };
+            let Ok(s) = Surf::of(f) else { return vec![[0.0; 2]; p.at.len()] };
+            let v: Vec<Option<[f64; 2]>> = p.uv.iter().zip(&p.out).map(|(uv, n)| { let (u, v) = (*uv)?; crate::join::most(&s.bent(u, v), *n).map(|k| [-k[1], -k[0]]) }).collect();
+            if v.iter().all(Option::is_some) { return v.into_iter().flatten().collect(); }
+            let mut near = vec![None; v.len()];
+            for t in &p.tri { for (i, j) in [(0, 1), (1, 2), (2, 0), (1, 0), (2, 1), (0, 2)] { if let (None, Some(k)) = (near[t[i] as usize], v[t[j] as usize]) { near[t[i] as usize] = Some(k); } } }
+            v.into_iter().zip(near).map(|(a, b)| a.or(b).unwrap_or([0.0; 2])).collect()
+        }).collect();
+        Ok(all.concat())
+    })
 }
 
 /// Triangles and lines of a body. Neighbouring faces meet in the same points, so nothing shows through.
 pub fn show(b: &Body, fine: Fine) -> Res<Shown> {
-    if b.net.is_some() { return crate::net::show(b); }
+    if b.net.is_some() { return crate::tri::show(b); }
     let what = "the body cannot be drawn";
     guard(what, || {
-        let mesh = IncrementalMesh::with_parameters(&b.shape, Parameters { deflection: fine.chord, angle: fine.turn, min_size: if fine.small > 0.0 { fine.small } else { -1.0 }, ..Parameters::default() }).into_result();
+        let mesh = divided(b, fine);
         // Equal faces in different places, such as both ends of an extrusion, have their triangles only once.
         let mut known: HashMap<usize, usize> = HashMap::new();
         for (k, (f, _)) in mesh.faces.iter().enumerate() { known.insert(f.as_shape().tshape_addr(), k); }
@@ -214,7 +240,7 @@ pub fn show(b: &Body, fine: Fine) -> Res<Shown> {
             note("show", &e.message);
             (of[i], blank) = (None, blank + 1);
             let l = lies(b)?.get(i).because(what)?;
-            Ok(Patch { at: vec![], out: vec![], tri: vec![], face: ShownFace { sits: l.sits, spot: l.rim.first().copied().unwrap_or(Vec3::ZERO), out: Vec3::Z, hollow: l.hollow, from: l.from.clone() } })
+            Ok(Patch { at: vec![], out: vec![], tri: vec![], face: ShownFace { sits: l.sits, spot: l.rim.first().copied().unwrap_or(Vec3::ZERO), out: Vec3::Z, hollow: l.hollow, from: l.from.clone() }, uv: vec![] })
         })).collect::<Res<Vec<Patch>>>()?;
         if blank == patches.len() { return None.because(what); }
         let mut first = Vec::with_capacity(patches.len());
@@ -378,6 +404,6 @@ pub fn borders(b: &Body) -> Vec<Border> {
 pub fn called(b: &Body, all: &[(usize, u32)]) -> Body {
     let mut tags = b.face_tags.clone();
     for (i, f) in all { if let Some(t) = tags.get_mut(*i) { t.retain(|x| x != f); t.insert(0, *f); } }
-    if let Some(n) = &b.net { return crate::net::with(b.shape.clone(), n.again(), tags.swap_remove(0)); }
+    if let Some(n) = &b.net { return crate::tri::with(b.shape.clone(), n.again(), tags.swap_remove(0)); }
     Body::new(b.shape.clone(), crate::body::Parts::of(&b.shape), tags, b.edge_tags.clone())
 }

@@ -2,7 +2,7 @@
 use crate::fail::{Explain, Res};
 use crate::geom::motion;
 use crate::measure::{Info, Weight, measure, weigh};
-use crate::net::{self, Net};
+use crate::tri::{self, Net};
 use crate::worked::Worked;
 use kern_math::{Aabb3, Transform, Vec3};
 use kern_script::kernel::{EdgeInfo, FaceInfo, KernelError, Mass};
@@ -168,7 +168,7 @@ impl Body {
     pub fn like(kin: &Self, shape: Shape, feature: u32) -> Self {
         if let Some(n) = &kin.net {
             let t = motion(&shape.location().multiplied(&kin.shape.location().inverted())).unwrap_or(Transform::IDENTITY);
-            return crate::net::with(shape, n.moved(&t), vec![feature]);
+            return crate::tri::with(shape, n.moved(&t), vec![feature]);
         }
         let mut b = Self::made(shape, feature);
         let kin = kin.kin().map_or(kin, |k| k.0);
@@ -184,7 +184,7 @@ impl Body {
         self.info.get_or(|| {
             // (a box that is turned some other way is no longer tight)
             if let Some((k, t)) = self.kin() && square(t) && let Ok(i) = k.info() { return Ok(i.moved(t, self)); }
-            if let Some(m) = self.mesh() { let (mass, bounds) = (self.mass()?, m.bounds()); return Ok(Info { faces: vec![net::face(m, bounds, mass.area, &self.face_tags[0])], edges: vec![], mass, bounds }); }
+            if let Some(m) = self.mesh() { let (mass, bounds) = (self.mass()?, m.bounds()); return Ok(Info { faces: vec![tri::face(m, bounds, mass.area, &self.face_tags[0])], edges: vec![], mass, bounds }); }
             measure(self, &self.weight)
         }).as_ref().map_err(KernelError::clone)
     }
@@ -200,7 +200,7 @@ impl Body {
     pub fn mass(&self) -> Res<Mass> {
         if let Some(i) = self.known() { return Ok(i.mass); }
         if let Some((k, t)) = self.kin() { let m = k.mass()?; return Ok(Mass { center: t.point(m.center), ..m }); }
-        self.weight.get_or(|| if let Some(m) = self.mesh() { Ok(Weight::only(net::mass(m, self.sheet))) } else { weigh(self) }).as_ref().map(|w| w.mass).map_err(KernelError::clone)
+        self.weight.get_or(|| if let Some(m) = self.mesh() { Ok(Weight::only(tri::mass(m, self.sheet))) } else { weigh(self) }).as_ref().map(|w| w.mass).map_err(KernelError::clone)
     }
     /// Whether [`Body::mass`] answers at once. For free-form faces it may take seconds.
     pub fn is_weighed(&self) -> bool { self.info.get().is_some() || self.weight.get().is_some() || self.kin().is_some_and(|k| k.0.is_weighed()) }

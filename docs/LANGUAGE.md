@@ -259,9 +259,19 @@ and the shape itself, laid flat. `thicken` and `sew` make solid bodies of them.
 | `surface.offset(d)` | the same surface `d` further out, or in with `-d`. Corners stay sharp |
 | `surface.extend(d,sel...)` | goes on by `d` beyond these open edges, or beyond all of them. Flat and round faces go on as they are, free ones as they bend. `-d` takes as much away |
 | `b.split(surface)` | cuts a solid or a surface in two: `behind,before=b.split(s)`, the front of the surface looks at the second. One of them is a trimmed surface |
-| `patch(edges or path,...,smooth=,bulge=)` | a surface over a closed run of open edges or lines; `patch(s)` fills all openings of a surface, one body each. Flat where the edges are, else the surface that bends least. `smooth=True` goes over into the faces beside it without a kink, `bulge` (1) says how far it swells |
+| `blend(edges or path,...,along=,join=,strength=)` | a surface from one line to the next, in their order. At the first and the last one it goes over into the faces beside them, see below. `along` is one line or a list of lines that cross all others, and the surface runs through those too. Lines may be closed; corners make separate faces. `strength` (1) says how far it keeps the direction it leaves an edge with |
+| `patch(edges or path,...,join=,through=,bulge=)` | a surface over a closed run of open edges or lines; `patch(s)` fills all openings of a surface, one body each. Flat where the edges are, else the surface that bends least. `through` is a path inside, or a list of them, that it runs through. `bulge` (1) says how far it swells. `smooth=True` is the same as `join="tangent"` |
+| `surface.match(to,sel...,join=,reach=,strength=)` | bends the surface so that these open edges of it lie on the edges or the path `to`. The opposite edge stays as it is; `reach` (1) says how much of the way to it changes. A longer edge is met where it is nearest |
+| `surface.untrim(sel...)` | the surface without its outline and its holes, as large as it was made. With edges only the holes they belong to are closed |
+| `seam(edges,to=)` | how two faces meet, `[gap, angle, jump]`: the gap in mm, the angle in degrees, and by how many percent one bends more than the other square to the edge, each where it is worst. For edges inside a body, or with `to=` for edges that lie beside others |
 | `ruled(edges,d,angle=,along=,other=)` | straight lines of the length `d` out of edges, one surface for each run of them. `angle` counts from the face beside them: 0 goes on like it, 90 stands upright on it, 180 lies back on it. `along=Z` counts from a direction instead, and `angle` leans away from the body. Around the top of a block that face is the top, with `other=True` the sides. Corners close |
 | `sew(a,b,...,gap=)` | joins surfaces where their edges meet, up to `gap` apart (0.01). As soon as it is closed all around, the result is solid |
+
+`join` says how a surface goes over into the face beside an edge: `"touch"` only meets it, `"tangent"` has no kink, and with `"curvature"`
+both bend alike, so that reflections run over the edge without a break, as on a car body. One word counts for all edges, a list goes edge by
+edge: `patch(a.edges(top),b.edges(top),join=["touch","curvature"])`. In `blend` the first two words are for the first and the last line, two more for the
+outer lines of `along`. Without `join`, `blend` and `match` take `"curvature"` where there is a face, `along` and `patch` `"touch"`.
+The jump that `seam` tells is a part of the stronger bend; a radius of more than ten times the size of the body counts as flat.
 
 The front, to which `thicken` goes, is the outside of an outline and the upper side of a flat shape. With an open line
 it is on the right for one who follows the line, seen from the end it is pulled to. After `sew` it is that of the first surface.
@@ -285,6 +295,12 @@ lower,upper=(box(60,40,30)-cylinder(8,40)).split(wave)
 liner=wave.offset(-2).extend(-5)
 tube=circle(15).outline().extrude(40)
 capsule=sew(tube,patch(tube.edges(top),smooth=True),patch(tube.edges(bottom)))
+neck=blend(tube.edges(top),circle(8).outline().extrude(20).at(4,0,65).edges(bottom))
+hood=blend(path([0,0,0],[60,0,0]),path([0,50,20],[60,50,20]),along=[path([0,0,0],spline([0,20,18],[0,50,20])),path([60,0,0],spline([60,25,16],[60,50,20]))])
+lid=patch(tube.edges(top),join="tangent",through=path([-6,0,51],spline([0,0,52],[6,0,51])))
+collar=circle(14).outline().extrude(20).at(0,0,42).match(tube.edges(top),bottom)
+print(seam(tube.edges(top),to=collar.edges(bottom)))
+whole=(tube-box(5,40,5).at(0,0,20)).untrim()
 sail=patch(path([0,0,0],[60,0,20],spline([55,30,35],[40,60,10]),[0,0,0]))
 block=box(40,30,20)
 parting=ruled(block.edges(top),15)

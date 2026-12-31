@@ -261,7 +261,7 @@ impl Course {
 
 /// The smooth runs that edges belong to.
 pub fn courses(b: &Body, edges: &[usize]) -> Res<Vec<Course>> {
-    crate::net::plain(b)?;
+    crate::tri::plain(b)?;
     let (w, info) = (Whole::of(b)?, b.edges()?);
     let plain = Radius { x: vec![0.0, 1.0], r: vec![1.0; 2], d: vec![0.0; 2], smooth: true };
     runs(b, edges)?.into_iter().map(|r| {
