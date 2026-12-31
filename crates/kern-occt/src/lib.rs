@@ -18,9 +18,11 @@ mod merge;
 mod measure;
 mod meet;
 mod miss;
+mod over;
 mod patch;
 mod plate;
 mod profile;
+mod reach;
 mod ruled;
 mod scale;
 mod score;
@@ -42,7 +44,7 @@ pub use swell::{Course, Stand, courses};
 
 use fail::Res;
 use kern_math::{Aabb3, Frame, Transform, Vec3};
-use kern_script::kernel::{BoolOp, By, Chamfer, Ctx, EdgeInfo, FaceInfo, Format, Law, Mass, Part, Path, Profile};
+use kern_script::kernel::{BoolOp, By, Chamfer, Ctx, EdgeInfo, FaceInfo, Format, Law, Mass, Part, Path, Profile, Strip};
 
 /// How many threads the kernel itself may use, in the whole program; 0 means every core. Threads of the language are apart
 /// from these: give [`kern_script::Options`] a pool of the same size.
@@ -82,6 +84,7 @@ impl kern_script::Kernel for Occt {
     fn smooth(&self, cx: &Ctx, b: &Body, e: &[(usize, f64)]) -> Res<Body> { change::fillet(cx, b, e, true) }
     fn swell(&self, cx: &Ctx, b: &Body, e: &[usize], law: &Law) -> Res<Body> { change::swell(cx, b, e, &|_| law.clone()) }
     fn chamfer(&self, cx: &Ctx, b: &Body, e: &[(usize, Chamfer)]) -> Res<Body> { change::chamfer(cx, b, e) }
+    fn alone(&self, cx: &Ctx, b: &Body, e: &[(usize, Strip)]) -> Res<Body> { change::alone(cx, b, e) }
     fn shell(&self, cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> { change::shell(cx, b, open, t) }
     fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { if b.sheet { skin::offset(cx, b, d) } else { change::offset(cx, b, d) } }
     fn scale(&self, _: &Ctx, b: &Body, at: Vec3, k: Vec3) -> Res<Body> { fail::guard("the body cannot be scaled", || scale::scale(b, at, k)) }

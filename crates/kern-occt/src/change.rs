@@ -2,15 +2,16 @@
 use crate::body::{Body, all};
 use crate::boolean::{History, trace};
 use crate::fail::{Explain, Res, guard, note};
-use crate::geom::ovec;
+use crate::geom::{Surf, SurfKind, ovec};
 use crate::grow::{self, push::Pushed};
 use crate::heal::New;
 use crate::measure::onwards;
 use crate::merge::merge;
+use crate::over::Cut;
 use crate::swell::{self, Stop};
 use crate::tilt;
 use kern_math::{Frame, Transform, Vec3};
-use kern_script::kernel::{Bend, By, Chamfer, Ctx, EdgeInfo, EdgeKind, ErrorKind, FaceKind, KernelError, Law};
+use kern_script::kernel::{Bend, By, Chamfer, Ctx, EdgeInfo, EdgeKind, ErrorKind, FaceKind, KernelError, Law, Strip};
 use occt_fillet::{BlendSection, MakeChamfer, MakeFillet};
 use occt_gp::Trsf;
 use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
@@ -259,16 +260,76 @@ pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<B
         if n > 0 { cx.remark(format!("{} smooth rounds meet in fine lines. Without lines: make the upright edges plain rounds first, in a step of their own", if n == 1 { "at one corner".into() } else { format!("at {n} corners") }), "b.fillet(5,Z), then b.fillet(2,top,smooth=True)"); }
         Ok(b)
     };
+    let cuts: Vec<(usize, Cut)> = edges.iter().map(|e| (e.0, Cut::Round(e.1))).collect();
+    let port = |e: &[usize]| try_fillet(cx, b, e, r, Grows::Unsure, false, &lines).ok();
+    if !smooth && crate::over::overruns(b, &cuts) && let Some(b) = past(cx, b, &cuts, &v, grows, &port)? { return Ok(b); }
     let (first, mut spare) = Spare::after(|| try_fillet(cx, b, &run, r, grows, smooth, &lines));
-    if let Ok(b) = first { return told(b); }
+    if let Ok(n) = first {
+        // no part of a round is flat: such a face only closes a hole that the port was left with
+        if !smooth && patched(&n, cx.feature) && let Some(b) = past(cx, b, &cuts, &v, grows, &|e| port(e).filter(|n| !patched(n, cx.feature)))? { return Ok(b); }
+        return told(n);
+    }
     if run.len() > v.len() {
         // Where the edges that go on from them cannot be rounded, the chosen ones alone.
         let (second, s) = Spare::after(|| try_fillet(cx, b, &v, r, grows, smooth, &lines));
         if let Ok(b) = second { return told(b); }
         spare = s;
     }
+    if !smooth && let Some(b) = past(cx, b, &cuts, &v, grows, &port)? { return Ok(b); }
     let top = v.iter().map(|i| r(*i)).fold(0.0, f64::max);
     Err(no_fit(cx, b, &v, top, &spare, if smooth { &SMOOTH } else { &ROUND }, |k| try_fillet(cx, b, &v, |i| r(i) * k, grows, smooth, &lines).is_ok(), |i| try_fillet(cx, b, &[i], |i| 0.1 * r(i), Grows::Unsure, smooth, &lines).is_ok())?)
+}
+
+fn bevel(b: &Body, i: usize, c: &Chamfer) -> Res<Cut> { Ok(Cut::Bevel(if c.face.is_some_and(|f| b.edges().is_ok_and(|e| e.get(i).is_some_and(|e| e.faces[0] != f))) { [c.d2, c.d1] } else { [c.d1, c.d2] })) }
+
+/// Rounds and chamfers that do not go on along smooth edges.
+pub fn alone(cx: &Ctx, b: &Body, edges: &[(usize, Strip)]) -> Res<Body> {
+    firm(b)?;
+    let (v, grows) = corners(b, edges.iter().map(|e| e.0), "round")?;
+    let chosen: Vec<(usize, Strip)> = edges.iter().filter(|e| v.contains(&e.0)).copied().collect();
+    if onwards(b, &v)?.is_empty() {
+        let rounds: Vec<(usize, f64)> = chosen.iter().filter_map(|e| if let Strip::Round(r) = e.1 { Some((e.0, r)) } else { None }).collect();
+        if rounds.len() == chosen.len() { return fillet(cx, b, &rounds, false); }
+        let bevels: Vec<(usize, Chamfer)> = chosen.iter().filter_map(|e| if let Strip::Bevel(c) = e.1 { Some((e.0, c)) } else { None }).collect();
+        if bevels.len() == chosen.len() { return chamfer(cx, b, &bevels); }
+    }
+    let cuts = chosen.iter().map(|(i, s)| Ok((*i, match s { Strip::Round(r) => Cut::Round(*r), Strip::Bevel(c) => bevel(b, *i, c)? }))).collect::<Res<Vec<_>>>()?;
+    let what = "this cannot end where the edge goes on smoothly";
+    let n = guard(what, || crate::over::over(cx, b, b, &cuts)).map_err(|e| if e.kind == ErrorKind::Cancelled { e } else { KernelError::failed(what).hint("let it go on along the smooth edges") })?;
+    sound(b, n, grows, 1e-6).map_err(|e| { note("alone", &e); KernelError::failed(what).hint("let it go on along the smooth edges") })
+}
+
+/// Whether a round has flat faces of its own.
+fn patched(n: &Body, feature: u32) -> bool { n.parts.faces.iter().zip(&n.face_tags).any(|(f, t)| t[..] == [feature] && Surf::of(f).is_ok_and(|s| matches!(s.kind, SurfKind::Plane))) }
+
+
+/// Strips that run over the end of a wall, which the port cannot build. `all` are the edges with those that go on smoothly from the
+/// chosen ones `v`. Groups of edges that the port can do are left to it.
+fn past(cx: &Ctx, b: &Body, all: &[(usize, Cut)], v: &[usize], grows: Grows, port: &dyn Fn(&[usize]) -> Option<Body>) -> Res<Option<Body>> {
+    let tried = |on: &Body, e: &[(usize, Cut)]| guard("over", || crate::over::over(cx, b, on, e)).and_then(|n| sound(b, n, grows, 1e-6).map_err(|e| { note("over", &e); KernelError::failed("over") }));
+    let stop = || if cx.cancel.is_cancelled() { Err(KernelError::cancelled()) } else { Ok(()) };
+    let chosen: Vec<(usize, Cut)> = all.iter().filter(|e| v.contains(&e.0)).copied().collect();
+    let mut ways = vec![all.to_vec()];
+    if chosen.len() < all.len() { ways.push(chosen); }
+    for way in ways {
+        stop()?;
+        // edges that touch stay together
+        let ends = way.iter().map(|e| Ok(top_exp::vertices(b.edge(e.0)?, false))).collect::<Res<Vec<_>>>()?;
+        let touch = |i: usize, j: usize| [&ends[i].0, &ends[i].1].iter().any(|p| [&ends[j].0, &ends[j].1].iter().any(|q| p.as_shape().is_same(q.as_shape())));
+        let mut groups: Vec<Vec<usize>> = vec![];
+        for i in 0..way.len() {
+            let (near, rest): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g: &Vec<usize>| g.iter().any(|j| touch(i, *j)));
+            groups = rest;
+            groups.push(near.into_iter().flatten().chain([i]).collect());
+        }
+        if groups.len() > 1 {
+            let (mut easy, mut hard) = (vec![], vec![]);
+            for g in &groups { stop()?; let e: Vec<usize> = g.iter().map(|i| way[*i].0).collect(); if port(&e).is_some() { easy.extend(e); } else { hard.extend(g.iter().map(|i| way[*i])); } }
+            if !easy.is_empty() && !hard.is_empty() && let Some(on) = port(&easy) && let Ok(n) = tried(&on, &hard) { return Ok(Some(n)); }
+        }
+        if let Ok(n) = tried(b, &way) { return Ok(Some(n)); }
+    }
+    Ok(None)
 }
 
 /// Which end of an edge comes first: the lower one, else the left one, else the front one.
@@ -352,6 +413,8 @@ pub fn chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)]) -> Res<Body> {
         if let Ok(b) = second { return Ok(b); }
         spare = s;
     }
+    let cuts = edges.iter().map(|(i, c)| Ok((*i, bevel(b, *i, c)?))).collect::<Res<Vec<_>>>()?;
+    if let Some(b) = past(cx, b, &cuts, &v, grows, &|e| try_chamfer(cx, b, &edges.iter().filter(|x| e.contains(&x.0)).copied().collect::<Vec<_>>(), 1.0, Grows::Unsure).ok())? { return Ok(b); }
     let top = edges.iter().map(|e| e.1.d1.max(e.1.d2)).fold(0.0, f64::max);
     let alone = |i: usize| edges.iter().find(|e| e.0 == i).is_some_and(|e| try_chamfer(cx, b, &[*e], 0.1, Grows::Unsure).is_ok());
     Err(no_fit(cx, b, &v, top, &spare, &CHAMFER, |k| try_chamfer(cx, b, &edges, k, grows).is_ok(), alone)?)

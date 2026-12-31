@@ -179,6 +179,10 @@ pub struct Law {
 }
 
 /// Distances from the edge along its two faces.
+/// What replaces an edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Strip { Round(f64), Bevel(Chamfer) }
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chamfer {
     pub d1: f64,
@@ -308,6 +312,9 @@ pub trait Kernel: Send + Sync {
     /// at the lower end of the run. For a level one the left end counts as the lower one, and else the front one.
     fn swell(&self, cx: &Ctx, body: &Self::Body, edges: &[usize], law: &Law) -> KResult<Self::Body>;
     fn chamfer(&self, cx: &Ctx, body: &Self::Body, edges: &[(usize, Chamfer)]) -> KResult<Self::Body>;
+    /// Rounds and chamfers on these edges alone. The others go on along edges that join the chosen ones smoothly; these end where
+    /// the faces do that they meet there.
+    fn alone(&self, _cx: &Ctx, _body: &Self::Body, _edges: &[(usize, Strip)]) -> KResult<Self::Body> { Err(KernelError::unsupported("this kernel cannot stop a round where the edge goes on smoothly")) }
     /// Walls grow inward from the present faces. Without open faces the result has a closed void.
     fn shell(&self, cx: &Ctx, body: &Self::Body, open: &[usize], thickness: f64) -> KResult<Self::Body>;
     /// Moves every face outward by `d`, or inward if negative.

@@ -324,3 +324,6 @@ pub fn plate(o: Vec3, z: Vec3, far: f64) -> Res<Face> {
     let s: HSurface = std::sync::Arc::new(Surface::Plane(occt_geom::Plane::new(occt_gp::Ax3::from_pnt_dir(pnt(o), dir(z)?))));
     MakeFace::surface_bounds(&s, -far, far, -far, far, 1e-7).ok().and_then(|f| f.face_result().ok().cloned()).because("a plane cannot be made")
 }
+
+/// A face that goes on as far as its surface does, or as far as the box needs. It has no side yet.
+pub fn wide(f: &Face, room: &Aabb3) -> Option<Face> { Sheet::of(f, None).ok()?.face(room) }
