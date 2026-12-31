@@ -81,7 +81,7 @@ pub fn skin(out: &[Body], tools: &[&Body]) -> Option<(usize, String)> { guard("t
 fn thinnest(out: &[Body], tools: &[&Body]) -> Option<(usize, f64)> {
     let cut: HashSet<u32> = tools.iter().flat_map(|t| t.face_tags.iter().flatten().copied()).collect();
     let mut least: Option<(usize, f64)> = None;
-    for b in out.iter().filter(|b| !b.sheet) {
+    for b in out.iter().filter(|b| !b.sheet && b.net.is_none()) {
         let faces = b.faces().ok()?;
         let all: OnceCell<Vec<Side>> = OnceCell::new();
         for (i, f) in faces.iter().enumerate().filter(|(i, _)| b.face_tags[*i].iter().any(|t| cut.contains(t))) {

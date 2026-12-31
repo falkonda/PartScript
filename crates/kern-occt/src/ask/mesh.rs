@@ -39,6 +39,7 @@ impl Mesh {
     /// of the solid, finer ones are tried, and then it is an error: a print file with a missing
     /// wall looks like any other.
     pub fn of(b: &Body, chord: f64, turn: f64) -> Res<Self> {
+        if let Some(m) = b.mesh() { return Ok(Self { points: m.p.clone(), triangles: m.t.clone() }); }
         let mut why = String::new();
         for k in [1.0, 0.4] {
             let m = Self::raw(b, k * chord, k * turn)?;

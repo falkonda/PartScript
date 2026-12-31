@@ -12,6 +12,7 @@ mod known;
 mod meet;
 mod mirrored;
 mod net;
+mod tri;
 mod offset;
 mod over;
 mod parts;

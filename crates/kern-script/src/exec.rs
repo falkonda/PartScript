@@ -157,6 +157,7 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
         }
         Op::Offset(d) => each(body()?, |_, b| Ok(k.offset(cx, b, *d)?))?,
         Op::Scale { at, k: by } => each(body()?, |_, b| Ok(k.scale(cx, b, *at, *by)?))?,
+        Op::Mesh(op) => each(body()?, |_, b| Ok(k.mesh(cx, b, op)?))?,
         Op::Thicken(front, back) => each(body()?, |_, b| Ok(k.thicken(cx, b, *front, *back)?))?,
         Op::Sew(gap) => {
             let mut v = vec![];
