@@ -133,6 +133,11 @@ surface isn't closed, you get an error and no file.
   between bodies with hundreds of curved faces, such as gears, takes seconds too.
 - The language is new, and names may still change before version 1.
 
+## Something is wrong?
+
+[Tell us](https://github.com/falkonda/falkonda/issues/new/choose), with the script that shows it. That is the place for all of
+Falkonda, PartScript included. Ideas and questions are welcome there too.
+
 ## Build it yourself
 
 You need [Rust](https://rustup.rs), git and bash (on Windows: Git Bash). The first build compiles the
