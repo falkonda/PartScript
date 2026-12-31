@@ -3,13 +3,14 @@
 use crate::body::{Body, compound};
 use crate::fail::{Explain, Res, guard, note};
 use crate::fit;
+use crate::join::bends;
 use crate::geom::{Curve, SurfKind, gauss, pnt};
 use crate::grow::{place, say};
 use crate::measure::Skin;
 use crate::plate::{self, Lean, Pin, Plate};
 use crate::profile;
 use kern_math::{Frame, Vec2, Vec3};
-use kern_script::kernel::{Ctx, KernelError, Path};
+use kern_script::kernel::{Ctx, Join, KernelError, Path};
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, HCurve2d};
 use occt_geom::{BSplineSurface, HSurface, Surface};
 use occt_gp::Pnt2d;
@@ -20,26 +21,31 @@ use std::sync::Arc;
 
 const WHAT: &str = "the edges cannot be filled";
 /// Ends of edges closer than this meet.
-const GAP: f64 = 1e-3;
+pub(crate) const GAP: f64 = 1e-3;
 const CLOSE: f64 = 1e-8;
 /// How far the patch may be off its edges, as a part of its size, and at most.
 const FINE: f64 = 4e-7;
 const MOST: f64 = 1e-3;
 /// How far it may be turned away from a face beside it.
 const TURN: f64 = 1e-3;
+/// How far its bend may be off that of the face beside it, as a part of it.
+const JUMP: f64 = 2e-3;
 /// How often its cells are made finer, and how many there may be in a row.
 const STEPS: usize = 20;
 const CELLS: usize = 90;
+/// How many places of each line inside are held.
+const PINS: usize = 400;
 
 /// The face beside an edge.
 pub(crate) struct Beside { pub skin: Arc<Skin>, pub edge: Edge, pub reversed: bool }
 
 /// An edge of the run, walked backwards if `rev`.
-pub(crate) struct Rim { pub c: Curve, pub rev: bool, side: Option<Beside>, /// Lengths from its start to the breaks of the curve.
+pub(crate) struct Rim { pub c: Curve, pub rev: bool, pub side: Option<Beside>, /// How it goes over into that face.
+    pub join: Join, /// Lengths from its start to the breaks of the curve.
     long: Vec<(f64, f64)> }
 
 impl Rim {
-    pub fn new(c: Curve, side: Option<Beside>) -> Self { Self { c, rev: false, side, long: vec![] } }
+    pub fn new(c: Curve, side: Option<Beside>) -> Self { Self { c, rev: false, side, join: Join::Touch, long: vec![] } }
     fn measured(mut self) -> Self {
         let mut l = 0.0;
         let b = self.c.breaks();
@@ -56,12 +62,26 @@ impl Rim {
         if self.rev { self.len() - l } else { l }
     }
     /// The parameter of the curve at a part of the walk.
-    fn own(&self, s: f64) -> f64 { let s = if self.rev { 1.0 - s } else { s }; self.c.a + (self.c.b - self.c.a) * s }
-    fn at(&self, s: f64) -> Vec3 { self.c.d0(self.own(s)) }
+    pub fn own(&self, s: f64) -> f64 { let s = if self.rev { 1.0 - s } else { s }; self.c.a + (self.c.b - self.c.a) * s }
+    pub fn at(&self, s: f64) -> Vec3 { self.c.d0(self.own(s)) }
     /// The place and the direction of the walk.
     fn walk(&self, t: f64) -> Option<(Vec3, Vec3)> { let (p, d) = self.c.d1(t); Some((p, if self.rev { -d } else { d }.normalized()?)) }
-    /// How the face beside it goes on beyond the edge, and which way it looks there.
+    /// How the face beside it bends there: along the way out of it and `d`, for the square of the first, for twice both, and for the square of the second.
+    fn bends(&self, t: f64) -> Option<([Vec3; 2], [f64; 3])> {
+        if self.join < Join::Curved { return None; }
+        let (out, n) = self.beyond(t)?;
+        let s = self.side.as_ref()?;
+        let d = self.c.d1(t).1.normalized()?;
+        if s.skin.surf.is_plane() { return Some(([out, d], [0.0; 3])); }
+        let uv = s.skin.uv_at(&s.edge, s.reversed, t)?;
+        let form = s.skin.surf.bent(uv.x, uv.y);
+        let k = |x: Vec3| bends(&form, n, x);
+        let (a, b) = (k(out)?, k(d)?);
+        Some(([out, d], [a, 0.5 * (k(out + d)? - a - b), b]))
+    }
+    /// How the face beside it goes on beyond the edge, and which way it looks there. Only for one that the patch goes over into.
     fn beyond(&self, t: f64) -> Option<(Vec3, Vec3)> {
+        if self.join == Join::Touch { return None; }
         let s = self.side.as_ref()?;
         let uv = s.skin.uv_at(&s.edge, s.reversed, t)?;
         let n = s.skin.normal(uv.x, uv.y)?;
@@ -253,16 +273,19 @@ fn healed(run: &[Rim]) -> Option<Face> {
 }
 
 /// One patch. `full` says how far a smooth one bulges.
-fn patch(run: &[Rim], smooth: bool, full: f64) -> Res<Face> {
+fn patch(cx: &Ctx, run: &[Rim], inner: &[Curve], full: f64) -> Res<Face> {
+    let smooth = run.iter().all(|r| r.join > Join::Touch);
     let up = around(run).normalized().because("the edges enclose nothing")?;
     let pts: Vec<Vec3> = run.iter().flat_map(|r| (0..32).map(move |i| r.at(f64::from(i) / 32.0))).collect();
     let o = pts.iter().fold(Vec3::ZERO, |s, p| s + *p) / pts.len() as f64;
     let size = pts.iter().map(|p| p.dist(o)).fold(0.0, f64::max);
-    let level = |t: f64, r: &Rim| !smooth || r.beyond(t).is_none_or(|b| b.0.dot(up).abs() < 1e-6);
-    if pts.iter().all(|p| (*p - o).dot(up).abs() < 1e-7 * (1.0 + size)) && run.iter().all(|r| (0..=32).all(|i| level(r.own(f64::from(i) / 32.0), r))) {
+    let level = |t: f64, r: &Rim| r.beyond(t).is_none_or(|b| b.0.dot(up).abs() < 1e-6) && r.bends(t).is_none_or(|b| b.1[0].abs() * size < 1e-6);
+    // Lines inside of it count only where they leave the surface that would be there without them.
+    let extra: Vec<Vec3> = inner.iter().flat_map(|c| (0..=32).map(|i| c.d0(c.a + (c.b - c.a) * f64::from(i) / 32.0))).collect();
+    if pts.iter().chain(&extra).all(|p| (*p - o).dot(up).abs() < 1e-7 * (1.0 + size)) && run.iter().all(|r| (0..=32).all(|i| level(r.own(f64::from(i) / 32.0), r))) {
         return profile_face(run, o, up);
     }
-    if smooth && let Some(f) = healed(run) { note("patch", &"the surface around it"); return Ok(f); }
+    if smooth && inner.is_empty() && let Some(f) = healed(run) { note("patch", &"the surface around it"); return Ok(f); }
     let chart = Chart::of(run, o, up, size)?;
     const N: usize = 96;
     let line: Vec<Vec2> = run.iter().enumerate().flat_map(|(k, r)| { let chart = &chart; (0..N).map(move |i| chart.at(run, k, r.own(i as f64 / N as f64))) }).collect();
@@ -275,7 +298,7 @@ fn patch(run: &[Rim], smooth: bool, full: f64) -> Res<Face> {
     let torn: Vec<bool> = (0..n).map(|k| {
         let (a, b) = (&run[(k + n - 1) % n], &run[k]);
         let (s, t) = (a.own(1.0), b.own(0.0));
-        let look = |r: &Rim, t: f64| if smooth { r.beyond(t).map(|x| x.1) } else { None };
+        let look = |r: &Rim, t: f64| r.beyond(t).map(|x| x.1);
         let way = |r: &Rim, t: f64| r.walk(t).map_or(Vec3::ZERO, |w| w.1);
         look(a, s).is_some_and(|n| n.dot(way(b, t)).abs() > 0.01) || look(b, t).is_some_and(|n| n.dot(way(a, s)).abs() > 0.01) || look(a, s).zip(look(b, t)).is_some_and(|(n, m)| n.cross(m).norm() > 0.01)
     }).collect();
@@ -284,6 +307,9 @@ fn patch(run: &[Rim], smooth: bool, full: f64) -> Res<Face> {
     let mut knots = [even(lo.x, hi.x), even(lo.y, hi.y)];
     let cell = |k: &[f64], x: f64| k[1..k.len() - 1].partition_point(|y| *y <= x);
     let mut best: Option<(f64, f64, Plate)> = None;
+    let mut first: Option<Plate> = None;
+    let (mut stuck, mut left) = (0, (0.0f64, 0.0f64));
+    let mut feet: Vec<Vec<Vec2>> = vec![vec![]; inner.len()];
     for step in 0..STEPS {
         let mut pins = vec![];
         for (k, r) in run.iter().enumerate() {
@@ -302,7 +328,7 @@ fn patch(run: &[Rim], smooth: bool, full: f64) -> Res<Face> {
                 let len = r.c.d1(t).1.norm() * (r.c.b - r.c.a) / size * 0.5 * (at[(i + 1).min(m)] - at[i.max(1) - 1]);
                 let at = chart.at(run, k, t);
                 let (p, d) = r.walk(t).because(WHAT)?;
-                let lean = if smooth { r.beyond(t) } else { None }.and_then(|(to, look)| {
+                let lean = r.beyond(t).and_then(|(to, look)| {
                     let a = chart.along(run, k, t)?;
                     let into = a.perp();
                     // Straight ahead in the plane of the chart, and what that is in space.
@@ -311,13 +337,30 @@ fn patch(run: &[Rim], smooth: bool, full: f64) -> Res<Face> {
                     let ease = |x: f64| { let x = (x / 0.15).min(1.0); x * x };
                     let firm = if torn[k] { ease(s) } else { 1.0 } * if torn[(k + 1) % n] { ease(1.0 - s) } else { 1.0 };
                     let wish = if n == 1 { 1.0 } else { ease(s) * ease(1.0 - s) };
-                    Some(Lean { to: into, n: look, want: to * (2.0 * full / (1.0 + c)) + d * ahead.dot(d), firm, wish })
+                    Some(Lean { to: into, n: look, want: to * (2.0 * full / (1.0 + c)) + d * ahead.dot(d), firm, wish, bend: r.bends(t).map(|(x, k)| (x, k.map(|k| k * size))) })
                 });
                 pins.push(Pin { at, p: (p - o) / size, len, lean });
             }
         }
+        // Lines inside: from above they lie where they are seen, else where the last patch comes nearest to them.
+        if let Some(b) = best.as_ref().map(|b| &b.2).or(first.as_ref()) { for (c, at) in inner.iter().zip(&mut feet) {
+            if at.is_empty() {
+                let grid: Vec<(Vec2, Vec3)> = (0..=24).flat_map(|i| (0..=24).map(move |j| Vec2::new(f64::from(i) / 24.0, f64::from(j) / 24.0))).map(|q| Vec2::new(lo.x + (hi.x - lo.x) * q.x, lo.y + (hi.y - lo.y) * q.y)).filter(|q| inside(*q)).map(|q| (q, b.d1(q)[0])).collect();
+                *at = (0..=PINS).map(|i| { let x = (c.d0(c.a + (c.b - c.a) * i as f64 / PINS as f64) - o) / size; grid.iter().min_by(|a, b| a.1.dist(x).total_cmp(&b.1.dist(x))).map_or(Vec2::ZERO, |g| g.0) }).collect();
+            }
+            for (i, q) in at.iter_mut().enumerate() {
+                let x = c.d0(c.a + (c.b - c.a) * i as f64 / PINS as f64);
+                *q = if let Chart::Seen(f, size) = &chart { let q = f.dir_to_local(x - f.origin()); Vec2::new(q.x, q.y) / *size } else { b.nearest((x - o) / size, *q, lo, hi) };
+            }
+        } }
+        for (c, at) in inner.iter().zip(&feet) { for (i, q) in at.iter().enumerate() {
+            let x = c.d0(c.a + (c.b - c.a) * i as f64 / PINS as f64);
+            pins.push(Pin { at: *q, p: (x - o) / size, len: c.length() / size / PINS as f64, lean: None });
+        } }
         let Some(p) = Plate::new(&pins, &inside, knots[0].clone(), knots[1].clone()) else { break };
-        let (mut off, mut turned) = (0.0f64, 0.0f64);
+        // The first one knows nothing of the lines inside.
+        if step == 0 && !inner.is_empty() { first = Some(p); continue; }
+        let (mut off, mut turned, mut jump) = (0.0f64, 0.0f64, 0.0f64);
         // Where it is off, as parts of what is allowed.
         let mut bad: Vec<(Vec2, f64)> = vec![];
         for (k, r) in run.iter().enumerate() {
@@ -331,14 +374,30 @@ fn patch(run: &[Rim], smooth: bool, full: f64) -> Res<Face> {
                 let [x, u, v] = p.d1(q);
                 let d = (x * size + o).dist(r.c.d0(t));
                 off = off.max(d);
-                let mut a = 0.0;
-                if smooth && let Some((_, look)) = r.beyond(t) && (!torn[k] || s > 0.2) && (!torn[(k + 1) % n] || s < 0.8) { a = u.cross(v).normalized().map_or(1.0, |n| if n.dot(look) < 0.0 { 1.0 } else { n.cross(look).norm() }); turned = turned.max(a); }
-                bad.push((q, (d / (FINE * size)).max(a / TURN)));
+                let (mut a, mut k2) = (0.0, 0.0);
+                if let Some((_, look)) = r.beyond(t) && (!torn[k] || s > 0.2) && (!torn[(k + 1) % n] || s < 0.8) { a = u.cross(v).normalized().map_or(1.0, |n| if n.dot(look) < 0.0 { 1.0 } else { n.cross(look).norm() }); turned = turned.max(a);
+                    if let Some(([out, _], [is, ..])) = r.bends(t) && let Some(k) = bends(&p.d2(q), look, out) {
+                        let is = is * size;
+                        k2 = (k - is).abs() / k.abs().max(is.abs()).max(0.05);
+                        jump = jump.max(k2);
+                    }
+                }
+                bad.push((q, (d / (FINE * size)).max(a / TURN).max(k2 / JUMP)));
             }
         }
-        note("plate", &(step, p.ku.len(), p.kv.len(), off, turned));
+        for (c, at) in inner.iter().zip(&feet) { for (i, w) in at.windows(2).enumerate() {
+            let x = (c.d0(c.a + (c.b - c.a) * (i as f64 + 0.5) / PINS as f64) - o) / size;
+            let q = p.nearest(x, w[0].lerp(w[1], 0.5), lo, hi);
+            let d = p.d1(q)[0].dist(x) * size;
+            off = off.max(d);
+            bad.push((q, d / (FINE * size)));
+        } }
+        note("plate", &(step, p.ku.len(), p.kv.len(), off, turned, jump));
         let worst = bad.iter().map(|b| b.1).fold(0.0, f64::max);
-        if best.as_ref().is_none_or(|b| worst < b.0) { best = Some((worst, off, p)); }
+        // Finer cells that hardly help will not help later either.
+        stuck = if best.as_ref().is_none_or(|b| worst < 0.85 * b.0) { 0 } else { stuck + 1 };
+        if best.as_ref().is_none_or(|b| worst < b.0) { best = Some((worst, off, p)); left = (turned, jump); }
+        if stuck > 3 { break; }
         // Finer cells where it matters.
         let mut done = worst <= 1.0;
         for (k, x) in knots.iter_mut().zip([|q: Vec2| q.x, |q: Vec2| q.y]) {
@@ -352,6 +411,9 @@ fn patch(run: &[Rim], smooth: bool, full: f64) -> Res<Face> {
     }
     let (_, off, p) = best.because(WHAT)?;
     if off > MOST.min(1e-4 * size).max(1e-6) { return Err(KernelError::failed("no smooth surface runs through all of these edges").hint("split the opening with a line or a surface, or patch it without smooth")); }
+    if left.0 > 1e-3 || left.1 > 0.01 {
+        cx.remark(if left.0 > 1e-3 { format!("the patch still leaves a face beside it at an angle of up to {}°", crate::fail::short(left.0.min(1.0).asin().to_degrees())) } else { format!("the bend of the patch still differs from that of a face beside it by up to {} %", crate::fail::short(100.0 * left.1)) }, "split the opening with a line or a surface, or ask for less at that edge");
+    }
     // It must not fold over.
     const G: usize = 40;
     let look = |i: usize, j: usize| { let q = Vec2::new(lo.x + (hi.x - lo.x) * i as f64 / G as f64, lo.y + (hi.y - lo.y) * j as f64 / G as f64); inside(q).then(|| { let [_, u, v] = p.d1(q); (u.cross(v).normalized(), u.cross(v).norm()) }) };
@@ -380,11 +442,11 @@ fn profile_face(run: &[Rim], o: Vec3, up: Vec3) -> Res<Face> {
 
 /// Surfaces over closed runs of `edges` of bodies and of `lines`, a body for each run. A `smooth` one goes over into the faces beside
 /// its edges without a kink; `full` says how far it bulges then, 1 being round.
-pub fn over(cx: &Ctx, edges: &[(&Body, &[usize])], lines: &[Path], smooth: bool, full: f64) -> Res<Vec<Body>> {
+pub fn over(cx: &Ctx, edges: &[(&Body, &[usize], Join)], lines: &[Path], inner: &[Path], full: f64) -> Res<Vec<Body>> {
     if !(full > 0.0) { return Err(KernelError::failed("the bulge has to be more than zero")); }
     guard(WHAT, || {
         let mut rims = vec![];
-        for (b, edges) in edges {
+        for (b, edges, join) in edges {
             let mut skins: Vec<Option<Arc<Skin>>> = vec![None; b.parts.faces.len()];
             for e in *edges {
                 let x = b.parts.edges.get(*e).because("internal error: no such edge")?;
@@ -393,20 +455,25 @@ pub fn over(cx: &Ctx, edges: &[(&Body, &[usize])], lines: &[Path], smooth: bool,
                 if let [s] = &x.sides[..] {
                     let skin = match &skins[s.face] { Some(s) => s.clone(), None => { let k = Arc::new(Skin::of(&b.parts.faces[s.face])?); skins[s.face] = Some(k.clone()); k } };
                     side = Some(Beside { skin, edge: x.edge.clone(), reversed: s.reversed });
-                } else if smooth { return Err(KernelError::failed(format!("two faces meet in the edge at {}, so it is not clear which one the patch should follow", say(c.d0(c.half())))).hint("choose open edges of a surface, or patch without smooth")); }
-                rims.push(Rim::new(c, side));
+                } else if *join > Join::Touch { return Err(KernelError::failed(format!("two faces meet in the edge at {}, so it is not clear which one the patch should follow", say(c.d0(c.half())))).hint("choose open edges of a surface, or patch without smooth")); }
+                let mut r = Rim::new(c, side);
+                r.join = if r.side.is_some() { *join } else { Join::Touch };
+                rims.push(r);
             }
         }
         for l in lines { rims.extend(crate::skin::curves(l)?.into_iter().map(|c| Rim::new(c, None))); }
         if rims.is_empty() { return Err(KernelError::failed("there is no open edge to fill")); }
-        let out = runs(rims)?.into_iter().map(|run| {
+        let within = inner.iter().map(crate::skin::curves).collect::<Res<Vec<_>>>()?.concat();
+        let runs = runs(rims)?;
+        if !within.is_empty() && runs.len() > 1 { return Err(KernelError::failed("it is not clear through which of the openings the lines inside run").hint("fill one opening at a time")); }
+        let out = runs.into_iter().map(|run| {
             let mut run: Vec<Rim> = run.into_iter().map(Rim::measured).collect();
             // The patch looks the way the faces beside it do: they walk along the edge the other way.
             let back: i32 = run.iter().filter_map(|r| r.side.as_ref().map(|s| if r.rev == s.reversed { 1 } else { -1 })).sum();
             let up = around(&run);
             let down = [up.z, -up.y, up.x].into_iter().find(|x| x.abs() > 1e-6 * up.norm()).is_some_and(|x| x < 0.0);
             if back > 0 || back == 0 && down { turn_back(&mut run); }
-            let f = patch(&run, smooth, full)?;
+            let f = patch(cx, &run, &within, full)?;
             let b = Body::made(compound([f.into_shape()])?, cx.feature);
             let bad = crate::ask::check(&b)?;
             if !bad.is_empty() || b.mass()?.area <= 0.0 { note("patch", &bad); return Err(KernelError::failed(WHAT)); }

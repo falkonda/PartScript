@@ -60,6 +60,27 @@ impl Axis {
     }
 }
 
+impl Axis {
+    /// The third derivatives of the same base functions as [`Axis::at`] gives.
+    pub fn third(&self, t: f64) -> [f64; MOST] {
+        let (p, k) = (self.p, &self.knots[..]);
+        let mut f = [0.0; MOST];
+        if p < 3 { return f; }
+        let i = p + self.at(t, None).first;
+        f[0] = 1.0;
+        for j in 1..=p {
+            let over = self.over(i, j);
+            let mut left = 0.0;
+            for r in 0..j {
+                let x = f[r] * over[r];
+                if j + 3 <= p { f[r] = left + (k[i + 1 + r] - t) * x; left = (t - k[i + 1 - j + r]) * x; } else { f[r] = left - j as f64 * x; left = j as f64 * x; }
+            }
+            f[j] = left;
+        }
+        f
+    }
+}
+
 /// Poles times weight, and the weight, row by row along `v`.
 #[derive(Debug)]
 pub struct Fast { u: Axis, v: Axis, across: usize, poles: Vec<[f64; 4]>, rational: bool }

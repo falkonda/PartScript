@@ -360,15 +360,43 @@ impl Kernel for Recorder {
             Ok(s)
         })
     }
-    fn patch(&self, cx: &Ctx, edges: &[(&Solid, &[usize])], lines: &[Path], smooth: bool, full: f64) -> KResult<Vec<Solid>> {
+    fn patch(&self, cx: &Ctx, edges: &[(&Solid, &[usize], Join)], lines: &[Path], inner: &[Path], full: f64) -> KResult<Vec<Solid>> {
         self.op(cx, || {
-            let x = lines.iter().map(|l| Aabb3::from_points(along(l))).chain(edges.iter().flat_map(|(b, e)| e.iter().map(|i| b.edges[*i].bounds))).fold(Aabb3::EMPTY, Aabb3::union);
-            let what = (edges.iter().map(|e| e.1).collect::<Vec<_>>(), lines, smooth, full);
+            let x = lines.iter().map(|l| Aabb3::from_points(along(l))).chain(edges.iter().flat_map(|(b, e, _)| e.iter().map(|i| b.edges[*i].bounds))).fold(Aabb3::EMPTY, Aabb3::union);
+            let what = (edges.iter().map(|e| (e.1, e.2)).collect::<Vec<_>>(), lines, inner, full);
             let mut s = sheet(cx, "patch", &what, x);
             s.log = log(cx, "patch", &what, &edges.iter().map(|e| e.0).collect::<Vec<_>>());
             Ok(vec![s])
         })
     }
+    fn net(&self, cx: &Ctx, across: &[Rail<'_, Solid>], along: &[Rail<'_, Solid>]) -> KResult<Solid> {
+        self.op(cx, || {
+            let (mut x, mut from) = (Aabb3::EMPTY, vec![]);
+            let mut what = vec![];
+            for r in across.iter().chain(along) {
+                let line = match r.line {
+                    Line::Edges(b, e) => { x = e.iter().map(|i| b.edges[*i].bounds).fold(x, Aabb3::union); from.push(b); format!("{e:?}") }
+                    Line::Path(p) => { x = x.union(Aabb3::from_points(self::along(p))); format!("{p:?}") }
+                };
+                what.push((line, r.join, r.full, what.len() < across.len()));
+            }
+            let mut s = sheet(cx, "blend", &what, x);
+            s.log = log(cx, "blend", &what, &from);
+            Ok(s)
+        })
+    }
+    fn fit(&self, cx: &Ctx, b: &Solid, e: &[usize], to: &Rail<'_, Solid>, reach: f64) -> KResult<Solid> {
+        self.op(cx, || {
+            let (line, x) = match to.line { Line::Edges(o, e) => (format!("{} {e:?}", o.log), e.iter().map(|i| o.edges[*i].bounds).fold(Aabb3::EMPTY, Aabb3::union)), Line::Path(p) => (format!("{p:?}"), Aabb3::from_points(along(p))) };
+            let mut s = b.clone();
+            s.bounds = s.bounds.union(x);
+            s.log = log(cx, "match", (e, line, to.join, to.full, reach), &[b]);
+            Ok(s)
+        })
+    }
+    fn untrim(&self, cx: &Ctx, b: &Solid, e: Option<&[usize]>) -> KResult<Solid> { self.op(cx, || { let mut s = b.clone(); s.log = log(cx, "untrim", e, &[b]); Ok(s) }) }
+    fn seam(&self, _: &Solid, _: usize) -> KResult<Seam> { Ok(Seam { gap: 0.0, angle: 0.0, jump: 0.0, at: [Vec3::ZERO; 3], spots: vec![] }) }
+    fn between(&self, a: &Solid, edge: usize, _: &Solid, _: &[usize]) -> KResult<Seam> { self.seam(a, edge) }
     fn ruled(&self, cx: &Ctx, b: &Solid, e: &[usize], along: Option<Vec3>, d: f64, angle: f64, other: bool) -> KResult<Vec<Solid>> {
         self.op(cx, || {
             let x = e.iter().map(|i| b.edges[*i].bounds).fold(Aabb3::EMPTY, Aabb3::union).inflate(d);
@@ -688,6 +716,8 @@ impl Kernel for Recorder {
     fn faces(&self, body: &Solid) -> KResult<Vec<FaceInfo>> { Ok(body.faces.clone()) }
     fn edges(&self, body: &Solid) -> KResult<Vec<EdgeInfo>> { Ok(body.edges.clone()) }
     fn mass(&self, body: &Solid) -> KResult<Mass> { Ok(Mass { volume: body.volume, area: body.faces.iter().map(|f| f.area).sum(), center: body.bounds.center() }) }
+    /// Those of its box.
+    fn squares(&self, body: &Solid) -> KResult<[f64; 6]> { let s = body.bounds.max - body.bounds.min; Ok([s.x, s.y, s.z].map(|a| body.volume * a * a / 12.0).into_iter().chain([0.0; 3]).collect::<Vec<_>>().try_into().unwrap()) }
     fn bounds(&self, body: &Solid) -> KResult<Aabb3> { Ok(body.bounds) }
     fn distance(&self, cx: &Ctx, a: &Solid, b: &Solid) -> KResult<f64> {
         self.op(cx, || {

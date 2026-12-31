@@ -493,6 +493,20 @@ fn tagged(cx: &Ctx, x: &Body, strips: &[&Surf]) -> Body {
 /// What has to be added at a run of edges, or taken away there, with the whole wedge that it was cut from and its strip.
 const OPEN: &str = "nothing stops the strip";
 
+/// Whether a strip ends beside its faces on both sides, all along the edge. Such a ball is larger than the whole place: it touches
+/// nothing, and would eat what lies around.
+fn adrift(b: &Body, r: &Run, tips: [Vec2; 2]) -> Res<bool> {
+    let mut seats = [0, 1].map(|k| r.faces[k].iter().map(|f| Seat::of(b.face(*f)?)).collect::<Res<Vec<_>>>());
+    for t in [0.5, 0.25, 0.75, 0.05, 0.95] {
+        let g = r.line.frame(r.from + (r.to - r.from) * t).because(WHAT)?;
+        for k in 0..2 {
+            let q = g.to_world(Vec3::new(tips[k].x, tips[k].y, 0.0));
+            match &mut seats[k] { Ok(l) => if l.iter_mut().any(|s| s.holds(q)) { return Ok(false); }, Err(e) => return Err(e.clone()) }
+        }
+    }
+    Ok(true)
+}
+
 /// A little longer than the edge first, and as long as the body where nothing stops it before.
 fn tool(cx: &Ctx, b: &Body, r: &Run) -> Res<(Vec<Body>, Body, Surf)> {
     let first = tool_of(cx, b, r, None);
@@ -553,6 +567,7 @@ fn tool_of(cx: &Ctx, b: &Body, r: &Run, long: Option<f64>) -> Res<(Vec<Body>, Bo
         if rims.iter().all(Option::is_none) { break; }
         (tips, on, outline) = wedge(p, &s, r.cut, r.concave, [0, 1].map(|k| rims[k].as_ref().map(|w| w.0)))?;
     } }
+    if matches!(r.cut, Cut::Round(_)) && rims.iter().all(Option::is_none) && adrift(b, r, tips)? { return no("the ball stands beside the body on both sides"); }
     let size = tips[0].dist(p).max(tips[1].dist(p));
     // as long as the edge, and longer where it may run on
     let ring = if let Way::Ring { r, .. } = r.line { Some(r) } else { None };
