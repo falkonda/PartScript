@@ -7,7 +7,7 @@ use crate::fail::{Explain, Res, note};
 use crate::geom::{Curve, CurveKind, Surf, SurfKind, at, coord, gauss};
 use crate::spline::{Base, Fast};
 use crate::worked::Worked;
-use kern_math::{Aabb3, Point2, Transform, Vec3};
+use kern_math::{Aabb3, Point2, Transform, Vec2, Vec3};
 use kern_script::kernel::{Bend, EdgeInfo, EdgeKind, FaceInfo, FaceKind, KernelError, Mass, Origin};
 use occt_classify::brep_class::FaceClassifier;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 pub struct Info {
     pub faces: Vec<FaceInfo>,
@@ -162,13 +163,13 @@ impl<'a> Strips<'a> {
 }
 
 /// A face with everything needed to measure it.
-pub struct Skin { pub surf: Surf, pub turned: bool, face: Face, passes: Vec<Pass>, uv: [f64; 4], rect: bool }
+pub struct Skin { pub surf: Surf, pub turned: bool, face: Face, passes: Vec<Pass>, uv: [f64; 4], rect: bool, seeds: OnceLock<Vec<(Point2, Vec3)>> }
 
 impl Skin {
     pub fn of(face: &Face) -> Res<Self> {
         let surf = Surf::of(face)?;
         let turned = face.orientation() == Orientation::Reversed;
-        let mut s = Self { surf, turned, face: face.oriented(Orientation::Forward), passes: vec![], uv: [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY], rect: true };
+        let mut s = Self { surf, turned, face: face.oriented(Orientation::Forward), passes: vec![], uv: [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY], rect: true, seeds: OnceLock::new() };
         if matches!(s.surf.kind, SurfKind::Plane) { return Ok(s); }
         let mut ex = occt_topo::Explorer::find(s.face.as_shape(), ShapeEnum::Edge);
         while ex.more() {
@@ -217,6 +218,19 @@ impl Skin {
     /// Middle of the parameters of a curved face.
     pub fn uv(&self) -> [f64; 4] { self.uv }
     pub fn middle(&self) -> Point2 { let [a, b, c, d] = self.uv; Point2::new(0.5 * (a + b), 0.5 * (c + d)) }
+
+    /// Parameters of the point of the face's surface that is nearest to `p`. A free-form one may have several that a search could end at,
+    /// so it begins at the nearest ones of many.
+    pub fn foot(&self, p: Vec3) -> Vec2 {
+        if !matches!(self.surf.kind, SurfKind::Other) { return crate::grow::place(&self.surf, p, Vec2::ZERO); }
+        let mut near: [(f64, Point2); 3] = [(f64::INFINITY, self.middle()); 3];
+        for (q, x) in self.seeds.get_or_init(|| self.spots()) {
+            let d = x.dist(p);
+            if d < near[2].0 { near[2] = (d, *q); near.sort_by(|a, b| a.0.total_cmp(&b.0)); }
+        }
+        let feet = near.map(|(_, q)| { let w = crate::grow::place(&self.surf, p, Vec2::new(q.x, q.y)); (self.surf.d0(w.x, w.y).dist(p), w) });
+        feet.into_iter().filter(|f| f.0.is_finite()).min_by(|a, b| a.0.total_cmp(&b.0)).map_or(Vec2::new(near[0].1.x, near[0].1.y), |f| f.1)
+    }
 
     /// Points all over a free-form face, a few in every piece.
     pub fn spots(&self) -> Vec<(Point2, Vec3)> {
@@ -811,7 +825,7 @@ mod tests {
             let face = occt_topo::Builder.make_face(Some(std::sync::Arc::new(OSurface::BSpline(s))), 1e-7);
             let (c, d, r) = (4.3, 5.1, 3.7);
             let ring = Circle2d::new(&Ax2d::new(Pnt2d::new(c, d), Dir2d::new(1.0, 0.0).unwrap()), r, true).unwrap();
-            let skin = Skin { surf: Surf::of(&face).unwrap(), turned: false, face, passes: vec![Pass { pc: std::sync::Arc::new(Curve2d::Circle(ring)), a: 0.0, b: TAU, reversed: false }], uv: [c - r, c + r, d - r, d + r], rect: false };
+            let skin = Skin { surf: Surf::of(&face).unwrap(), turned: false, face, passes: vec![Pass { pc: std::sync::Arc::new(Curve2d::Circle(ring)), a: 0.0, b: TAU, reversed: false }], uv: [c - r, c + r, d - r, d + r], rect: false, seeds: OnceLock::new() };
             assert!(Strips::new(&skin, skin.surf.fast().unwrap(), d - r, 2 * p + 1).is_some());
             let (got, a) = (skin.sum(Vec3::ZERO, false), r * r * std::f64::consts::PI);
             let flux = -c * d * a;
