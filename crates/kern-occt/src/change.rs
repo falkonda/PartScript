@@ -3,7 +3,8 @@ use crate::body::{Body, all};
 use crate::boolean::{History, trace};
 use crate::fail::{Explain, Res, guard, note};
 use crate::geom::ovec;
-use crate::grow;
+use crate::grow::{self, push::Pushed};
+use crate::heal::New;
 use crate::measure::onwards;
 use crate::merge::merge;
 use crate::swell::{self, Stop};
@@ -451,7 +452,7 @@ pub fn draft(cx: &Ctx, b: &Body, faces: &[usize], neutral: &Frame, angle: f64) -
 pub fn remove(cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> {
     if b.sheet { return crate::skin::take(cx, b, &(0..b.parts.faces.len()).filter(|i| !faces.contains(i)).collect::<Vec<_>>()); }
     let what = "the faces around cannot close the gap";
-    let v = guard(what, || crate::heal::heal(cx, b, faces, &[]))?;
+    let v = guard(what, || crate::heal::heal(cx, b, faces, &[], None))?;
     let size = b.bounds()?.size().norm();
     v.into_iter().map(|n| sound(b, n, Grows::Unsure, 10.0 * size).map_err(|e| { note("remove", &e); KernelError::failed(what) })).collect()
 }
@@ -461,14 +462,44 @@ pub fn replace(cx: &Ctx, b: &Body, faces: &[usize], by: &By<'_, Body>) -> Res<Ve
     firm(b)?;
     let what = "the new face and the faces around do not close the body";
     let new = match by {
-        By::Faces(o, i) => i.iter().map(|i| o.face(*i).cloned()).collect::<Res<Vec<_>>>()?,
-        By::Plane(f) => vec![crate::heal::flat(f.origin(), f.z())?],
+        By::Faces(o, i) => i.iter().map(|i| Ok(New { face: o.face(*i)?.clone(), like: None })).collect::<Res<Vec<_>>>()?,
+        By::Plane(f) => vec![New { face: crate::heal::flat(f.origin(), f.z())?, like: None }],
     };
     if new.is_empty() { return Err(KernelError::failed("no face is given to take their place")); }
     let gap = |e: KernelError| if e.message == crate::heal::WHAT { KernelError::failed(what).hint("the new face has to reach past the faces around the old one") } else { e };
-    let v = guard(what, || crate::heal::heal(cx, b, faces, &new)).map_err(gap)?;
+    let v = guard(what, || crate::heal::heal(cx, b, faces, &new, None)).map_err(gap)?;
     let size = b.bounds()?.size().norm();
     v.into_iter().map(|n| sound(b, n, Grows::Unsure, 10.0 * size).map_err(|e| { note("replace", &e); KernelError::failed(what) })).collect()
+}
+
+/// Some faces moved by `d` along their normals, outwards if positive. Those around them grow or shrink until they meet them again, and
+/// rounds between a moved face and one that stays go along.
+pub fn push(cx: &Ctx, b: &Body, faces: &[usize], d: f64) -> Res<Vec<Body>> {
+    firm(b)?;
+    if faces.is_empty() || d == 0.0 { return Ok(vec![b.clone()]); }
+    let what = "the faces cannot be moved that far";
+    let (grows, size) = (if d > 0.0 { Grows::Yes } else { Grows::No }, b.bounds()?.size().norm());
+    let one = |d: f64| -> Res<Vec<Body>> {
+        let p = guard(what, || Pushed::of(b, faces, d))?;
+        let fits = |n: Body| sound(b, n, grows, 10.0 * size + 1e3 * d.abs()).map_err(|e| { note("push", &e); KernelError::failed(what) });
+        guard(what, || p.body(b, cx.feature)).and_then(fits).map(|b| vec![b]).or_else(|e| {
+            note("push", &e.message);
+            // Where faces meet others than before, space is cut anew.
+            let gone: Vec<usize> = p.stirred().iter().enumerate().filter(|x| *x.1).map(|x| x.0).collect();
+            let v = guard(what, || crate::heal::heal(cx, b, &gone, &p.news()?, Some(d > 0.0))).map_err(|n| if n.kind == ErrorKind::Cancelled { n } else { note("push anew", &n.message); e.clone() })?;
+            let m = |v: &[Body]| v.iter().map(|b| b.mass().map(|m| m.volume)).sum::<Res<f64>>();
+            let (old, new) = (b.mass()?.volume, m(&v)?);
+            if (new - old) * d <= 0.0 { return Err(e); }
+            v.into_iter().map(|n| sound(b, n, Grows::Unsure, 10.0 * size + 1e3 * d.abs()).map_err(|x| { note("push anew", &x); e.clone() })).collect()
+        })
+    };
+    let (first, spare) = Spare::after(|| one(d));
+    first.or_else(|e| {
+        if e.kind == ErrorKind::Cancelled { return Err(e); }
+        let most = below(d.abs() * spare.largest(cx, |k| one(k * d).is_ok())?.unwrap_or(0.0));
+        let e = KernelError { message: format!("moving by {} does not fit this body: {}", crate::fail::short(d), e.message), ..e };
+        Err(if most > 0.0 { e.hint(format!("use {} at most", crate::fail::short(most.copysign(d)))) } else { e })
+    })
 }
 
 #[cfg(test)]

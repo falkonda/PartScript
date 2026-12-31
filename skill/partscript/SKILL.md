@@ -130,7 +130,7 @@ and `.fillet(1,Z,to=4)` goes evenly from 1 at the lower (left, front) end of the
 another side with `on=bottom`, starting where it meets the body, and right through without
 `depth`; `wide` is the diameter at the surface; `at` is one point or a list in model coordinates.
 `.hole("M4",head="socket")` (or `"flat"`) fits that screw and its head.
-`.shell(t,open faces)` `.offset(d)` `.section(normal,pos)`,
+`.shell(t,open faces)` `.offset(d)` `.offset(d,faces)` moves only those, `.section(normal,pos)`,
 `low,high=b.split(normal,pos)` cuts in two. `.draft(deg,faces)`, without faces all
 upright ones, keeps the size at z=0 and narrows upwards; holes widen. `.remove(faces)` takes a hole, boss
 or round away and closes the gap. `b.replace(c.faces(bottom),top)` lets the top of `b` end at that face.

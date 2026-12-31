@@ -87,6 +87,8 @@ pub enum Op {
     Draft { sel: Option<Sel<Ids>>, neutral: Frame, angle: f64 },
     /// Takes faces away, and those around them close the gap.
     Remove(Sel<Ids>),
+    /// Moves faces along their normals.
+    Push { sel: Sel<Ids>, d: f64 },
     /// A surface that goes on by so much beyond these open edges, or beyond all of them. Inputs: body, its topology.
     Extend { sel: Option<Sel<Ids>>, d: f64 },
     /// These faces alone, as surfaces.
@@ -200,6 +202,7 @@ impl Op {
             Op::Fillet { sel, r, smooth } => { h.u64(if *smooth { 116 } else { 16 }).f64(*r); sel.feed(h); }
             Op::Chamfer { sel, d1, d2, on } => { h.u64(17).f64(*d1).f64(*d2); sel.feed(h); h.u64(u64::from(on.is_some())); on.iter().for_each(|s| s.feed(h)); }
             Op::Remove(sel) => { h.u64(118); sel.feed(h); }
+            Op::Push { sel, d } => { h.u64(132).f64(*d); sel.feed(h); }
             Op::Take(sel) => { h.u64(127); sel.feed(h); }
             Op::Side { by, above } => { h.u64(128).u64(u64::from(*above)); by.feed(h); }
             Op::Extend { sel, d } => { h.u64(129).f64(*d).u64(u64::from(sel.is_some())); sel.iter().for_each(|s| s.feed(h)); }
@@ -268,6 +271,7 @@ impl Op {
             Op::Shell { .. } => "shell",
             Op::Draft { .. } => "draft",
             Op::Remove(_) => "remove",
+            Op::Push { .. } => "offset",
             Op::Replace { .. } => "replace",
             Op::Hole(_) => "hole",
             Op::Topo => "faces and edges",
@@ -292,7 +296,7 @@ impl Op {
 
     /// The first input is a body whose features live on in the result.
     fn keeps_first(&self) -> bool {
-        matches!(self, Op::Offset(_) | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
+        matches!(self, Op::Offset(_) | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
     }
 }
 

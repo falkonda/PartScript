@@ -504,6 +504,7 @@ impl<K: Kernel> Eval<'_, K> {
         if name == "offset" {
             let d = self.num_or(line, b, "d", 0.0)?;
             if !is_length(d.abs()) { return err(line, "the offset is zero or too large", "give a distance in mm; negative shrinks"); }
+            if self.selection(line, b)?.is_some() { return err(line, "a 2D shape moves all of its sides", "extrude it first and move the faces of the body: b.offset(2,right)"); }
             for (p, l) in all.iter().zip(&loops) { for (outer, holes) in flat::regions(bad(line, trim::offset(l, d))?) { keep(p.frame, outer, holes); } }
             if parts.is_empty() { return err(line, format!("nothing is left of the 2D shape: it is nowhere wider than {}", num(-2.0 * d)), "pull it in by less"); }
         } else {
@@ -1491,7 +1492,9 @@ impl<K: Kernel> Eval<'_, K> {
             "offset" => {
                 let d = self.num_or(line, b, "d", 0.0)?;
                 if !is_length(d.abs()) { return err(line, "the offset is zero or too large", "give a distance in mm; negative shrinks"); }
-                Ok(Value::Body(self.push(line, Op::Offset(d), vec![n])?))
+                let Some(s) = self.selection(line, b)? else { return Ok(Value::Body(self.push(line, Op::Offset(d), vec![n])?)) };
+                let (topo, sel) = self.resolve(line, &s, n, What::Faces, &text)?;
+                Ok(Value::Body(self.push_text(line, Op::Push { sel, d }, vec![n, topo], text)?))
             }
             "extend" => {
                 let d = self.num_or(line, b, "d", 0.0)?;

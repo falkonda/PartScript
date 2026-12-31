@@ -29,12 +29,13 @@ pub const WHAT: &str = "the faces around cannot close the gap";
 
 /// A surface that goes on beyond a face, with the side the material is on: `turned` as for a face.
 struct Sheet { surf: Surf, turned: bool, raw: HSurface, /// The face it goes on from; none for a new one.
-    of: Option<usize> }
+    of: Option<usize>, /// The old face a new one stands for.
+    like: Option<usize> }
 
 impl Sheet {
     fn of(f: &Face, of: Option<usize>) -> Res<Self> {
         let raw = bt::surface_transformed(f).ok().flatten().because("a face has no surface")?;
-        Ok(Self { surf: Surf::of(f)?, turned: f.as_shape().orientation() == Orientation::Reversed, raw, of })
+        Ok(Self { surf: Surf::of(f)?, turned: f.as_shape().orientation() == Orientation::Reversed, raw, of, like: None })
     }
 
     /// As far as it goes, or as far as the box needs.
@@ -140,8 +141,12 @@ impl History for Split<'_> {
     fn deleted(&mut self, s: &Shape) -> bool { self.gf.is_deleted(s) }
 }
 
-/// The body without the faces `gone`. `new` are surfaces that may take their place.
-pub fn heal(cx: &Ctx, b: &Body, gone: &[usize], new: &[Face]) -> Res<Vec<Body>> {
+/// A surface that takes the place of faces. It looks the way they did, or as the one that it is `like`, whose name it takes over.
+pub struct New { pub face: Face, pub like: Option<usize> }
+
+/// The body without the faces `gone`. `new` are surfaces that may take their place. With `grows` nothing that was full becomes empty, or
+/// the other way round.
+pub fn heal(cx: &Ctx, b: &Body, gone: &[usize], new: &[New], grows: Option<bool>) -> Res<Vec<Body>> {
     let n = b.parts.faces.len();
     let mut off = vec![false; n];
     for i in gone { *off.get_mut(*i).because("internal error: no such face")? = true; }
@@ -160,7 +165,12 @@ pub fn heal(cx: &Ctx, b: &Body, gone: &[usize], new: &[Face]) -> Res<Vec<Body>> 
     // a new face looks the way the old ones did
     let old: Vec<(Vec3, Vec3)> = if new.is_empty() { vec![] } else { gone.iter().filter_map(|i| { let f = b.face(*i).ok()?; let (p, _, n) = middle(f)?; Some((p, if f.as_shape().orientation() == Orientation::Reversed { -n } else { n })) }).collect() };
     for f in new {
-        let mut s = Sheet::of(f, None)?;
+        let mut s = Sheet::of(&f.face, None)?;
+        if let Some(i) = f.like {
+            (s.like, s.turned) = (Some(i), b.face(i)?.as_shape().orientation() == Orientation::Reversed);
+            if !sheets.iter().any(|t| t.of.is_none() && t.surf.same(&s.surf) && t.surf.faces_like(&s.surf, t.turned != s.turned)) { sheets.push(s); }
+            continue;
+        }
         let along: f64 = old.iter().filter_map(|(p, n)| Some(s.out(*p, Vec2::ZERO)?.dot(*n))).sum();
         if along.abs() < 1e-6 { return Err(KernelError::failed("the new face stands upright on the old one").hint("choose a face that looks roughly the same way")); }
         if along < 0.0 { s.turned = !s.turned; }
@@ -175,13 +185,17 @@ pub fn heal(cx: &Ctx, b: &Body, gone: &[usize], new: &[Face]) -> Res<Vec<Body>> 
     for keep in if new.is_empty() { &[true][..] } else { &[true, false] } {
         for room in [0.1 * small + 1e-3 * large, 2.0 * small + 1e-3 * large, 1.5 * large, 8.0 * large] {
             if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
-            match within(cx, b, &off, &sheets, &near.inflate(room), *keep) { Ok(v) => return Ok(v), Err(e) => { note("heal", &(keep, room, &e.message)); if *keep { last = Some(e); } } }
+            // where faces only moved, nothing but what lies beside them may be swallowed
+            let keep: Vec<bool> = (0..n).map(|i| *keep || new.iter().any(|s| s.like.is_some()) && !around.contains(&i)).collect();
+            match within(cx, b, &off, &sheets, &near.inflate(room), &keep, grows) { Ok(v) => return Ok(v), Err(e) => { note("heal", &(all_kept(&keep), room, &e.message)); if all_kept(&keep) { last = Some(e); } } }
         }
     }
     Err(last.unwrap_or_else(|| KernelError::failed(WHAT)))
 }
 
-fn within(cx: &Ctx, b: &Body, off: &[bool], sheets: &[Sheet], room: &Aabb3, keep: bool) -> Res<Vec<Body>> {
+fn all_kept(keep: &[bool]) -> bool { keep.iter().all(|k| *k) }
+
+fn within(cx: &Ctx, b: &Body, off: &[bool], sheets: &[Sheet], room: &Aabb3, keep: &[bool], grows: Option<bool>) -> Res<Vec<Body>> {
     let n = b.parts.faces.len();
     let wide: Vec<Face> = sheets.iter().map(|s| s.face(room).because("a face around the gap cannot go on")).collect::<Res<_>>()?;
     let mut gf = Splitter::new();
@@ -245,7 +259,7 @@ fn within(cx: &Ctx, b: &Body, off: &[bool], sheets: &[Sheet], room: &Aabb3, keep
         let (s, t) = (cells.len(), cells.len() + 1);
         let mut net = Net::new(cells.len() + 2);
         net.add(0, t, NEVER);
-        for (c, m) in cells.iter().enumerate().skip(1) { if was[c] { net.add(s, c, *m); } else { net.add(c, t, *m); } }
+        for (c, m) in cells.iter().enumerate().skip(1) { if was[c] { net.add(s, c, if grows == Some(true) { NEVER } else { *m }); } else { net.add(c, t, if grows == Some(false) { NEVER } else { *m }); } }
         for p in &list {
             if !p.may.behind { net.add(p.behind, p.before, NEVER); }
             if !p.may.before { net.add(p.before, p.behind, NEVER); }
@@ -254,8 +268,8 @@ fn within(cx: &Ctx, b: &Body, off: &[bool], sheets: &[Sheet], room: &Aabb3, keep
         let full = net.full(s, t);
         if full[t] || full[0] { return Err(KernelError::failed(WHAT)); }
         let on: Vec<&Piece> = list.iter().filter(|p| full[p.behind] != full[p.before]).collect();
-        let lost: Vec<usize> = (0..n).filter(|i| !off[*i] && !on.iter().any(|p| p.area_of.contains(i))).collect();
-        if keep && !lost.is_empty() {
+        let lost: Vec<usize> = (0..n).filter(|i| keep[*i] && !off[*i] && !on.iter().any(|p| p.area_of.contains(i))).collect();
+        if !lost.is_empty() {
             let more: Vec<usize> = lost.iter().filter_map(|i| (0..list.len()).filter(|k| list[*k].area_of.contains(i) && !held.contains(k)).max_by(|x, y| { let a = |k: &usize| Body::made(list[*k].face.clone(), 0).mass().map_or(0.0, |m| m.area); a(x).total_cmp(&a(y)) })).collect();
             if more.is_empty() { return Err(KernelError::failed("a face beside the gap would vanish").hint("take it away as well, or choose other faces")); }
             held.extend(more);
@@ -294,7 +308,7 @@ fn build(cx: &Ctx, b: &Body, gf: &Splitter, wide: &[Face], sheets: &[Sheet], on:
     if bs.has_errors() { note("heal build", bs.report()); return Err(KernelError::failed(WHAT)); }
     let mut more: Vec<(Shape, Vec<Shape>)> = vec![];
     for (k, s) in sheets.iter().enumerate() {
-        let Some(i) = s.of else { continue };
+        let Some(i) = s.of.or(s.like) else { continue };
         let _ = &wide[k];
         more.push((b.parts.faces[i].as_shape().clone(), on.iter().filter(|p| p.sheets.contains(&k) && p.area_of.is_empty()).map(|p| face(p)).collect()));
     }

@@ -56,8 +56,8 @@ fn tilt(f: &mut F, neutral: &Frame, angle: f64) -> Res<()> {
     Ok(())
 }
 
-/// Two faces that are no neighbours but touch.
-fn touching(old: &Body, new: &Body, m: &Moved) -> Res<Option<String>> {
+/// Two faces that are no neighbours but touch, one of them in `near`.
+pub fn touching(old: &Body, new: &Body, m: &Moved, near: &[bool]) -> Res<Option<String>> {
     let (info, at) = (new.faces()?, new.parts.face_index());
     let place: Vec<Option<usize>> = m.faces.iter().map(|f| at.get(f.as_ref()?.as_shape())).collect();
     let corners: Vec<_> = new.parts.faces.iter().map(|f| all(f.as_shape(), ShapeEnum::Vertex)).collect();
@@ -69,7 +69,7 @@ fn touching(old: &Body, new: &Body, m: &Moved) -> Res<Option<String>> {
     for i in 0..place.len() {
         for j in 0..i {
             let (Some(p), Some(q)) = (place[i], place[j]) else { continue };
-            if !(m.net.f[i].tilted || m.net.f[j].tilted) || !info[p].bounds.intersects(&info[q].bounds) { continue; }
+            if !(near[i] || near[j]) || !info[p].bounds.intersects(&info[q].bounds) { continue; }
             if corners[p].iter().any(|v| corners[q].iter().any(|w| v.is_same(w))) { continue; }
             if gap(new, p, q).is_some_and(|d| d < TOUCH) && gap(old, i, j).is_none_or(|d| d > TOUCH) {
                 let (a, b) = (&info[p].bounds, &info[q].bounds);
@@ -90,5 +90,5 @@ pub fn draft(cx: &Ctx, b: &Body, faces: &[usize], neutral: &Frame, angle: f64) -
     }
     let m = Moved::of(b, net).map_err(stopped)?;
     let new = m.body(b, Some(cx.feature))?;
-    match touching(b, &new, &m)? { Some(p) => Err(KernelError::failed(format!("faces would run into each other near {p}"))), None => Ok(new) }
+    match touching(b, &new, &m, &m.net.f.iter().map(|f| f.tilted).collect::<Vec<_>>())? { Some(p) => Err(KernelError::failed(format!("faces would run into each other near {p}"))), None => Ok(new) }
 }
