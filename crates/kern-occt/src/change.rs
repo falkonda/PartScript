@@ -404,17 +404,19 @@ pub fn chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)]) -> Res<Body> {
         return Ok(b.clone());
     }
     let (v, grows) = corners(b, edges.iter().map(|e| e.0), "cut")?;
-    let mut edges: Vec<(usize, Chamfer)> = followed(b, &v, |i| edges.iter().find(|e| e.0 == i).map(|e| e.1), |c, faces| Chamfer { face: c.face.map(|f| faces.iter().find(|x| x.0 == f).map_or(f, |x| x.1)), ..c })?;
+    let edges: Vec<(usize, Chamfer)> = followed(b, &v, |i| edges.iter().find(|e| e.0 == i).map(|e| e.1), |c, faces| Chamfer { face: c.face.map(|f| faces.iter().find(|x| x.0 == f).map_or(f, |x| x.1)), ..c })?;
+    let cuts = edges.iter().map(|(i, c)| Ok((*i, bevel(b, *i, c)?))).collect::<Res<Vec<_>>>()?;
+    let port = |e: &[usize]| try_chamfer(cx, b, &edges.iter().filter(|x| e.contains(&x.0)).copied().collect::<Vec<_>>(), 1.0, Grows::Unsure).ok();
+    if crate::over::turning(b, &cuts) && let Some(b) = past(cx, b, &cuts, &v, grows, &|e| port(e).filter(|_| !crate::over::turning(b, &cuts.iter().filter(|c| e.contains(&c.0)).copied().collect::<Vec<_>>())))? { return Ok(b); }
     let (first, mut spare) = Spare::after(|| try_chamfer(cx, b, &edges, 1.0, grows));
     if let Ok(b) = first { return Ok(b); }
     if edges.len() > v.len() {
-        edges.retain(|e| v.contains(&e.0));
+        let edges: Vec<(usize, Chamfer)> = edges.iter().filter(|e| v.contains(&e.0)).copied().collect();
         let (second, s) = Spare::after(|| try_chamfer(cx, b, &edges, 1.0, grows));
         if let Ok(b) = second { return Ok(b); }
         spare = s;
     }
-    let cuts = edges.iter().map(|(i, c)| Ok((*i, bevel(b, *i, c)?))).collect::<Res<Vec<_>>>()?;
-    if let Some(b) = past(cx, b, &cuts, &v, grows, &|e| try_chamfer(cx, b, &edges.iter().filter(|x| e.contains(&x.0)).copied().collect::<Vec<_>>(), 1.0, Grows::Unsure).ok())? { return Ok(b); }
+    if let Some(b) = past(cx, b, &cuts, &v, grows, &port)? { return Ok(b); }
     let top = edges.iter().map(|e| e.1.d1.max(e.1.d2)).fold(0.0, f64::max);
     let alone = |i: usize| edges.iter().find(|e| e.0 == i).is_some_and(|e| try_chamfer(cx, b, &[*e], 0.1, Grows::Unsure).is_ok());
     Err(no_fit(cx, b, &v, top, &spare, &CHAMFER, |k| try_chamfer(cx, b, &edges, k, grows).is_ok(), alone)?)

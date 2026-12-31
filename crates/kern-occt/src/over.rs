@@ -30,6 +30,7 @@ fn no<T>(why: &str) -> Res<T> { note("over", &why); Err(KernelError::failed(WHAT
 pub enum Cut { Round(f64), Bevel([f64; 2]) }
 
 /// Edges one after the other on one line or circle, between the same surfaces.
+#[derive(Clone)]
 struct Run { edges: Vec<usize>, faces: [Vec<usize>; 2], cut: Cut, concave: bool, line: Way, /// Along the line, or the angle.
     from: f64, to: f64, /// The strip stops square at this end, because it goes on along the next edge.
     stops: [bool; 2], ends: [Vertex; 2] }
@@ -128,34 +129,42 @@ fn meet(a: (Vec2, Result<Vec2, f64>), b: (Vec2, Result<Vec2, f64>)) -> Vec<Vec2>
     }
 }
 
-/// The wedge in the plane across the edge at `p`: where it ends on both faces, and its outline. The ball stands on a face, or on its rim.
-fn wedge(p: Vec2, s: [Trace; 2], cut: Cut, concave: bool, rims: [Option<Vec2>; 2]) -> Res<([Vec2; 2], Vec<Seg2>)> {
+/// One side of the wedge: the face its strip ends on, from where that begins, and the way there from the edge over smooth neighbours.
+#[derive(Clone)]
+struct Side { from: Vec2, on: Trace, into: Vec2, lead: Vec<Seg2> }
+
+/// The wedge in the plane across the edge at `p`: where it ends on both faces, the middle of the strip, and its outline. The
+/// ball stands on a face, or on its rim.
+fn wedge(p: Vec2, s: &[Side; 2], cut: Cut, concave: bool, rims: [Option<Vec2>; 2]) -> Res<([Vec2; 2], Vec2, Vec<Seg2>)> {
     let sign = if concave { 1.0 } else { -1.0 };
-    let n = s.map(|t| t.n());
-    // the ways into both faces
-    let into = [0, 1].map(|i| { let t = Vec2::new(-n[i].y, n[i].x); if t.dot(n[1 - i]) * sign > 0.0 { t } else { -t } });
-    let (ends, last) = match cut {
+    let n = [0, 1].map(|i| s[i].on.n());
+    let (ends, on, last) = match cut {
         Cut::Round(r) => {
-            let on = [0, 1].map(|i| rims[i].map_or_else(|| s[i].moved(p, sign * r), |w| (w, Err(r))));
+            let on = [0, 1].map(|i| rims[i].map_or_else(|| s[i].on.moved(s[i].from, sign * r), |w| (w, Err(r))));
             let before = |c: Vec2| (0..2).all(|i| rims[i].is_none_or(|w| (c - w).dot(n[i]) * sign > 0.0));
             let c = meet(on[0], on[1]).into_iter().filter(|c| before(*c)).min_by(|a, b| a.dist(p).total_cmp(&b.dist(p)));
             let Some(c) = c else { return no("no ball fits between the faces") };
-            let e = [0, 1].map(|i| rims[i].unwrap_or_else(|| s[i].foot(p, c)));
-            (e, Seg2::Arc { a: e[0], b: e[1], center: c, ccw: (e[0] - c).cross(e[1] - c) > 0.0 })
+            let e = [0, 1].map(|i| rims[i].unwrap_or_else(|| s[i].on.foot(s[i].from, c)));
+            let mid = c + ((e[0] + e[1]) * 0.5 - c).normalized().because(WHAT)? * r;
+            (e, mid, Seg2::Arc { a: e[0], b: e[1], center: c, ccw: (e[0] - c).cross(e[1] - c) > 0.0 })
         }
         Cut::Bevel(d) => {
-            if !s.iter().all(|t| matches!(t, Trace::Line { .. })) { return no("a bevel beside a bent face"); }
-            let e = [p + into[0] * d[0], p + into[1] * d[1]];
-            (e, Seg2::Line { a: e[0], b: e[1] })
+            if !s.iter().all(|t| matches!(t.on, Trace::Line { .. }) && t.lead.is_empty()) { return no("a bevel beside a bent face"); }
+            let e = [0, 1].map(|i| p + s[i].into * d[i]);
+            (e, (e[0] + e[1]) * 0.5, Seg2::Line { a: e[0], b: e[1] })
         }
     };
-    if (0..2).any(|i| (ends[i] - p).dot(into[i]) < 1e-6) { return no("the ball stands on the wrong side"); }
-    let mut v = vec![s[0].piece(p, ends[0]), last, s[1].piece(ends[1], p)];
-    if (ends[0] - p).cross(ends[1] - p) < 0.0 {
+    if (0..2).any(|i| (ends[i] - s[i].from).dot(s[i].into) < 1e-6) { return no("the ball stands on the wrong side"); }
+    let back = |v: &mut Vec<Seg2>| {
         v.reverse();
-        for s in &mut v { match s { Seg2::Line { a, b } => std::mem::swap(a, b), Seg2::Arc { a, b, ccw, .. } => { std::mem::swap(a, b); *ccw = !*ccw; } _ => {} } }
-    }
-    Ok((ends, v))
+        for s in v { match s { Seg2::Line { a, b } => std::mem::swap(a, b), Seg2::Arc { a, b, ccw, .. } => { std::mem::swap(a, b); *ccw = !*ccw; } _ => {} } }
+    };
+    let [mut v, mut w] = [0, 1].map(|i| { let mut v = s[i].lead.clone(); v.push(s[i].on.piece(s[i].from, ends[i])); v });
+    back(&mut w);
+    v.push(last);
+    v.extend(w);
+    if (ends[0] - p).cross(ends[1] - p) < 0.0 { back(&mut v); }
+    Ok((ends, on, v))
 }
 
 fn ends(b: &Body, e: usize) -> Res<[Vertex; 2]> { let (p, q) = top_exp::vertices(&b.edge(e)?.oriented(Orientation::Forward), false); Ok([p, q]) }
@@ -236,7 +245,7 @@ fn far(b: &Body, p: Vec3) -> Res<f64> {
 }
 
 /// Both faces in the plane across the edge, and where the edge is there.
-fn sides(b: &Body, r: &Run) -> Res<(Vec2, [Trace; 2])> {
+fn sides(b: &Body, r: &Run) -> Res<(Vec2, [Side; 2])> {
     let f = r.line.frame(r.from).because(WHAT)?;
     let here = r.line.at(r.from);
     let p = { let v = f.to_local(here); Vec2::new(v.x, v.y) };
@@ -250,7 +259,40 @@ fn sides(b: &Body, r: &Run) -> Res<(Vec2, [Trace; 2])> {
         side[k] = Trace::of(&s, &r.line, &f, Vec2::new(n.x, n.y).normalized().because(WHAT)?);
     }
     let [Some(s0), Some(s1)] = side else { return no("the strip is no part of a cylinder or a ring") };
-    Ok((p, [s0, s1]))
+    let (s, sign) = ([s0, s1], if r.concave { 1.0 } else { -1.0 });
+    Ok((p, [0, 1].map(|i| {
+        let t = Vec2::new(-s[i].n().y, s[i].n().x);
+        Side { from: p, on: s[i], into: if t.dot(s[1 - i].n()) * sign > 0.0 { t } else { -t }, lead: vec![] }
+    })))
+}
+
+/// Where a side goes on: over these faces, past the smooth edges that lie at `at`.
+struct Next { side: Side, faces: Vec<usize>, at: Vec2, joints: Vec<usize> }
+
+/// The same side, where the strip runs on over a face that joins smoothly along a line beside the edge and all along it.
+fn onto(b: &Body, r: &Run, s: &Side, k: usize, tip: Vec2) -> Res<Option<Next>> {
+    let mut found: Option<(Vec2, Vec<usize>, f64)> = None;
+    let mut joints = vec![];
+    for (i, e) in b.edges()?.iter().enumerate() {
+        if e.bend != Bend::Smooth { continue; }
+        let Some(j) = (0..2).find(|j| r.faces[k].contains(&e.faces[*j]) && !r.faces[k].contains(&e.faces[1 - j])) else { continue };
+        let Some((w, long)) = Curve::of(b.edge(i)?).and_then(|c| Some((r.line.beside(&c)?, Way::of(&c)?.1))) else { continue };
+        let l = w.dist(s.from);
+        if l < 1e-6 || l > tip.dist(s.from) - 1e-6 || (w - s.from).dot(tip - s.from) <= 0.0 { continue; }
+        joints.push((w, i));
+        match &mut found { Some(o) if o.0.dist(w) < 1e-6 => { o.1.push(e.faces[1 - j]); o.2 += long; } Some(o) if o.0.dist(s.from) < l => {} o => *o = Some((w, vec![e.faces[1 - j]], long)) }
+    }
+    let Some((w, faces, long)) = found else { return Ok(None) };
+    if long < (r.to - r.from) * 0.999 { return Ok(None); }
+    let f = r.line.frame(r.from).because(WHAT)?;
+    // the normal goes on over a smooth edge
+    let n = match s.on { Trace::Line { n } => n, Trace::Ring { q, n, .. } => { let m = (w - q).normalized().because(WHAT)?; if n.dot(s.from - q) > 0.0 { m } else { -m } } };
+    let ahead = match s.on { Trace::Line { .. } => s.into, Trace::Ring { q, .. } => { let turn = (s.from - q).cross(s.into); let t = (w - q).perp().normalized().because(WHAT)?; if turn > 0.0 { t } else { -t } } };
+    let joints = joints.into_iter().filter(|j| j.0.dist(w) < 1e-6).map(|j| j.1).collect();
+    let Some(on) = Trace::of(&Surf::of(b.face(faces[0])?)?, &r.line, &f, n) else { return Ok(None) };
+    let mut lead = s.lead.clone();
+    lead.push(s.on.piece(s.from, w));
+    Ok(Some(Next { side: Side { from: w, on, into: ahead, lead }, faces, at: w, joints }))
 }
 
 /// Whether a round of this size ends beyond a face that it stands on, somewhere along these edges. The port may give a wrong
@@ -258,7 +300,7 @@ fn sides(b: &Body, r: &Run) -> Res<(Vec2, [Trace; 2])> {
 pub fn overruns(b: &Body, edges: &[(usize, Cut)]) -> bool {
     let one = |r: &Run| -> Res<bool> {
         let (p, s) = sides(b, r)?;
-        let (tips, _) = wedge(p, s, r.cut, r.concave, [None; 2])?;
+        let (tips, ..) = wedge(p, &s, r.cut, r.concave, [None; 2])?;
         for k in 0..2 {
             let skins: Vec<Skin> = r.faces[k].iter().map(|f| Skin::of(b.face(*f)?)).collect::<Res<_>>()?;
             for t in [0.01, 0.25, 0.5, 0.75, 0.99] {
@@ -298,13 +340,67 @@ fn parted(cx: &Ctx, b: &Body, face: usize, parts: &[Body], reach: &Aabb3, concav
     no(&format!("face {face}: {why}"))
 }
 
-/// What has to be added at a run of edges, or taken away there.
-fn tool(cx: &Ctx, b: &Body, r: &Run) -> Res<Vec<Body>> {
-    let (p, [s0, s1]) = sides(b, r)?;
+/// Where two strips on one face go around a corner that sticks out between them, such as at the foot of a box: which runs, and the corner.
+fn turns(b: &Body, runs: &[Run]) -> Res<Vec<([usize; 2], Vertex)>> {
+    let info = b.edges()?;
+    let mut out = vec![];
+    for (i, x) in runs.iter().enumerate() { for (j, y) in runs.iter().enumerate().skip(i + 1) {
+        if x.concave != y.concave { continue; }
+        for v in &x.ends {
+            if !y.ends.iter().any(|w| is(v, w)) { continue; }
+            // the face both stand on, and the edge between their other ones
+            let turn = (0..2).any(|s| (0..2).any(|t| x.faces[s].iter().any(|f| y.faces[t].contains(f)) && info.iter().enumerate().any(|(k, e)| {
+                e.bend == (if x.concave { Bend::Convex } else { Bend::Concave }) && (0..2).any(|m| x.faces[1 - s].contains(&e.faces[m]) && y.faces[1 - t].contains(&e.faces[1 - m])) && ends(b, k).is_ok_and(|w| w.iter().any(|w| is(w, v)))
+            })));
+            if turn { out.push(([i, j], v.clone())); }
+        }
+    } }
+    Ok(out)
+}
+
+/// Whether some of these strips go around a corner that sticks out. The port ends both there instead of letting them meet.
+pub fn turning(b: &Body, edges: &[(usize, Cut)]) -> bool { runs(b, edges).and_then(|r| turns(b, &r)).is_ok_and(|t| !t.is_empty()) }
+
+/// Faces on the strips are new, all else belongs to the faces it lies on.
+fn tagged(cx: &Ctx, x: &Body, strips: &[&Surf]) -> Body {
+    let tags = x.parts.faces.iter().map(|f| if Surf::of(f).is_ok_and(|s| strips.iter().any(|t| s.same(t))) { vec![cx.feature] } else { vec![NOBODY] }).collect();
+    let lines = vec![vec![cx.feature]; x.parts.edges.len()];
+    Body::new(x.shape.clone(), crate::body::Parts::of(&x.shape), tags, lines)
+}
+
+/// What has to be added at a run of edges, or taken away there, with the whole wedge that it was cut from and its strip.
+fn tool(cx: &Ctx, b: &Body, r: &Run) -> Res<(Vec<Body>, Body, Surf)> {
+    let (p, mut s) = sides(b, r)?;
+    let mut r = r.clone();
     let info = b.edges()?;
     let other_bend = if r.concave { Bend::Convex } else { Bend::Concave };
-    let (mut tips, mut outline) = wedge(p, [s0, s1], r.cut, r.concave, [None; 2])?;
+    let (mut tips, mut on, mut outline) = wedge(p, &s, r.cut, r.concave, [None; 2])?;
     let mut rims: [Option<(Vec2, Vec<usize>)>; 2] = [None, None];
+    // on over smooth neighbours, as far as the ball reaches
+    if matches!(r.cut, Cut::Round(_)) { for _ in 0..8 {
+        let mut went = false;
+        for k in 0..2 {
+            if rims[k].is_some() { continue; }
+            let Some(Next { side, faces, at, joints }) = onto(b, &r, &s[k], k, tips[k])? else { continue };
+            let stood = |rims: &[Option<(Vec2, Vec<usize>)>; 2]| [0, 1].map(|k| rims[k].as_ref().map(|w| w.0));
+            let mut t = s.clone();
+            t[k] = side;
+            let Ok(w) = wedge(p, &t, r.cut, r.concave, stood(&rims)) else {
+                // it cannot stand there, so it rolls on the edge between the two
+                let mut on_edge = rims.clone();
+                on_edge[k] = Some((at, joints));
+                if let Ok(w) = wedge(p, &s, r.cut, r.concave, stood(&on_edge)) { (tips, on, outline) = w; rims = on_edge; went = true; }
+                continue;
+            };
+            note("over", &format!("goes on over {faces:?}"));
+            (tips, on, outline) = w;
+            s = t;
+            r.faces[k].extend(faces);
+            went = true;
+        }
+        if !went { break; }
+    } }
+    let r = &r;
     if matches!(r.cut, Cut::Round(_)) { for _ in 0..2 {
         for k in 0..2 {
             if rims[k].is_some() { continue; }
@@ -313,13 +409,13 @@ fn tool(cx: &Ctx, b: &Body, r: &Run) -> Res<Vec<Body>> {
                 if e.bend != other_bend || !e.faces.iter().any(|f| r.faces[k].contains(f)) { continue; }
                 let Some(w) = Curve::of(b.edge(i)?).and_then(|c| r.line.beside(&c)) else { continue };
                 let l = w.dist(p);
-                if l < 1e-6 || l > tips[k].dist(p) - 1e-6 || (w - p).dot(tips[k] - p) <= 0.0 { continue; }
+                if l < 1e-6 || l > tips[k].dist(p) - 1e-6 || (w - s[k].from).dot(tips[k] - s[k].from) <= 0.0 { continue; }
                 match &mut found { Some(o) if o.0.dist(w) < 1e-6 => o.1.push(i), Some(o) if o.0.dist(p) < l => {} o => *o = Some((w, vec![i])) }
             }
             rims[k] = found;
         }
         if rims.iter().all(Option::is_none) { break; }
-        (tips, outline) = wedge(p, [s0, s1], r.cut, r.concave, [0, 1].map(|k| rims[k].as_ref().map(|w| w.0)))?;
+        (tips, on, outline) = wedge(p, &s, r.cut, r.concave, [0, 1].map(|k| rims[k].as_ref().map(|w| w.0)))?;
     } }
     let size = tips[0].dist(p).max(tips[1].dist(p));
     // as long as the edge, and longer where it may run on
@@ -339,10 +435,6 @@ fn tool(cx: &Ctx, b: &Body, r: &Run) -> Res<Vec<Body>> {
     let strip = {
         let mid = 0.5 * (from + to);
         let g = r.line.frame(mid).because(WHAT)?;
-        let on = match r.cut {
-            Cut::Bevel(_) => (tips[0] + tips[1]) * 0.5,
-            Cut::Round(_) => match profile.outer[1] { Seg2::Arc { a, center, .. } => center + ((tips[0] + tips[1]) * 0.5 - center).normalized().because(WHAT)? * a.dist(center), _ => return no("no arc") },
-        };
         let on = g.to_world(Vec3::new(on.x, on.y, 0.0));
         let mut best: Option<(f64, Surf)> = None;
         for f in &whole.parts.faces { let l = far(&Body::made(f.as_shape().clone(), 0), on)?; if best.as_ref().is_none_or(|b| l < b.0) { best = Some((l, Surf::of(f)?)); } }
@@ -406,12 +498,10 @@ fn tool(cx: &Ctx, b: &Body, r: &Run) -> Res<Vec<Body>> {
             let near = |x: f64| if ring.is_some() { ((t - x + 0.5 * TAU).rem_euclid(TAU) - 0.5 * TAU).abs() < 1e-6 } else { (t - x).abs() < 1e-6 };
             if !r.stops[0] && near(from) || !r.stops[1] && near(to) { return no("nothing stops the strip"); }
         } }
-        let tags = x.parts.faces.iter().map(|f| if Surf::of(f).is_ok_and(|s| s.same(&strip)) { vec![cx.feature] } else { vec![NOBODY] }).collect();
-        let lines = vec![vec![cx.feature]; x.parts.edges.len()];
-        left.push(Body::new(x.shape.clone(), crate::body::Parts::of(&x.shape), tags, lines));
+        left.push(tagged(cx, &x, &[&strip]));
     }
     if left.is_empty() { return no("no part of the wedge touches the edge"); }
-    Ok(left)
+    Ok((left, whole, strip))
 }
 
 /// The body with these strips. `on` is the one they are put on; `b` is that same body as it was when the edges were counted.
@@ -425,7 +515,19 @@ pub fn over(cx: &Ctx, b: &Body, on: &Body, edges: &[(usize, Cut)]) -> Res<Body> 
     } }
     let quiet = Ctx::new(cx.feature, cx.cancel.clone());
     let (mut add, mut take) = (vec![], vec![]);
-    for r in &runs { let t = tool(&quiet, b, r)?; if r.concave { add.extend(t); } else { take.extend(t); } }
+    let mut tools = vec![];
+    for r in &runs { let (t, whole, strip) = tool(&quiet, b, r)?; if r.concave { add.extend(t); } else { take.extend(t); } tools.push((whole, strip)); }
+    // around a corner that sticks out both go on until they meet
+    for ([i, j], v) in turns(b, &runs)? {
+        let both = boolean(&quiet, BoolOp::Intersection, &[&tools[i].0], &[&tools[j].0])?;
+        if both.is_empty() { continue; }
+        let concave = runs[i].concave;
+        for x in boolean(&quiet, if concave { BoolOp::Difference } else { BoolOp::Intersection }, &both.iter().collect::<Vec<_>>(), &[b])? {
+            if far(&x, at(&bt::pnt(&v)))? > 1e-5 { continue; }
+            let x = tagged(cx, &x, &[&tools[i].1, &tools[j].1]);
+            if concave { add.push(x); } else { take.push(x); }
+        }
+    }
     let mut now = on.clone();
     for (op, l) in [(BoolOp::Difference, take), (BoolOp::Union, add)] {
         if l.is_empty() { continue; }
