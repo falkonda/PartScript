@@ -268,7 +268,7 @@ mod tests {
         let up = |x: f64, y: f64, z: f64| Transform::translation(Vec3::new(x, y, z));
         let (mut alone, mut steps) = (0, 0);
         for seed in 1..=16u64 {
-            let mut d = Dice(seed * 0x9E37_79B9_7F4A_7C15);
+            let mut d = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let cx = |f: usize| Ctx::new(f as u32, Cancel::default());
             let mut b = Occt.cuboid(&cx(1), &Frame::WORLD, Vec3::new(80.0, 60.0, 6.0)).unwrap();
             for i in 2..34 {
