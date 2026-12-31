@@ -4,15 +4,50 @@ use crate::{Mesh, No, Res, Stop, go};
 use kern_math::{Aabb3, Vec3};
 use manifold_rust::cancel::CancelToken;
 
+use manifold_rust::edge_op;
+use manifold_rust::face_op::calculate_vert_normals;
+use manifold_rust::impl_mesh::ManifoldImpl;
+use manifold_rust::linalg::{IVec3, Mat3x4, Vec3 as V};
 use manifold_rust::manifold::Manifold;
-use manifold_rust::types::{BooleanEngine, Error, MeshGL64, OpType, WindingRule};
+use manifold_rust::robust::soup::soupify;
+use manifold_rust::types::{BooleanEngine, Error, OpType, Relation, TriRef, WindingRule};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum How { Join, Cut, Common }
 
+/// Brings a mesh into the library. Its own way in also swaps the edges of thin triangles, and that can move the skin by a hundredth of the
+/// whole on a mesh with noise. So the same steps are taken here without that one. With `soup` edges of more than two triangles are fine too.
 pub(crate) fn there(m: &Mesh, soup: bool) -> Manifold {
-    let g = MeshGL64 { num_prop: 3, vert_properties: m.p.iter().flat_map(|p| [p.x, p.y, p.z]).collect(), tri_verts: m.t.iter().flatten().map(|c| u64::from(*c)).collect(), ..MeshGL64::default() };
-    if soup { Manifold::from_mesh_gl64_robust(&g) } else { Manifold::from_mesh_gl64(&g) }
+    let no = |e: Error| { let mut i = ManifoldImpl::new(); i.make_empty(e); Manifold::from_impl(i) };
+    if m.is_empty() { return Manifold::empty(); }
+    if m.p.len() < 4 || m.t.len() < 4 { return no(Error::NotClosed); }
+    if m.p.len() > i32::MAX as usize / 3 || m.t.len() > i32::MAX as usize / 3 { return no(Error::ResultTooLarge); }
+    if !m.p.iter().all(|p| p.is_finite()) { return no(Error::NonFiniteVertex); }
+    let mut i = ManifoldImpl::new();
+    i.vert_pos = m.p.iter().map(|p| V::new(p.x, p.y, p.z)).collect();
+    let t: Vec<IVec3> = m.t.iter().map(|t| IVec3::new(t[0] as i32, t[1] as i32, t[2] as i32)).collect();
+    let id = Manifold::reserve_ids(1) as i32;
+    i.mesh_relation.tri_ref = (0..t.len()).map(|k| TriRef { mesh_id: id, original_id: id, face_id: -1, coplanar_id: k as i32 }).collect();
+    i.mesh_relation.mesh_id_transform.insert(id, Relation { original_id: id, transform: Mat3x4::identity(), back_side: false, has_normals: false });
+    i.create_halfedges(&t, &[]);
+    if !i.is_manifold() {
+        if !soup { return no(Error::NotManifold); }
+        if let Err(e) = soupify(&mut i, &t, &[]) { return no(e); }
+        i.mesh_relation.original_id = -1;
+        i.calculate_bbox();
+        i.set_epsilon(-1.0, false);
+        return Manifold::from_impl(i);
+    }
+    i.mesh_relation.original_id = -1;
+    i.calculate_bbox();
+    i.set_epsilon(-1.0, false);
+    i.set_normals_and_coplanar();
+    edge_op::cleanup_topology(&mut i);
+    edge_op::collapse_short_edges(&mut i, 0);
+    calculate_vert_normals(&mut i);
+    i.remove_unreferenced_verts();
+    i.sort_geometry();
+    Manifold::from_impl(i)
 }
 pub(crate) fn back(m: &Manifold) -> Mesh {
     let g = m.get_mesh_gl64(-1);

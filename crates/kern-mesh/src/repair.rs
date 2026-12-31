@@ -58,7 +58,6 @@ pub fn repair(m: &Mesh, ways: &Ways, stop: Stop<'_>) -> Res<Mended> {
         go(stop)?;
         let o = meshrepair::Options { fill_holes: false, weld_tolerance: weld * size, remove_t_vertex_by_flip: true, remove_non_manifold_vertex: false, ..meshrepair::Options::print_ready() };
         let mut x = cooked(meshrepair::repair(&raw(&now), &o).0);
-        { let t=Tree::new(&start); eprintln!("weld {weld} off {:.2e} left {}", from(&x,&t).most/size, holes_of(&x)); }
         if x.is_empty() { continue; }
         let left = holes_of(&x);
         // corners farther apart become one only if that closes something, and nothing else is lost
@@ -73,8 +72,6 @@ pub fn repair(m: &Mesh, ways: &Ways, stop: Stop<'_>) -> Res<Mended> {
         caps = new;
         tidy = closed;
     }
-    let dbg = |n: &str, m: &Mesh| { let mut old = start.clone(); let n0 = old.p.len() as u32; old.p.extend(&caps.p); old.t.extend(caps.t.iter().map(|t| t.map(|c| c + n0))); eprintln!("{n} off {:.2e} tri {} vol {}", from(m, &Tree::new(&old)).most / size, m.t.len(), m.volume()); };
-    dbg("tidy", &tidy);
     go(stop)?;
     // things without any inside, such as a sheet with its back closed by the same triangles
     if tidy.is_closed() {
@@ -82,24 +79,23 @@ pub fn repair(m: &Mesh, ways: &Ways, stop: Stop<'_>) -> Res<Mended> {
         if tidy.is_empty() { return Err(No::why("It is only a skin without an inside, such as a sheet or a cloth. Give it a thickness instead")); }
         tidy = outward(tidy);
         now = tidy;
-        dbg("outward", &now);
         let grade = |m: &Mesh| -> Res<[usize; 3]> { let r = check(m, stop)?; Ok([r.crossing, r.crowded + r.doubled + usize::from(!cut::strict(m)), r.empty]) };
         let (mut top, mut score) = (now.clone(), grade(&now)?);
         for round in 0..8 {
             if score == [0; 3] { break; }
-            let mut x = without_slivers(&now, 1e-7 * size); dbg("presliver",&x); { let y = cut::back(&cut::there(&x, true)); dbg("import", &y); let y=cut::back(&cut::there(&x,true).rebuild_solid(manifold_rust::types::WindingRule::Positive)); dbg("positive",&y);}
+            let mut x = without_slivers(&now, 1e-7 * size);
             if score[0] > 0 || round > 0 && round % 3 == 0 {
                 // what was cut has corners that no longer lie where they should to the last digit; on a grid they do again
                 let k = [0.0, 0.0, 1e-9, 1e-8, 1e-7, 1e-6, 3e-6, 1e-5][round];
                 if k > 0.0 { x = snapped(&x, k * size); }
                 x = match cut::rebuilt(&x, true, stop) { Err(No::Stopped) => return Err(No::Stopped), Err(_) => break, Ok(x) => x };
             }
-            dbg("rebuilt", &x);            x = without_slivers(&x, 1e-9 * size * 4.0f64.powi(round as i32));
+
+            x = without_slivers(&x, 1e-9 * size * 4.0f64.powi(round as i32));
             // bodies that touch each other in a line only come apart a little
             let r = check(&x, stop)?;
             if r.crossing == 0 && r.crowded + r.doubled > 0 { x = cooked(meshrepair::repair(&raw(&x), &meshrepair::Options { fill_holes: false, weld_tolerance: -1.0, ..meshrepair::Options::print_ready() }).0); }
             if x.is_empty() || !x.is_closed() { break; }
-            dbg("after", &x);
             let s = grade(&x)?;
             if s < score { (top, score) = (x.clone(), s); }
             now = x;
