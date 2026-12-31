@@ -704,7 +704,7 @@ low.hole(2,at=[8,8],depth=3)
 ## Meshes
 
 A mesh is a body that is only triangles: a scan, or a file for a printer. `load("scan.stl")` reads one, also from
-`.obj`, `.ply` and `.3mf`, and leaves it as it is. It stands among the solids like any other body: it moves, turns,
+`.obj`, `.ply` and `.3mf`, and leaves it as it is; each object that the file names is a body. It stands among the solids like any other body: it moves, turns,
 gets another size, joins and cuts with solids and meshes, splits at a plane, gives a `.section`, and goes into
 `.stl`, `.3mf`, `.glb` and `.png`.
 

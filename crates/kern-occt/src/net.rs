@@ -192,10 +192,14 @@ pub fn check(b: &Body) -> Res<Vec<String>> {
     Ok(kern_mesh::check(m, &kern_mesh::never).map_err(said)?.words())
 }
 
-/// What STL, OBJ, PLY and 3MF hold, as one mesh.
+/// What STL, OBJ, PLY and 3MF hold. Each thing that the file names is a body.
 pub fn read(cx: &Ctx, bytes: &[u8]) -> Option<Res<Vec<Body>>> {
     let kind = kern_mesh::Kind::guess(bytes)?;
-    Some(kern_mesh::read(kind, bytes).map_err(KernelError::failed).and_then(|r| Ok(vec![Body::of_mesh(r.whole(1.0), cx.feature)?])))
+    Some(kern_mesh::read(kind, bytes).map_err(KernelError::failed).and_then(|r| {
+        let (k, l) = (r.unit.unwrap_or(1.0), r.things.into_iter().filter(|t| !t.mesh.is_empty()).collect::<Vec<_>>());
+        if l.is_empty() { return Err(KernelError::failed("there are no triangles in it")); }
+        l.into_iter().map(|t| Body::of_mesh(if k == 1.0 { t.mesh } else { t.mesh.scaled(Vec3::ZERO, Vec3::new(k, k, k)) }, cx.feature)).collect()
+    }))
 }
 
 /// Its skin looks round where it bends a little and has an edge where it bends more than this.

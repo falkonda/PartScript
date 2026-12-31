@@ -126,3 +126,10 @@ fn moments_of_inertia() {
         for k in 0..6 { assert!((a[k] - b[k]).abs() < rel * most, "{src}: {a:?} {b:?}"); }
     }
 }
+
+#[test]
+fn two_things_in_a_file_are_two_bodies() {
+    let r = run("a=box(9,9,9).mesh()\nc=sphere(4).at(20,0,0)\nexport([a,c],\"t.3mf\")");
+    let back = with("b=load(\"t.3mf\")\nassert b.solids==2\nb", "t.3mf", r.exports[0].bytes.to_vec());
+    assert!(back.ok(), "{back}");
+}
