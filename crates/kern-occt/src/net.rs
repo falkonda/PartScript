@@ -433,7 +433,7 @@ fn clockwise(t: &[Track]) -> bool {
     (0..N).fold(Vec3::ZERO, |s, i| s + (p[i] - o).cross(p[(i + 1) % N] - o)).dot(mid(&q) - o) < 0.0
 }
 
-fn spline(s: &fit::Sheet) -> Res<Surface> {
+pub fn spline(s: &fit::Sheet) -> Res<Surface> {
     let poles: Vec<_> = s.poles.iter().map(|p| pnt(*p)).collect();
     Ok(Surface::BSpline(BSplineSurface::new(&poles, s.across, &s.u.at, &s.v.at, &s.u.times, &s.v.times, fit::DEGREE as i32, fit::DEGREE as i32, false, false).because(WHAT)?))
 }
@@ -443,6 +443,15 @@ fn side(f: impl Fn(f64) -> Vec3, breaks: &[f64]) -> Res<Rim> {
     let s = fit::curve(breaks, CLOSE, |t| Some(f(t)), |t, x| f(t).dist(x)).because(WHAT)?;
     let knots = s.knots.at.iter().zip(&s.knots.times).flat_map(|(k, n)| std::iter::repeat_n(*k, *n as usize)).collect();
     Ok(Rim::new(Curve::new(nurbs(&Nurbs { degree: fit::DEGREE, knots, poles: s.poles, weights: vec![] })?, None, breaks[0], breaks[breaks.len() - 1]), None))
+}
+
+/// The face of a whole surface between two places along `u`.
+pub fn framed(s: Surface, fast: &Fast, sheet: &fit::Sheet, [a, b]: [f64; 2]) -> Res<occt_topo::Face> {
+    let (us, vs) = (&sheet.u.at, &sheet.v.at);
+    let mut run = vec![side(|u| fast.d1(u, 0.0).0, us)?, side(|v| fast.d1(b, v).0, vs)?, side(|u| fast.d1(u, 1.0).0, us)?, side(|v| fast.d1(a, v).0, vs)?];
+    (run[2].rev, run[3].rev) = (true, true);
+    let on = |k: usize| -> Res<HCurve2d> { let r = &run[k]; curve2(fit::curve(&[r.c.a, r.c.b], CLOSE, |t| Some(match k { 0 => Vec3::new(t, 0.0, 0.0), 1 => Vec3::new(b, t, 0.0), 2 => Vec3::new(t, 1.0, 0.0), _ => Vec3::new(a, t, 0.0) }), |_, _| 0.0).because(WHAT)?) };
+    bounded(&run, Some((Arc::new(s), Location::default())), &Some(&on), 1e-7)
 }
 
 type Off = (f64, Vec3);

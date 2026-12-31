@@ -105,6 +105,10 @@ pub enum Op {
     Push { sel: Sel<Ids>, d: f64 },
     /// A surface that goes on by so much beyond these open edges, or beyond all of them. Inputs: body, its topology.
     Extend { sel: Option<Sel<Ids>>, d: f64 },
+    /// Changes a surface so that some of its open edges meet other ones, or a path. Inputs: body, its topology, and the other two for edges.
+    Fit { sel: Sel<Ids>, to: Lead, join: Join, full: f64, reach: f64 },
+    /// Takes the outline of a surface away, or only holes in it. Inputs: body, its topology.
+    Untrim(Option<Sel<Ids>>),
     /// These faces alone, as surfaces.
     Take(Sel<Ids>),
     /// Puts other surfaces in the place of faces: a plane, or faces of another body, which follows with its topology.
@@ -231,6 +235,8 @@ impl Op {
             Op::Remove(sel) => { h.u64(118); sel.feed(h); }
             Op::Push { sel, d } => { h.u64(132).f64(*d); sel.feed(h); }
             Op::Take(sel) => { h.u64(127); sel.feed(h); }
+            Op::Fit { sel, to, join, full, reach } => { h.u64(134).u64(*join as u64).f64(*full).f64(*reach); sel.feed(h); to.feed(h); }
+            Op::Untrim(sel) => { h.u64(135).u64(u64::from(sel.is_some())); sel.iter().for_each(|s| s.feed(h)); }
             Op::Side { by, above } => { h.u64(128).u64(u64::from(*above)); by.feed(h); }
             Op::Extend { sel, d } => { h.u64(129).f64(*d).u64(u64::from(sel.is_some())); sel.iter().for_each(|s| s.feed(h)); }
             Op::Replace { sel, plane, by } => { h.u64(119).u64(u64::from(plane.is_some())).u64(u64::from(by.is_some())); sel.feed(h); plane.iter().for_each(|f| feed_frame(h, f)); by.iter().for_each(|s| s.feed(h)); }
@@ -280,6 +286,8 @@ impl Op {
             Op::Sweep { .. } | Op::Carry { .. } => "sweep",
             Op::Loft { .. } | Op::Stretch { .. } => "loft",
             Op::Flat(_) | Op::Take(_) => "surface",
+            Op::Fit { .. } => "match",
+            Op::Untrim(_) => "untrim",
             Op::Thicken(..) => "thicken",
             Op::Sew(_) => "sew",
             Op::Patch { .. } => "patch",
@@ -328,7 +336,7 @@ impl Op {
 
     /// The first input is a body whose features live on in the result.
     fn keeps_first(&self) -> bool {
-        matches!(self, Op::Offset(_) | Op::Score { .. } | Op::Scale { .. } | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
+        matches!(self, Op::Offset(_) | Op::Score { .. } | Op::Scale { .. } | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fit { .. } | Op::Untrim(_) | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
     }
 }
 

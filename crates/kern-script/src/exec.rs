@@ -290,6 +290,25 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             let v: Vec<Vec<K::Body>> = body()?.par_iter().enumerate().map(|(i, b)| if parts[i].is_empty() { Ok(vec![b.clone()]) } else { Ok(k.push(cx, b, &parts[i], *d)?) }).collect::<Res<_>>()?;
             Val::Body(Arc::new(v.into_iter().flatten().collect()))
         }
+        Op::Fit { sel, to, join, full, reach } => {
+            let t = topology(&input[1])?;
+            let hit = split(t, &pick(sel, t, What::Edges)?, What::Edges);
+            if hit.iter().filter(|e| !e.is_empty()).count() > 1 { return Err(Fail::op("the edges belong to several bodies", "match one surface at a time")); }
+            let mut line = None;
+            if let Lead::Edges(s) = to {
+                let t = topology(&input[3])?;
+                let e = match s { Some(s) => pick(s, t, What::Edges)?, None => open(t) };
+                line = bodies(&input[2])?.iter().zip(split(t, &e, What::Edges)).find(|x| !x.1.is_empty());
+                if line.is_none() { return Err(Fail::op("the other body has no open edge", "choose edges, such as a.match(b.edges(left),near(20,0,5))")); }
+            }
+            let rail = Rail { line: match (&line, to) { (Some((b, e)), _) => Line::Edges(*b, e), (None, Lead::Path(p)) => Line::Path(p), _ => return Err(Fail::op("there is nothing to match", "")) }, join: *join, full: *full };
+            each(body()?, |i, b| if hit[i].is_empty() { Ok(b.clone()) } else { Ok(k.fit(cx, b, &hit[i], &rail, *reach)?) })?
+        }
+        Op::Untrim(sel) => {
+            let t = topology(&input[1])?;
+            let hit = match sel { Some(s) => Some(split(t, &pick(s, t, What::Edges)?, What::Edges)), None => None };
+            each(body()?, |i, b| match &hit { Some(h) if h[i].is_empty() => Ok(b.clone()), h => Ok(k.untrim(cx, b, h.as_ref().map(|h| &h[i][..]))?) })?
+        }
         Op::Take(sel) => {
             let topo = topology(&input[1])?;
             let parts = split(topo, &pick(sel, topo, What::Faces)?, What::Faces);

@@ -387,6 +387,11 @@ pub trait Kernel: Send + Sync {
     /// A surface through the lines of `across`, one after the other, and through those of `along`, which cross them all. The first and
     /// the last of each may be edges whose faces it goes over into.
     fn net(&self, cx: &Ctx, across: &[Rail<'_, Self::Body>], along: &[Rail<'_, Self::Body>]) -> KResult<Self::Body>;
+    /// Changes the surface beside these open edges of one face so that it meets another line as `to` says. `reach` is the part of it that
+    /// changes, from the edge to the opposite one.
+    fn fit(&self, cx: &Ctx, body: &Self::Body, edges: &[usize], to: &Rail<'_, Self::Body>, reach: f64) -> KResult<Self::Body>;
+    /// A surface without its outlines, as large as it was made; with `edges` only without the holes that these belong to.
+    fn untrim(&self, cx: &Ctx, body: &Self::Body, edges: Option<&[usize]>) -> KResult<Self::Body>;
     /// How the two faces meet in this edge.
     fn seam(&self, body: &Self::Body, edge: usize) -> KResult<Seam>;
     /// How the face at an edge meets those at edges of another body, which lie beside it.

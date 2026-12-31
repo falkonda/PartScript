@@ -114,3 +114,52 @@ fn what_cannot_be_is_said() {
         ("c=blend(path([0,0,0],[10,0,0]),path([0,0,0],[10,0,0]))", "same place"),
     ] { let w = wrong(src); assert!(w.contains(say), "{src}: {w}"); }
 }
+
+#[test]
+fn an_edge_follows_another() {
+    let sheets = "a=path([-40,0,0],arc([-28,0,3],[-20,0,8])).extrude([0,30,0])\nb=path([-18,0,10],arc([8,0,25],[30,0,18])).extrude([0,30,0])\n";
+    let long = "a=path([-40,0,0],arc([-28,0,3],[-20,0,8])).extrude([0,100,0])\nb=loft([path([-18,y,10+y/20],spline([0,y,16+y/10],[30,y,8])) for y in [20,45,80]])\n";
+    let tubes = "a=circle(20).outline().extrude(30)\nb=circle(18).outline().extrude(30).at(1,0,33)\n";
+    let ball = "a=circle(20).outline().extrude(30)\nb=sphere(19).faces(all).surface().split(Z,5)[1].at(0,0,27)\n";
+    let list = [(sheets, "a.edges(near(-20,15,8))", "near(-18,15,10)"), (long, "a.edges(near(-20,50,8))", "near(-18,50,12)"), (tubes, "a.edges(top)", "bottom"), (ball, "a.edges(top)", "z=32")];
+    all(&list.iter().flat_map(|l| (0..3).map(move |j| (l, j))).collect::<Vec<_>>(), |((src, e, own), j)| {
+        for reach in ["", ",reach=0.4"] {
+            let c = format!("{src}c=b.match({e},{own},join=\"{}\"{reach})", JOINS[*j]);
+            for b in bodies(&format!("{c}\nb=c"), "b") { assert!(Occt.check(&b).unwrap().is_empty(), "{c}"); }
+            // Seen from the new edge, as the other one may be longer.
+            let at = if e.contains("top") { "z=30".into() } else { e.split("edges(").nth(1).unwrap().trim_end_matches(')').to_string() + ")" };
+            let q = numbers(&format!("{c}\nprint(seam(c.edges({at}),to={e}))"));
+            assert!(q[0] < 1e-3 && (*j < 1 || q[1] < 0.05) && (*j < 2 || q[2] < 1.0), "{c}: {q:?}");
+        }
+    });
+    // The far end stays where it was, and as it was.
+    let q = numbers(&format!("{sheets}c=b.match(a.edges(near(-20,15,8)),near(-18,15,10))\nprint(c.box[1],b.box[1])"));
+    assert!((q[0] - q[3]).abs() < 1e-6, "{q:?}");
+    // A line without a surface.
+    numbers(&format!("{sheets}c=b.match(path([-20,0,8],spline([-19,15,11],[-20,30,8])),near(-18,15,10))\nprint(c.area)"));
+    for (src, say) in [
+        (format!("{long}s=sew(b,b.mirror(Y,[0,20,0]))\nc=s.match(a.edges(near(-20,50,8)),near(-18,50,12))"), "tear off"),
+        ("a=box(9,9,9)\nc=a.match(a.edges(top),bottom)".into(), "only a surface"),
+        (format!("{tubes}c=b.match(path([0,0],[9,0]),bottom)"), "closed and the other is not"),
+        ("a=circle(9).surface()\nc=a.match(path([0,0],[9,0]),all)".into(), "four sides"),
+    ] { let w = wrong(&src); assert!(w.contains(say), "{src}: {w}"); }
+}
+
+#[test]
+fn trimmed_surfaces_get_their_outline_back() {
+    let q = numbers("w=path([-60,-60,10],spline([-20,-60,20],[20,-60,5],[60,-60,15])).extrude([0,120,0])\nh=w-box(60,60,100,center=True)-cylinder(5,100,center=True).at(45,45,0)\nr=w-(box(500,500,100,center=True)-cylinder(40,100,center=True))\n# a pulled line has no end of its own: it reaches as far as the disc did\nprint(w.area,h.untrim().area,r.untrim().area,h.untrim(near(-30,0,17)).area-h.area)");
+    assert!((q[1] / q[0] - 1.0).abs() < 1e-6 && (q[2] / q[0] - 80.0 / 120.0).abs() < 1e-5 && q[3] > 3600.0 && q[3] < 4200.0, "{q:?}");
+    let q = numbers("p=rect(50,40).surface()-circle(8).extrude(10,center=True)\nt=circle(20).outline().extrude(60)-cylinder(8,100,center=True).rotate(Y,90).at(0,0,30)\nprint(p.untrim().area,p.untrim(r=8).area,t.untrim().area/(2400*pi))");
+    assert!((q[0] - 2000.0).abs() < 1e-3 && (q[1] - 2000.0).abs() < 1e-3 && (q[2] - 1.0).abs() < 1e-5, "{q:?}");
+    assert!(wrong("a=box(9,9,9)\nc=a.untrim()").contains("only a surface"));
+}
+
+#[test]
+fn a_patch_through_a_line() {
+    let t = "t=circle(20).outline().extrude(20)\n";
+    let q = numbers(&format!("{t}d=patch(t.edges(top),join=\"tangent\",through=path([-8,0,34],spline([0,2,35],[8,0,34])))\nprint(d.box[1][2],seam(t.edges(top),to=d))"));
+    assert!(q[0] > 34.999 && q[0] < 36.0 && q[1] < 1e-3 && q[2] < 0.05, "{q:?}");
+    // One that leaves the edge flat cannot lie in a patch that has to stand upright there.
+    let w = wrong(&format!("{t}c=patch(t.edges(top),join=\"tangent\",through=path([-20,0,20],spline([-10,0,30],[5,0,34],[20,0,20])))"));
+    assert!(w.contains("no smooth surface"), "{w}");
+}

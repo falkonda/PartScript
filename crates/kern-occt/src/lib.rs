@@ -18,6 +18,7 @@ mod heal;
 mod join;
 mod make;
 mod merge;
+mod matched;
 mod net;
 mod measure;
 mod meet;
@@ -98,6 +99,8 @@ impl kern_script::Kernel for Occt {
     fn extend(&self, cx: &Ctx, b: &Body, edges: &[usize], d: f64) -> Res<Body> { fail::stoppable(cx, || skin::extend(cx, b, edges, d)) }
     fn patch(&self, cx: &Ctx, edges: &[(&Body, &[usize], Join)], lines: &[Path], inner: &[Path], full: f64) -> Res<Vec<Body>> { fail::stoppable(cx, || patch::over(cx, edges, lines, inner, full)) }
     fn net(&self, cx: &Ctx, across: &[Rail<'_, Body>], along: &[Rail<'_, Body>]) -> Res<Body> { fail::stoppable(cx, || net::over(cx, across, along)) }
+    fn fit(&self, cx: &Ctx, b: &Body, edges: &[usize], to: &Rail<'_, Body>, reach: f64) -> Res<Body> { fail::stoppable(cx, || matched::onto(cx, b, edges, to, reach)) }
+    fn untrim(&self, cx: &Ctx, b: &Body, edges: Option<&[usize]>) -> Res<Body> { fail::stoppable(cx, || matched::untrim(cx, b, edges)) }
     fn seam(&self, b: &Body, edge: usize) -> Res<Seam> { join::inside(b, edge) }
     fn between(&self, a: &Body, edge: usize, b: &Body, edges: &[usize]) -> Res<Seam> { join::between(a, edge, b, edges) }
     fn ruled(&self, cx: &Ctx, b: &Body, edges: &[usize], along: Option<Vec3>, d: f64, angle: f64, other: bool) -> Res<Vec<Body>> { fail::stoppable(cx, || ruled::along(cx, b, edges, along, d, angle, other)) }

@@ -273,7 +273,7 @@ fn healed(run: &[Rim]) -> Option<Face> {
 }
 
 /// One patch. `full` says how far a smooth one bulges.
-fn patch(run: &[Rim], inner: &[Curve], full: f64) -> Res<Face> {
+fn patch(cx: &Ctx, run: &[Rim], inner: &[Curve], full: f64) -> Res<Face> {
     let smooth = run.iter().all(|r| r.join > Join::Touch);
     let up = around(run).normalized().because("the edges enclose nothing")?;
     let pts: Vec<Vec3> = run.iter().flat_map(|r| (0..32).map(move |i| r.at(f64::from(i) / 32.0))).collect();
@@ -308,6 +308,7 @@ fn patch(run: &[Rim], inner: &[Curve], full: f64) -> Res<Face> {
     let cell = |k: &[f64], x: f64| k[1..k.len() - 1].partition_point(|y| *y <= x);
     let mut best: Option<(f64, f64, Plate)> = None;
     let mut first: Option<Plate> = None;
+    let (mut stuck, mut left) = (0, (0.0f64, 0.0f64));
     let mut feet: Vec<Vec<Vec2>> = vec![vec![]; inner.len()];
     for step in 0..STEPS {
         let mut pins = vec![];
@@ -393,7 +394,10 @@ fn patch(run: &[Rim], inner: &[Curve], full: f64) -> Res<Face> {
         } }
         note("plate", &(step, p.ku.len(), p.kv.len(), off, turned, jump));
         let worst = bad.iter().map(|b| b.1).fold(0.0, f64::max);
-        if best.as_ref().is_none_or(|b| worst < b.0) { best = Some((worst, off, p)); }
+        // Finer cells that hardly help will not help later either.
+        stuck = if best.as_ref().is_none_or(|b| worst < 0.85 * b.0) { 0 } else { stuck + 1 };
+        if best.as_ref().is_none_or(|b| worst < b.0) { best = Some((worst, off, p)); left = (turned, jump); }
+        if stuck > 3 { break; }
         // Finer cells where it matters.
         let mut done = worst <= 1.0;
         for (k, x) in knots.iter_mut().zip([|q: Vec2| q.x, |q: Vec2| q.y]) {
@@ -407,6 +411,9 @@ fn patch(run: &[Rim], inner: &[Curve], full: f64) -> Res<Face> {
     }
     let (_, off, p) = best.because(WHAT)?;
     if off > MOST.min(1e-4 * size).max(1e-6) { return Err(KernelError::failed("no smooth surface runs through all of these edges").hint("split the opening with a line or a surface, or patch it without smooth")); }
+    if left.0 > 1e-3 || left.1 > 0.01 {
+        cx.remark(if left.0 > 1e-3 { format!("the patch still leaves a face beside it at an angle of up to {}°", crate::fail::short(left.0.min(1.0).asin().to_degrees())) } else { format!("the bend of the patch still differs from that of a face beside it by up to {} %", crate::fail::short(100.0 * left.1)) }, "split the opening with a line or a surface, or ask for less at that edge");
+    }
     // It must not fold over.
     const G: usize = 40;
     let look = |i: usize, j: usize| { let q = Vec2::new(lo.x + (hi.x - lo.x) * i as f64 / G as f64, lo.y + (hi.y - lo.y) * j as f64 / G as f64); inside(q).then(|| { let [_, u, v] = p.d1(q); (u.cross(v).normalized(), u.cross(v).norm()) }) };
@@ -466,7 +473,7 @@ pub fn over(cx: &Ctx, edges: &[(&Body, &[usize], Join)], lines: &[Path], inner: 
             let up = around(&run);
             let down = [up.z, -up.y, up.x].into_iter().find(|x| x.abs() > 1e-6 * up.norm()).is_some_and(|x| x < 0.0);
             if back > 0 || back == 0 && down { turn_back(&mut run); }
-            let f = patch(&run, &within, full)?;
+            let f = patch(cx, &run, &within, full)?;
             let b = Body::made(compound([f.into_shape()])?, cx.feature);
             let bad = crate::ask::check(&b)?;
             if !bad.is_empty() || b.mass()?.area <= 0.0 { note("patch", &bad); return Err(KernelError::failed(WHAT)); }

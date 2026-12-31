@@ -212,6 +212,8 @@ shape|pick.surface() body
 shape.outline() path|list
 body.thicken(t:num,center:bool=) body
 body.extend(d:num,*sel:sel) body
+body.match(to:body|pick|path,*sel:sel,join:str=,reach:num=,strength:num=) body
+body.untrim(*sel:sel) body
 body|pick.shell(t:num,*sel:sel) body
 body|pick.draft(deg:num,*sel:sel,pull:list=,at:list=) body
 body|pick.remove(*sel:sel) body

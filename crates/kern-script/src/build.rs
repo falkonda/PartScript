@@ -1590,6 +1590,23 @@ impl<K: Kernel> Eval<'_, K> {
                 let (topo, sel) = self.resolve(line, &s, n, What::Faces, &text)?;
                 Ok(Value::Body(self.push_text(line, Op::Push { sel, d }, vec![n, topo], text)?))
             }
+            "match" => {
+                let how = "such as a.match(b.edges(left),near(20,0,5))";
+                let v = b.take("to").unwrap_or(Value::None);
+                let Some((to, from)) = self.leads(line, v, "match", "the first argument")?.into_iter().next() else { return err(line, "match needs the edge it goes to", how) };
+                let join = match self.joins(line, b)?[..] { [] => if matches!(to, Lead::Path(_)) { Join::Touch } else { Join::Curved }, [j] => j, _ => return err(line, "match has one join", "join=\"tangent\"") };
+                let reach = self.num_or(line, b, "reach", 1.0)?;
+                if !(0.01..=1.0).contains(&reach) { return err(line, format!("the reach is {}", num(reach)), "1 changes the whole surface, 0.3 only the third beside the edge"); }
+                let full = match self.opt_num(line, b, "strength")? { Some(x) => self.positive(line, x, "strength")?, None => 1.0 };
+                let Some(s) = self.selection(line, b)? else { return err(line, "match needs the edges that move", how) };
+                let (topo, sel) = self.resolve(line, &s, n, What::Edges, &text)?;
+                Ok(Value::Body(self.push_text(line, Op::Fit { sel, to, join, full, reach }, [vec![n, topo], from].concat(), text)?))
+            }
+            "untrim" => {
+                let sel = match self.selection(line, b)? { Some(s) => Some(self.resolve(line, &s, n, What::Edges, &text)?.1), None => None };
+                let topo = self.topo(line, n)?;
+                Ok(Value::Body(self.push_text(line, Op::Untrim(sel), vec![n, topo], text)?))
+            }
             "extend" => {
                 let d = self.num_or(line, b, "d", 0.0)?;
                 if !is_length(d.abs()) { return err(line, "the length is zero or too large", "give it in mm; a negative one takes as much away"); }

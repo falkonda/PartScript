@@ -385,6 +385,16 @@ impl Kernel for Recorder {
             Ok(s)
         })
     }
+    fn fit(&self, cx: &Ctx, b: &Solid, e: &[usize], to: &Rail<'_, Solid>, reach: f64) -> KResult<Solid> {
+        self.op(cx, || {
+            let (line, x) = match to.line { Line::Edges(o, e) => (format!("{} {e:?}", o.log), e.iter().map(|i| o.edges[*i].bounds).fold(Aabb3::EMPTY, Aabb3::union)), Line::Path(p) => (format!("{p:?}"), Aabb3::from_points(along(p))) };
+            let mut s = b.clone();
+            s.bounds = s.bounds.union(x);
+            s.log = log(cx, "match", (e, line, to.join, to.full, reach), &[b]);
+            Ok(s)
+        })
+    }
+    fn untrim(&self, cx: &Ctx, b: &Solid, e: Option<&[usize]>) -> KResult<Solid> { self.op(cx, || { let mut s = b.clone(); s.log = log(cx, "untrim", e, &[b]); Ok(s) }) }
     fn seam(&self, _: &Solid, _: usize) -> KResult<Seam> { Ok(Seam { gap: 0.0, angle: 0.0, jump: 0.0, at: [Vec3::ZERO; 3], spots: vec![] }) }
     fn between(&self, a: &Solid, edge: usize, _: &Solid, _: &[usize]) -> KResult<Seam> { self.seam(a, edge) }
     fn ruled(&self, cx: &Ctx, b: &Solid, e: &[usize], along: Option<Vec3>, d: f64, angle: f64, other: bool) -> KResult<Vec<Solid>> {
