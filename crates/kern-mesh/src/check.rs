@@ -171,7 +171,7 @@ fn cross(m: &Mesh, t: usize, o: usize) -> bool {
         _ => false,
     }
 }
-fn through(a: Vec3, b: Vec3, t: [Vec3; 3]) -> bool { pierces(a, b, side(t[0], t[1], t[2], a), side(t[0], t[1], t[2], b), t) }
+pub(crate) fn through(a: Vec3, b: Vec3, t: [Vec3; 3]) -> bool { pierces(a, b, side(t[0], t[1], t[2], a), side(t[0], t[1], t[2], b), t) }
 /// Whether the line between two points goes through the inside of a triangle, or through one of its edges. `s` says on which side of it they lie.
 fn pierces(a: Vec3, b: Vec3, sa: f64, sb: f64, t: [Vec3; 3]) -> bool {
     if sa * sb >= 0.0 && !(sa > 0.0 && sb < 0.0 || sa < 0.0 && sb > 0.0) { return false; }

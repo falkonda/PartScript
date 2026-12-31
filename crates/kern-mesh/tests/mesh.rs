@@ -182,7 +182,7 @@ fn near(a: f64, b: f64, by: f64) { assert!((a - b).abs() <= by * a.abs().max(b.a
     assert!(rough(&s.mesh) < 0.5 * rough(&m), "{} of {}", rough(&s.mesh), rough(&m));
     near(s.mesh.volume(), calm.volume(), 0.003); fine(&s.mesh);
     let held = smooth(&m, 1.0, 0.7, 0.01, &never).unwrap();
-    assert!(held.mesh.p.iter().zip(&m.p).all(|(a, b)| a.dist(*b) <= 0.01 + 1e-12));
+    assert!(held.mesh.p.iter().zip(&m.joined().p).all(|(a, b)| a.dist(*b) <= 0.01 + 1e-12));
     let b = block(10.0, 20.0, 30.0);
     assert_eq!(smooth(&b, 1.0, 0.7, 5.0, &never).unwrap().mesh.volume(), b.volume());
     assert!(smooth(&m, 0.0, 0.7, 1.0, &never).unwrap().mesh == m.joined());

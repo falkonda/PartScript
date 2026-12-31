@@ -43,7 +43,7 @@ fn cooked(m: meshrepair::Mesh) -> Mesh { Mesh { p: m.vertices.into_iter().map(|p
 pub fn repair(m: &Mesh, ways: &Ways, stop: Stop<'_>) -> Res<Mended> {
     if m.p.iter().any(|p| !p.is_finite()) { return repair(&Mesh { p: m.p.iter().map(|p| if p.is_finite() { *p } else { Vec3::ZERO }).collect(), t: m.t.iter().copied().filter(|t| t.iter().all(|c| m.at(*c).is_finite())).collect() }, ways, stop); }
     let start = m.joined();
-    if start.is_empty() { return Err(No::why("There are no triangles in it")); }
+    if start.is_empty() { return Err(No::why("there are no triangles in it")); }
     let before = check(&start, stop)?;
     let mut d = Mended { before, ..Mended::default() };
     let (mut now, loose) = if ways.loose { without_dirt(&start) } else { (start.clone(), 0) };
@@ -64,7 +64,7 @@ pub fn repair(m: &Mesh, ways: &Ways, stop: Stop<'_>) -> Res<Mended> {
         if best.is_none() || left == 0 || left * 4 < holes { if best.is_some() && x.t.len() * 10 < now.t.len() * 9 { continue; } holes = left; best = Some(std::mem::take(&mut x)); }
         if holes == 0 { break; }
     }
-    let Some(mut tidy) = best else { return Err(No::why("All of its triangles are only lines")) };
+    let Some(mut tidy) = best else { return Err(No::why("all of its triangles are only lines")) };
     let mut caps = Mesh::default();
     if holes > 0 && limit > 0.0 {
         let (closed, new, count) = filled(&tidy, limit);
@@ -76,7 +76,7 @@ pub fn repair(m: &Mesh, ways: &Ways, stop: Stop<'_>) -> Res<Mended> {
     // things without any inside, such as a sheet with its back closed by the same triangles
     if tidy.is_closed() {
         (tidy, d.thin) = without_thin(tidy);
-        if tidy.is_empty() { return Err(No::why("It is only a skin without an inside, such as a sheet or a cloth. Give it a thickness instead")); }
+        if tidy.is_empty() { return Err(No::why("it is only a skin without an inside, such as a sheet or a cloth. Give it a thickness instead")); }
         tidy = outward(tidy);
         now = tidy;
         let grade = |m: &Mesh| -> Res<[usize; 3]> { let r = check(m, stop)?; Ok([r.crossing, r.crowded + r.doubled + usize::from(!cut::strict(m)), r.empty]) };

@@ -15,7 +15,7 @@ pub struct Smoothed { pub mesh: Mesh, pub off: Off }
 /// much as the triangles between are wide, so uneven triangles do not slide along the skin.
 pub fn smooth(m: &Mesh, much: f64, keep: f64, most: f64, stop: Stop<'_>) -> Res<Smoothed> {
     let start = m.joined();
-    if start.is_empty() { return Err(No::why("There are no triangles in it")); }
+    if start.is_empty() { return Err(No::why("there are no triangles in it")); }
     let n = start.p.len();
     let e = edges(&start);
     // which edges stay: rims, crowded ones, and sharp ones

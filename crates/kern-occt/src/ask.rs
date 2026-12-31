@@ -1,5 +1,5 @@
 //! Questions about bodies, and files.
-mod mesh;
+pub(crate) mod mesh;
 mod pack;
 mod picture;
 mod print;
@@ -20,6 +20,7 @@ pub fn contains(b: &Body, p: Vec3) -> Res<bool> { Ok(inside(b, &[p])?[0]) }
 
 /// Which of these places are inside. Quicker than to ask for one after the other.
 pub fn inside(b: &Body, all: &[Vec3]) -> Res<Vec<bool>> {
+    if b.net.is_some() { return crate::net::inside(b, all); }
     let what = "it cannot be told whether the point is inside";
     let x = b.bounds()?.inflate(1e-3 * b.bounds()?.size().norm());
     if b.sheet || !all.iter().any(|p| x.contains(*p)) { return Ok(vec![false; all.len()]); }
@@ -146,6 +147,9 @@ const TURN: f64 = 0.17;
 
 pub fn write(_: &Ctx, format: Format, parts: &[Part<'_, Body>]) -> Res<Vec<u8>> {
     let what = "the file cannot be written";
+    if matches!(format, Format::Step | Format::Sheet(_)) && parts.iter().flat_map(|p| p.bodies).any(|b| b.net.is_some()) {
+        return Err(KernelError::unsupported(if format == Format::Step { "a STEP file holds exact shapes, and a mesh has none" } else { "a drawing needs edges, and a mesh has none" }).hint("export the mesh as .stl, .3mf or .glb"));
+    }
     guard(what, || match format {
         Format::Stl => {
             let all: Vec<&Body> = parts.iter().flat_map(|p| p.bodies).collect();

@@ -161,3 +161,52 @@ pub(crate) fn over(a: &Mesh, to: &Tree<'_>, limit: f64) -> (Off, Vec<Aabb3>) {
     let (most, s, area) = inner.iter().fold((0.0f64, 0.0, 0.0), |s, x| (s.0.max(x.0), s.1 + x.1, s.2 + x.2));
     (Off { most: corners.into_iter().fold(most, f64::max).sqrt(), mean: if area > 0.0 { (s / area).sqrt() } else { 0.0 } }, bad)
 }
+
+/// How far two meshes lie apart. 0 if they touch, or if one of them is inside of the other.
+pub fn distance(a: &Mesh, b: &Mesh) -> f64 {
+    if a.is_empty() || b.is_empty() { return f64::INFINITY; }
+    let (a, b) = if a.t.len() <= b.t.len() { (a, b) } else { (b, a) };
+    let (ta, tb) = (Tree::new(a), Tree::new(b));
+    // a corner of each piece is enough to know whether it lies inside
+    let lies_in = |x: &Mesh, t: &Tree<'_>| { if !t.m.is_closed() { return false; } let (of, n) = x.pieces(); let mut seen = vec![false; n]; x.t.iter().zip(of).any(|(f, k)| !std::mem::replace(&mut seen[k as usize], true) && t.inside(x.at(f[0]))) };
+    if lies_in(a, &tb) || lies_in(b, &ta) { return 0.0; }
+    let best = std::sync::atomic::AtomicU64::new(f64::INFINITY.to_bits());
+    // (the bits of numbers that are not negative have the same order as they have)
+    let less = |d: f64| { best.fetch_min(d.to_bits(), std::sync::atomic::Ordering::Relaxed); };
+    let now = || f64::from_bits(best.load(std::sync::atomic::Ordering::Relaxed));
+    a.t.par_iter().step_by((a.t.len() / 2000).max(1)).for_each(|t| if let Some(d) = tb.nearest(a.at(t[0]), now()) { less(d.0); });
+    (0..a.t.len()).into_par_iter().for_each(|t| {
+        let p = a.corners(t);
+        let r = Aabb3::from_points(p);
+        let gap = |x: &Box3| (x.b.min - r.max).max(r.min - x.b.max).max(Vec3::ZERO).norm2();
+        let mut open = vec![0u32];
+        while let Some(i) = open.pop() {
+            let x = &tb.boxes[i as usize];
+            if gap(x) >= now() { continue; }
+            if x.n > 0 { for o in &tb.order[x.at as usize..(x.at + x.n) as usize] { less(between(p, b.corners(*o as usize))); } }
+            else { let (l, r) = (i + 1, x.at); if gap(&tb.boxes[l as usize]) < gap(&tb.boxes[r as usize]) { open.push(r); open.push(l); } else { open.push(l); open.push(r); } }
+        }
+    });
+    let d = now().sqrt();
+    if d < 1e-12 * (a.size() + b.size()) { 0.0 } else { d }
+}
+/// The squared distance of two triangles.
+fn between(p: [Vec3; 3], q: [Vec3; 3]) -> f64 {
+    let mut d = f64::INFINITY;
+    for k in 0..3 {
+        d = d.min(to_triangle(p[k], q).norm2()).min(to_triangle(q[k], p).norm2());
+        for j in 0..3 { d = d.min(lines(p[k], p[(k + 1) % 3], q[j], q[(j + 1) % 3])); }
+        for (a, b, t) in [(p[k], p[(k + 1) % 3], q), (q[k], q[(k + 1) % 3], p)] { if crate::check::through(a, b, t) { return 0.0; } }
+    }
+    d
+}
+/// The squared distance of two lines with ends.
+fn lines(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f64 {
+    let (u, v, w) = (b - a, d - c, a - c);
+    let (uu, vv, uv, uw, vw) = (u.norm2(), v.norm2(), u.dot(v), u.dot(w), v.dot(w));
+    let k = uu * vv - uv * uv;
+    let mut s = if k > 1e-14 * uu * vv { ((uv * vw - vv * uw) / k).clamp(0.0, 1.0) } else { 0.0 };
+    let mut t = if vv > 0.0 { (uv * s + vw) / vv } else { 0.0 };
+    if !(0.0..=1.0).contains(&t) { t = t.clamp(0.0, 1.0); s = if uu > 0.0 { ((uv * t - uw) / uu).clamp(0.0, 1.0) } else { 0.0 }; }
+    (w + u * s - v * t).norm2()
+}

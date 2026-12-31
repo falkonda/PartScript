@@ -9,6 +9,20 @@ pub enum Kind { Stl, Obj, Ply, ThreeMf }
 impl Kind {
     /// By the end of the name of a file.
     pub fn of(end: &str) -> Option<Self> { match end.to_ascii_lowercase().as_str() { "stl" => Some(Self::Stl), "obj" => Some(Self::Obj), "ply" => Some(Self::Ply), "3mf" => Some(Self::ThreeMf), _ => None } }
+    /// By what is in it, if it is one of them.
+    pub fn guess(b: &[u8]) -> Option<Self> {
+        let s = b.trim_ascii_start();
+        let says = |w: &str| s.len() >= w.len() && s[..w.len()].eq_ignore_ascii_case(w.as_bytes());
+        if b.starts_with(b"PK\x03\x04") { return Some(Self::ThreeMf); }
+        if says("ply") && s.get(3).is_some_and(u8::is_ascii_whitespace) { return Some(Self::Ply); }
+        if says("ISO-10303") { return None; }
+        if let Some(c) = b.get(80..84).and_then(|c| c.try_into().ok()) && 84 + 50 * u32::from_le_bytes(c) as usize == b.len() { return Some(Self::Stl); }
+        if says("solid") { return Some(Self::Stl); }
+        // an OBJ has no head, but soon a corner
+        let text = &b[..b.len().min(1 << 16)];
+        if text.contains(&0) { return (b.len() > 134).then_some(Self::Stl); }
+        text.split(|c| *c == b'\n').any(|l| { let mut w = l.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty()); w.next() == Some(b"v") && w.take(3).filter(|w| std::str::from_utf8(w).is_ok_and(|w| w.parse::<f64>().is_ok())).count() == 3 }).then_some(Self::Obj)
+    }
 }
 /// What a number in a file may stand for, in millimetres.
 pub const UNITS: [(&str, f64); 4] = [("mm", 1.0), ("cm", 10.0), ("m", 1000.0), ("inch", 25.4)];

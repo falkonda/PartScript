@@ -105,6 +105,7 @@ pub fn lies(b: &Body) -> Res<&[Lie]> {
         if let Some((k, t)) = b.kin() {
             return Ok(lies(k)?.iter().zip(&b.face_tags).map(|(l, from)| Lie { sits: l.sits.moved(t), hollow: l.hollow, rim: l.rim.iter().map(|p| t.point(*p)).collect(), from: from.clone() }).collect());
         }
+        if let Some(m) = b.mesh() { return Ok(vec![Lie { sits: Sits::Other, hollow: false, rim: vec![m.at(m.t[0][0])], from: b.face_tags[0].clone() }]); }
         let mut rims: Vec<Vec<Vec3>> = vec![vec![]; b.parts.faces.len()];
         for e in &b.parts.edges {
             let Some(c) = Curve::of(&e.edge) else { continue };
@@ -195,6 +196,7 @@ fn patch(face: &Face, was: &Face, t: &Triangulation, from: &[u32]) -> Res<Patch>
 
 /// Triangles and lines of a body. Neighbouring faces meet in the same points, so nothing shows through.
 pub fn show(b: &Body, fine: Fine) -> Res<Shown> {
+    if b.net.is_some() { return crate::net::show(b); }
     let what = "the body cannot be drawn";
     guard(what, || {
         let mesh = IncrementalMesh::with_parameters(&b.shape, Parameters { deflection: fine.chord, angle: fine.turn, min_size: if fine.small > 0.0 { fine.small } else { -1.0 }, ..Parameters::default() }).into_result();
@@ -265,6 +267,7 @@ pub fn show(b: &Body, fine: Fine) -> Res<Shown> {
 /// How `b` stands from `a` if both are the same shape in two places, as equal screws of an assembly are.
 /// Then what [`show`] made of `a` only has to be moved.
 pub fn apart(a: &Body, b: &Body) -> Option<Transform> {
+    if let (Some(p), Some(q)) = (&a.net, &b.net) { return p.apart(q); }
     let (p, q) = (&a.shape, &b.shape);
     if p.tshape_addr() != q.tshape_addr() || p.orientation() != q.orientation() || a.parts.faces.len() != b.parts.faces.len() { return None; }
     motion(&q.location().multiplied(&p.location().inverted()))
@@ -375,5 +378,6 @@ pub fn borders(b: &Body) -> Vec<Border> {
 pub fn called(b: &Body, all: &[(usize, u32)]) -> Body {
     let mut tags = b.face_tags.clone();
     for (i, f) in all { if let Some(t) = tags.get_mut(*i) { t.retain(|x| x != f); t.insert(0, *f); } }
+    if let Some(n) = &b.net { return crate::net::with(b.shape.clone(), n.again(), tags.swap_remove(0)); }
     Body::new(b.shape.clone(), crate::body::Parts::of(&b.shape), tags, b.edge_tags.clone())
 }

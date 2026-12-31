@@ -4,6 +4,7 @@
 //! Every tool says what it did in numbers, and what it could not do. A mesh that is fine is never changed.
 mod check;
 mod cut;
+mod looks;
 mod near;
 mod pack;
 mod read;
@@ -13,8 +14,9 @@ mod smooth;
 mod write;
 
 pub use check::{Report, check, crossings};
-pub use cut::{How, boolean, slice};
-pub use near::{Off, Tree, off};
+pub use cut::{How, boolean, rings, slice};
+pub use looks::looks;
+pub use near::{Off, Tree, distance, off};
 pub use pack::{pack, unpack};
 pub use read::{Kind, Read, Thing, UNITS, read};
 pub use reduce::{Goal, Less, reduce};

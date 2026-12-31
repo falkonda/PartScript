@@ -327,10 +327,10 @@ fn around(m: &Mesh, x: &[(u32, u32)]) -> Vec<Aabb3> { x.iter().map(|(a, b)| { le
 /// Corners in the same place have to be one before, as [`Mesh::joined`] makes them.
 pub fn reduce(m: &Mesh, goal: Goal, stop: Stop<'_>) -> Res<Less> {
     let start = m.joined();
-    if start.is_empty() { return Err(No::why("There are no triangles in it")); }
+    if start.is_empty() { return Err(No::why("there are no triangles in it")); }
     match goal {
         Goal::Count(n) => {
-            if n < 4 { return Err(No::why("A body needs at least 4 triangles")); }
+            if n < 4 { return Err(No::why("a body needs at least 4 triangles")); }
             if n >= start.t.len() { return Ok(Less { mesh: start, off: Off::default() }); }
             // it does not run through itself where the mesh before did not either
             let mut bad: Places = vec![];
@@ -350,7 +350,7 @@ pub fn reduce(m: &Mesh, goal: Goal, stop: Stop<'_>) -> Res<Less> {
             Ok(Less { off: off(&start, &mesh), mesh })
         }
         Goal::Off(d) => {
-            if !(d > 0.0) { return Err(No::why("The distance has to be more than zero")); }
+            if !(d > 0.0) { return Err(No::why("the distance has to be more than zero")); }
             // what a step costs is an average. So all is measured, and where it is too far off the next try is more careful
             let mut best = Less { mesh: start.clone(), off: Off::default() };
             let (old, whole) = (Tree::new(&start), crossings(&start, stop)?.is_empty());

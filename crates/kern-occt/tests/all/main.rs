@@ -9,6 +9,7 @@ mod free;
 mod known;
 mod meet;
 mod mirrored;
+mod net;
 mod offset;
 mod over;
 mod parts;

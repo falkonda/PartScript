@@ -19,6 +19,7 @@ mod merge;
 mod measure;
 mod meet;
 mod miss;
+mod net;
 mod over;
 mod patch;
 mod plate;
@@ -40,19 +41,21 @@ mod worked;
 pub use ask::inside;
 pub use body::Body;
 pub use meet::meet;
+pub use net::Net;
+pub use kern_mesh;
 pub use profile::through;
 pub use swell::{Course, Stand, courses};
 
 use fail::Res;
 use kern_math::{Aabb3, Frame, Transform, Vec3};
-use kern_script::kernel::{BoolOp, By, Chamfer, Ctx, EdgeInfo, FaceInfo, Format, Law, Mass, Part, Path, Profile, Strip};
+use kern_script::kernel::{BoolOp, By, Chamfer, Ctx, EdgeInfo, FaceInfo, Format, Law, Mass, MeshOp, Part, Path, Profile, Strip};
 
 /// How many threads the kernel itself may use, in the whole program; 0 means every core. Threads of the language are apart
 /// from these: give [`kern_script::Options`] a pool of the same size.
 pub fn set_threads(n: usize) { occt_parallel::set_threads(n); }
 
 /// Like [`kern_script::Kernel::swell`], with a law of its own for runs of edges that come back to their start.
-pub fn swell(cx: &Ctx, b: &Body, e: &[usize], law: &(dyn Fn(bool) -> Law + Sync)) -> Res<Body> { change::swell(cx, b, e, law) }
+pub fn swell(cx: &Ctx, b: &Body, e: &[usize], law: &(dyn Fn(bool) -> Law + Sync)) -> Res<Body> { net::plain(b)?; change::swell(cx, b, e, law) }
 
 /// Modelling through OCCT-Rust.
 #[derive(Clone, Copy, Debug, Default)]
@@ -75,38 +78,42 @@ impl kern_script::Kernel for Occt {
     fn carry(&self, cx: &Ctx, p: &Path, way: &Path) -> Res<Body> { fail::stoppable(cx, || skin::sweep(cx, p, way)) }
     fn stretch(&self, cx: &Ctx, p: &[Path], ruled: bool) -> Res<Body> { fail::stoppable(cx, || skin::loft(cx, p, ruled)) }
     fn flat(&self, cx: &Ctx, p: &Profile) -> Res<Body> { skin::flat(cx, p) }
-    fn take(&self, cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> { skin::take(cx, b, faces) }
-    fn thicken(&self, cx: &Ctx, b: &Body, front: f64, back: f64) -> Res<Body> { fail::stoppable(cx, || skin::thicken(cx, b, front, back)) }
-    fn sew(&self, cx: &Ctx, b: &[&Body], gap: f64) -> Res<Vec<Body>> { fail::stoppable(cx, || skin::sew(cx, b, gap)) }
-    fn boolean(&self, cx: &Ctx, op: BoolOp, targets: &[&Body], tools: &[&Body]) -> Res<Vec<Body>> { fail::stoppable(cx, || boolean::boolean(cx, op, targets, tools)) }
+    fn take(&self, cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> { net::plain(b)?; skin::take(cx, b, faces) }
+    fn thicken(&self, cx: &Ctx, b: &Body, front: f64, back: f64) -> Res<Body> { net::plain(b)?; fail::stoppable(cx, || skin::thicken(cx, b, front, back)) }
+    fn sew(&self, cx: &Ctx, b: &[&Body], gap: f64) -> Res<Vec<Body>> { b.iter().try_for_each(|b| net::plain(b))?; fail::stoppable(cx, || skin::sew(cx, b, gap)) }
+    fn boolean(&self, cx: &Ctx, op: BoolOp, targets: &[&Body], tools: &[&Body]) -> Res<Vec<Body>> { if targets.iter().chain(tools).any(|b| b.net.is_some()) { return fail::stoppable(cx, || net::boolean(cx, op, targets, tools)); } fail::stoppable(cx, || boolean::boolean(cx, op, targets, tools)) }
     fn skin(&self, out: &[Body], tools: &[&Body]) -> Option<(usize, String)> { miss::skin(out, tools) }
-    fn section(&self, cx: &Ctx, b: &Body, plane: &Frame) -> Res<Vec<Body>> { fail::stoppable(cx, || boolean::section(cx, b, plane)) }
-    fn fillet(&self, cx: &Ctx, b: &Body, e: &[(usize, f64)]) -> Res<Body> { fail::stoppable(cx, || change::fillet(cx, b, e, false)) }
-    fn smooth(&self, cx: &Ctx, b: &Body, e: &[(usize, f64)]) -> Res<Body> { fail::stoppable(cx, || change::fillet(cx, b, e, true)) }
-    fn swell(&self, cx: &Ctx, b: &Body, e: &[usize], law: &Law) -> Res<Body> { fail::stoppable(cx, || change::swell(cx, b, e, &|_| law.clone())) }
-    fn chamfer(&self, cx: &Ctx, b: &Body, e: &[(usize, Chamfer)]) -> Res<Body> { fail::stoppable(cx, || change::chamfer(cx, b, e)) }
-    fn alone(&self, cx: &Ctx, b: &Body, e: &[(usize, Strip)]) -> Res<Body> { fail::stoppable(cx, || change::alone(cx, b, e)) }
-    fn shell(&self, cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> { fail::stoppable(cx, || change::shell(cx, b, open, t)) }
-    fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { fail::stoppable(cx, || if b.sheet { skin::offset(cx, b, d) } else { change::offset(cx, b, d) }) }
-    fn scale(&self, _: &Ctx, b: &Body, at: Vec3, k: Vec3) -> Res<Body> { fail::guard("the body cannot be scaled", || scale::scale(b, at, k)) }
-    fn split(&self, cx: &Ctx, b: &Body, by: &By<'_, Body>) -> Res<[Vec<Body>; 2]> { fail::stoppable(cx, || cleave::split(cx, b, by)) }
-    fn score(&self, cx: &Ctx, b: &Body, faces: &[usize], by: &[By<'_, Body>]) -> Res<Body> { fail::stoppable(cx, || score::score(cx, b, faces, by)) }
-    fn extend(&self, cx: &Ctx, b: &Body, edges: &[usize], d: f64) -> Res<Body> { fail::stoppable(cx, || skin::extend(cx, b, edges, d)) }
-    fn patch(&self, cx: &Ctx, edges: &[(&Body, &[usize])], lines: &[Path], smooth: bool, full: f64) -> Res<Vec<Body>> { fail::stoppable(cx, || patch::over(cx, edges, lines, smooth, full)) }
-    fn ruled(&self, cx: &Ctx, b: &Body, edges: &[usize], along: Option<Vec3>, d: f64, angle: f64, other: bool) -> Res<Vec<Body>> { fail::stoppable(cx, || ruled::along(cx, b, edges, along, d, angle, other)) }
-    fn remove(&self, cx: &Ctx, b: &Body, f: &[usize]) -> Res<Vec<Body>> { fail::stoppable(cx, || change::remove(cx, b, f)) }
-    fn replace(&self, cx: &Ctx, b: &Body, f: &[usize], by: &By<'_, Body>) -> Res<Vec<Body>> { fail::stoppable(cx, || change::replace(cx, b, f, by)) }
-    fn push(&self, cx: &Ctx, b: &Body, f: &[usize], d: f64) -> Res<Vec<Body>> { fail::stoppable(cx, || change::push(cx, b, f, d)) }
-    fn draft(&self, cx: &Ctx, b: &Body, f: &[usize], neutral: &Frame, angle: f64) -> Res<Body> { fail::stoppable(cx, || change::draft(cx, b, f, neutral, angle)) }
+    fn section(&self, cx: &Ctx, b: &Body, plane: &Frame) -> Res<Vec<Body>> { fail::stoppable(cx, || if b.net.is_some() { net::section(cx, b, plane) } else { boolean::section(cx, b, plane) }) }
+    fn fillet(&self, cx: &Ctx, b: &Body, e: &[(usize, f64)]) -> Res<Body> { net::plain(b)?; fail::stoppable(cx, || change::fillet(cx, b, e, false)) }
+    fn smooth(&self, cx: &Ctx, b: &Body, e: &[(usize, f64)]) -> Res<Body> { net::plain(b)?; fail::stoppable(cx, || change::fillet(cx, b, e, true)) }
+    fn swell(&self, cx: &Ctx, b: &Body, e: &[usize], law: &Law) -> Res<Body> { net::plain(b)?; fail::stoppable(cx, || change::swell(cx, b, e, &|_| law.clone())) }
+    fn chamfer(&self, cx: &Ctx, b: &Body, e: &[(usize, Chamfer)]) -> Res<Body> { net::plain(b)?; fail::stoppable(cx, || change::chamfer(cx, b, e)) }
+    fn alone(&self, cx: &Ctx, b: &Body, e: &[(usize, Strip)]) -> Res<Body> { net::plain(b)?; fail::stoppable(cx, || change::alone(cx, b, e)) }
+    fn shell(&self, cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> { net::plain(b)?; fail::stoppable(cx, || change::shell(cx, b, open, t)) }
+    fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { net::plain(b)?; fail::stoppable(cx, || if b.sheet { skin::offset(cx, b, d) } else { change::offset(cx, b, d) }) }
+    fn scale(&self, _: &Ctx, b: &Body, at: Vec3, k: Vec3) -> Res<Body> { fail::guard("the body cannot be scaled", || if b.net.is_some() { net::scale(b, at, k) } else { scale::scale(b, at, k) }) }
+    fn split(&self, cx: &Ctx, b: &Body, by: &By<'_, Body>) -> Res<[Vec<Body>; 2]> { fail::stoppable(cx, || if b.net.is_some() { net::split(cx, b, by) } else { knife(by)?; cleave::split(cx, b, by) }) }
+    fn score(&self, cx: &Ctx, b: &Body, faces: &[usize], by: &[By<'_, Body>]) -> Res<Body> { net::plain(b)?; by.iter().try_for_each(knife)?; fail::stoppable(cx, || score::score(cx, b, faces, by)) }
+    fn extend(&self, cx: &Ctx, b: &Body, edges: &[usize], d: f64) -> Res<Body> { net::plain(b)?; fail::stoppable(cx, || skin::extend(cx, b, edges, d)) }
+    fn patch(&self, cx: &Ctx, edges: &[(&Body, &[usize])], lines: &[Path], smooth: bool, full: f64) -> Res<Vec<Body>> { edges.iter().try_for_each(|e| net::plain(e.0))?; fail::stoppable(cx, || patch::over(cx, edges, lines, smooth, full)) }
+    fn ruled(&self, cx: &Ctx, b: &Body, edges: &[usize], along: Option<Vec3>, d: f64, angle: f64, other: bool) -> Res<Vec<Body>> { net::plain(b)?; fail::stoppable(cx, || ruled::along(cx, b, edges, along, d, angle, other)) }
+    fn remove(&self, cx: &Ctx, b: &Body, f: &[usize]) -> Res<Vec<Body>> { net::plain(b)?; fail::stoppable(cx, || change::remove(cx, b, f)) }
+    fn replace(&self, cx: &Ctx, b: &Body, f: &[usize], by: &By<'_, Body>) -> Res<Vec<Body>> { net::plain(b)?; knife(by)?; fail::stoppable(cx, || change::replace(cx, b, f, by)) }
+    fn push(&self, cx: &Ctx, b: &Body, f: &[usize], d: f64) -> Res<Vec<Body>> { net::plain(b)?; fail::stoppable(cx, || change::push(cx, b, f, d)) }
+    fn draft(&self, cx: &Ctx, b: &Body, f: &[usize], neutral: &Frame, angle: f64) -> Res<Body> { net::plain(b)?; fail::stoppable(cx, || change::draft(cx, b, f, neutral, angle)) }
+    fn mesh(&self, cx: &Ctx, b: &Body, op: &MeshOp) -> Res<Body> { fail::stoppable(cx, || net::work(cx, b, op)) }
     fn transform(&self, _: &Ctx, b: &Body, t: &Transform, relabel: &[(u32, u32)]) -> Res<Body> { fail::guard("the body cannot be moved", || change::transform(b, t, relabel)) }
     fn faces(&self, b: &Body) -> Res<Vec<FaceInfo>> { Ok(b.faces()?.to_vec()) }
     fn edges(&self, b: &Body) -> Res<Vec<EdgeInfo>> { Ok(b.edges()?.to_vec()) }
     fn mass(&self, b: &Body) -> Res<Mass> { b.mass() }
     fn bounds(&self, b: &Body) -> Res<Aabb3> { b.bounds() }
-    fn distance(&self, _: &Ctx, a: &Body, b: &Body) -> Res<f64> { ask::distance(a, b) }
+    fn distance(&self, _: &Ctx, a: &Body, b: &Body) -> Res<f64> { if a.net.is_some() || b.net.is_some() { return net::distance(a, b); } ask::distance(a, b) }
     fn contains(&self, b: &Body, p: Vec3) -> Res<bool> { ask::contains(b, p) }
-    fn check(&self, b: &Body) -> Res<Vec<String>> { ask::check(b) }
+    fn check(&self, b: &Body) -> Res<Vec<String>> { if b.net.is_some() { net::check(b) } else { ask::check(b) } }
     fn write(&self, cx: &Ctx, format: Format, parts: &[Part<'_, Body>]) -> Res<Vec<u8>> { ask::write(cx, format, parts) }
-    fn read(&self, cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> { file::bodies(cx, bytes) }
-    fn size(&self, b: &Body) -> usize { if b.kin().is_some() { 1024 * (b.parts.faces.len() + 1) + 512 * b.parts.edges.len() } else { 4096 * (b.parts.faces.len() + 1) + 1024 * b.parts.edges.len() } }
+    fn read(&self, cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> { match net::read(cx, bytes) { Some(r) => r, None => file::bodies(cx, bytes) } }
+    fn size(&self, b: &Body) -> usize { if let Some(n) = &b.net { let (m, t) = n.source(); return if *t == Transform::IDENTITY { 24 * m.p.len() + 12 * m.t.len() + 4096 } else { 2048 + 24 * m.p.len() }; } if b.kin().is_some() { 1024 * (b.parts.faces.len() + 1) + 512 * b.parts.edges.len() } else { 4096 * (b.parts.faces.len() + 1) + 1024 * b.parts.edges.len() } }
 }
+
+/// A mesh cannot be what others are cut along.
+fn knife(by: &By<'_, Body>) -> Res<()> { match by { By::Faces(b, _) => net::plain(b), By::Plane(_) => Ok(()) } }

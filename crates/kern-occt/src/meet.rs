@@ -33,6 +33,7 @@ fn faces(all: &[By<'_, Body>], far: (Vec3, f64)) -> Res<Vec<Face>> {
 /// All lines in which the faces of `a` meet those of `b`, the longest first. Each runs on as far as its pieces do without a branch.
 /// Straight lines, circles and ellipses are exact, all others lie within 1e-7 of both sides.
 pub fn meet(a: &[By<'_, Body>], b: &[By<'_, Body>]) -> Res<Vec<Path>> {
+    for q in a.iter().chain(b) { if let By::Faces(o, _) = q { crate::net::plain(o)?; } }
     guard(WHAT, || {
         let mut far = kern_math::Aabb3::EMPTY;
         for q in a.iter().chain(b) { if let By::Faces(o, _) = q { let r = o.bounds()?; far = far.include(r.min).include(r.max); } }

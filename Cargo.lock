@@ -230,6 +230,7 @@ name = "kern-occt"
 version = "0.4.0"
 dependencies = [
  "kern-math",
+ "kern-mesh",
  "kern-script",
  "occt-approx",
  "occt-bop",

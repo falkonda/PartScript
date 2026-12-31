@@ -72,7 +72,7 @@ pub(crate) fn watched<T: Send>(stop: Stop<'_>, f: impl FnOnce(&CancelToken) -> T
     })
 }
 fn said(m: &Manifold) -> Res<()> {
-    match m.status() { Error::NoError => Ok(()), Error::Cancelled => Err(No::Stopped), Error::NotClosed | Error::NotManifold => Err(No::why("The mesh has holes, so it has no inside. Repair it first")), e => Err(No::why(format!("The mesh cannot be worked on ({e:?})"))) }
+    match m.status() { Error::NoError => Ok(()), Error::Cancelled => Err(No::Stopped), Error::NotClosed | Error::NotManifold => Err(No::why("the mesh has holes, so it has no inside. Repair it first")), e => Err(No::why(format!("the mesh cannot be worked on ({e:?})"))) }
 }
 /// Whatever has something on both of its sides goes, and what is left is one closed skin.
 pub(crate) fn rebuilt(m: &Mesh, any: bool, stop: Stop<'_>) -> Res<Mesh> {
@@ -101,7 +101,7 @@ pub fn boolean(how: How, of: &[&Mesh], by: &[&Mesh], stop: Stop<'_>) -> Res<Mesh
 
 /// The part in front of a plane, where `n` points, and the one behind it. If the mesh is closed so are both. An open one is only cut.
 pub fn slice(m: &Mesh, o: Vec3, n: Vec3, stop: Stop<'_>) -> Res<[Mesh; 2]> {
-    let n = n.normalized().ok_or_else(|| No::why("The cut has no direction"))?;
+    let n = n.normalized().ok_or_else(|| No::why("the cut has no direction"))?;
     go(stop)?;
     let d: Vec<f64> = m.p.iter().map(|p| (*p - o).dot(n)).collect();
     let near = 1e-9 * m.size();
@@ -149,3 +149,58 @@ fn parted(m: &Mesh, d: &[f64]) -> [Mesh; 2] {
 }
 /// Whether the strict reader of the library takes it: every edge has two triangles, and the skin is nowhere pinched in between.
 pub(crate) fn strict(m: &Mesh) -> bool { there(m, false).status() == Error::NoError }
+
+/// The lines along which a plane meets the skin of a closed mesh, as closed rings: with the material on their left when `n` looks at the
+/// one who sees them. Corners that lie nearer than `d` to a straight line between others are left out.
+pub fn rings(m: &Mesh, o: Vec3, n: Vec3, d: f64, stop: Stop<'_>) -> Res<Vec<Vec<Vec3>>> {
+    let n = n.normalized().ok_or_else(|| No::why("the cut has no direction"))?;
+    go(stop)?;
+    let far: Vec<f64> = m.p.iter().map(|p| (*p - o).dot(n)).collect();
+    // a corner on the plane counts as in front of it, so each triangle is met in one piece or not at all
+    let front = |c: u32| far[c as usize] >= 0.0;
+    let key = |a: u32, b: u32| (a.min(b), a.max(b));
+    let mut next: std::collections::HashMap<(u32, u32), Vec<(u32, u32)>> = std::collections::HashMap::new();
+    let mut order = vec![];
+    for t in &m.t {
+        let f = t.map(front);
+        if f[0] == f[1] && f[1] == f[2] { continue; }
+        // in at the edge that comes to the front, out at the one that leaves it
+        let (mut a, mut b) = (None, None);
+        for k in 0..3 { let j = (k + 1) % 3; if !f[k] && f[j] { a = Some(key(t[k], t[j])); } if f[k] && !f[j] { b = Some(key(t[k], t[j])); } }
+        if let (Some(a), Some(b)) = (a, b) { next.entry(b).or_default().push(a); order.push(b); }
+    }
+    let at = |(a, b): (u32, u32)| { let (x, y) = (far[a as usize], far[b as usize]); m.at(a).lerp(m.at(b), x / (x - y)) };
+    let mut all = vec![];
+    for s in order {
+        while next.get(&s).is_some_and(|l| !l.is_empty()) {
+            let mut ring = vec![];
+            let mut c = s;
+            while let Some(n) = next.get_mut(&c).and_then(Vec::pop) { ring.push(at(c)); c = n; if c == s { break; } }
+            if c != s { return Err(No::why("the mesh has holes, so it has no inside. Repair it first")); }
+            let ring = straight(ring, d);
+            if ring.len() > 2 { all.push(ring); }
+        }
+    }
+    Ok(all)
+}
+/// Leaves out what lies on the way between two others.
+fn straight(mut l: Vec<Vec3>, d: f64) -> Vec<Vec3> {
+    l.dedup_by(|a, b| a.dist(*b) <= d * 1e-3);
+    while l.len() > 1 && l[0].dist(l[l.len() - 1]) <= d * 1e-3 { l.pop(); }
+    if l.len() < 4 { return l; }
+    let k = (0..l.len()).max_by(|a, b| l[0].dist(l[*a]).total_cmp(&l[0].dist(l[*b]))).unwrap_or(0);
+    let mut keep = vec![false; l.len() + 1];
+    l.push(l[0]);
+    for i in [0, k, l.len() - 1] { keep[i] = true; }
+    let mut open = vec![(0, k), (k, l.len() - 1)];
+    while let Some((a, b)) = open.pop() {
+        if b < a + 2 { continue; }
+        let w = l[b] - l[a];
+        let off = |p: Vec3| { let v = p - l[a]; let t = (v.dot(w) / w.norm2().max(1e-300)).clamp(0.0, 1.0); (v - w * t).norm() };
+        let (i, x) = (a + 1..b).map(|i| (i, off(l[i]))).fold((a, 0.0), |m, x| if x.1 > m.1 { x } else { m });
+        if x > d { keep[i] = true; open.push((a, i)); open.push((i, b)); }
+    }
+    let mut out: Vec<Vec3> = l.iter().zip(&keep).filter(|x| *x.1).map(|x| *x.0).collect();
+    out.pop();
+    out
+}

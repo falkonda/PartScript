@@ -269,6 +269,20 @@ pub enum Format { Step, Stl, /// Named parts for a slicer, the file type 3MF.
     /// A drawing with three views and sizes.
     Sheet(crate::sheet::Paper) }
 
+/// What is done to a mesh, a body that is only triangles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MeshOp {
+    /// Makes one of a solid or a surface. The triangles are nowhere farther than `off` from it.
+    Make { off: Option<f64> },
+    /// Closes holes up to this wide, all of them without a number; turns and joins what faces the wrong way or runs through itself; and leaves out
+    /// `loose` bits.
+    Repair { holes: Option<f64>, loose: bool },
+    /// Fewer triangles: so many, or as few as stay that near to the present ones.
+    Reduce { count: Option<usize>, off: Option<f64> },
+    /// Takes the noise out, `much` from 0 to 1. Edges that turn by more than `keep` stay, and nothing moves by more than `most`.
+    Calm { much: f64, keep: f64, most: Option<f64> },
+}
+
 /// One named solid or group of solids in an export.
 pub struct Part<'a, B> {
     pub name: &'a str,
@@ -372,6 +386,9 @@ pub trait Kernel: Send + Sync {
     /// Joins surfaces along edges closer than `gap`. What is closed then comes back solid.
     fn sew(&self, cx: &Ctx, bodies: &[&Self::Body], gap: f64) -> KResult<Vec<Self::Body>>;
 
+    /// Works on a mesh. All else that needs faces or edges gives an error for one.
+    fn mesh(&self, _cx: &Ctx, _body: &Self::Body, _op: &MeshOp) -> KResult<Self::Body> { Err(KernelError::unsupported("this kernel knows no meshes")) }
+
     /// Moves the body and replaces `Origin::feature` by the second of the matching pair.
     /// `relabel` is sorted by its first member and covers every feature on the body.
     fn transform(&self, cx: &Ctx, body: &Self::Body, t: &Transform, relabel: &[(u32, u32)]) -> KResult<Self::Body>;
@@ -388,7 +405,7 @@ pub trait Kernel: Send + Sync {
     fn check(&self, body: &Self::Body) -> KResult<Vec<String>>;
 
     fn write(&self, cx: &Ctx, format: Format, parts: &[Part<'_, Self::Body>]) -> KResult<Vec<u8>>;
-    /// Reads STEP. New faces and edges get `cx.feature`.
+    /// Reads STEP, or a mesh from STL, OBJ, PLY and 3MF. New faces and edges get `cx.feature`.
     fn read(&self, cx: &Ctx, bytes: &[u8]) -> KResult<Vec<Self::Body>>;
 
     /// Approximate memory use in bytes, for the cache and the memory limit.

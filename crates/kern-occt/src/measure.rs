@@ -579,6 +579,7 @@ const MANY: usize = 48;
 
 /// Volume, area and centre of a body, and of every face its area and which of its loops are holes.
 pub struct Weight { pub mass: Mass, faces: Vec<(f64, Vec<usize>)> }
+impl Weight { pub fn only(mass: Mass) -> Self { Self { mass, faces: vec![] } } }
 
 /// Volume, area and centre alone. Boxes, curvatures and how faces meet take about as long again.
 pub fn weigh(body: &Body) -> Res<Weight> { Ok(Ready::new(body)?.weigh(body)) }
