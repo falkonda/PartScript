@@ -219,7 +219,7 @@ fn built(sheet: &Body, front: f64, back: f64, more: &[(usize, f64)], by: u32, ti
         }
         let loops: Vec<Vec<Turned>> = if up[a].is_none() && up[b].is_none() { run.iter().map(|r| vec![(r.0, r.1)]).collect() } else { vec![run.iter().map(|r| (r.0, r.1)).collect()] };
         let (way, side) = outside(&w.surf, if turned { -1.0 } else { 1.0 });
-        net.f.push(F { surf: w.surf.clone(), out: way, side, d: further(*i), open: false, turned, loops: vec![], gone: false, tilted: false, wide: w.own });
+        net.f.push(F { surf: w.surf.clone(), out: way, side, d: further(*i), open: false, turned, loops: vec![], gone: false, tilted: false, wide: w.own, ride: None });
         for run in loops {
             let outer = loop_is_outer(&net, face, &run);
             net.f[face].loops.push(Loop { id, outer, run });

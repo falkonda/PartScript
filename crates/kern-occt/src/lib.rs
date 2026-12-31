@@ -84,6 +84,7 @@ impl kern_script::Kernel for Occt {
     fn ruled(&self, cx: &Ctx, b: &Body, edges: &[usize], along: Option<Vec3>, d: f64, angle: f64, other: bool) -> Res<Vec<Body>> { ruled::along(cx, b, edges, along, d, angle, other) }
     fn remove(&self, cx: &Ctx, b: &Body, f: &[usize]) -> Res<Vec<Body>> { change::remove(cx, b, f) }
     fn replace(&self, cx: &Ctx, b: &Body, f: &[usize], by: &By<'_, Body>) -> Res<Vec<Body>> { change::replace(cx, b, f, by) }
+    fn push(&self, cx: &Ctx, b: &Body, f: &[usize], d: f64) -> Res<Vec<Body>> { change::push(cx, b, f, d) }
     fn draft(&self, cx: &Ctx, b: &Body, f: &[usize], neutral: &Frame, angle: f64) -> Res<Body> { change::draft(cx, b, f, neutral, angle) }
     fn transform(&self, _: &Ctx, b: &Body, t: &Transform, relabel: &[(u32, u32)]) -> Res<Body> { fail::guard("the body cannot be moved", || change::transform(b, t, relabel)) }
     fn faces(&self, b: &Body) -> Res<Vec<FaceInfo>> { Ok(b.faces()?.to_vec()) }

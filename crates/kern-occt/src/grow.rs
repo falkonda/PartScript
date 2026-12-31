@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
+pub mod push;
 pub mod thick;
 
 const WHAT: &str = "the faces cannot be moved that far";
@@ -73,6 +74,8 @@ pub struct F {
     pub tilted: bool,
     /// It may have to reach further than it does.
     wide: bool,
+    /// A round that went along as a whole: how far, how much its ring grew, and where its axis was.
+    ride: Option<(Vec3, f64, Axes)>,
 }
 
 /// Corners as position and parent (joined ones share an ancestor), edges and faces.
@@ -202,7 +205,7 @@ impl Net {
             }
             let t = if turned { -1.0 } else { 1.0 };
             let (out, side) = outside(&surf, t);
-            n.f.push(F { out, side, surf, d: d[i], open: open.contains(&i), turned, loops, gone: false, tilted: false, wide: false });
+            n.f.push(F { out, side, surf, d: d[i], open: open.contains(&i), turned, loops, gone: false, tilted: false, wide: false, ride: None });
         }
         for i in 0..n.f.len() {
             if n.f[i].loops.len() < 2 { continue; }
@@ -305,11 +308,23 @@ impl Net {
         self.height(f, p, self.e[e].on.iter().find(|q| q.face == f).map_or(Vec2::ZERO, |q| q.at(s))).1
     }
 
+    /// How a place that some faces share went, if rounds among them went along. A ball or ring says it alone; one along a straight edge
+    /// leaves open how far along itself.
+    fn ride(&self, faces: impl Iterator<Item = usize>) -> Option<(Vec3, f64, Axes)> {
+        let all: Vec<(Vec3, f64, Axes, bool)> = faces.filter_map(|f| { let (t, w, a) = self.f[f].ride?; Some((t, w, a, matches!(self.f[f].surf.kind, SurfKind::Cylinder { .. }))) }).collect();
+        if let Some(x) = all.iter().filter(|x| !x.3).min_by(|a, b| a.1.abs().total_cmp(&b.1.abs())) { return Some((x.0, x.1, x.2)); }
+        let first = all.first()?;
+        let (mut m, mut r) = ([Vec3::X * 1e-12, Vec3::Y * 1e-12, Vec3::Z * 1e-12], Vec3::ZERO);
+        for (t, _, a, _) in &all { for (row, x) in m.iter_mut().zip([Vec3::X, Vec3::Y, Vec3::Z]) { *row += x - a.z * a.z.dot(x); } r += *t; }
+        Some((solve(m, r).unwrap_or(first.0), 0.0, first.2))
+    }
+
     /// Point of a smooth edge after the move, also a little beyond its ends.
     fn rail(&self, e: usize, uses: &[Vec<(usize, usize)>], t: f64) -> Option<Vec3> {
         let c = self.e[e].curve.as_ref()?;
         let f = uses[e].iter().map(|u| u.0).find(|f| !self.f[*f].open).or(uses[e].first().map(|u| u.0))?;
         let p = c.beyond(t);
+        if let Some((by, wider, a)) = self.ride(uses[e].iter().map(|u| u.0)) { return Some(p + by + push::away(&a, p) * wider); }
         let near = self.e[e].on.iter().find(|q| q.face == f).map_or(Vec2::ZERO, |q| q.at((t - c.a) / (c.b - c.a)));
         let (h, n) = self.height(f, p, near);
         Some(p + n * (self.f[f].d - h))
@@ -317,6 +332,7 @@ impl Net {
 
     /// Parameter on the old curve of an edge next to the new place of one of its ends.
     fn along(&self, e: usize, end: bool, q: Vec3) -> f64 {
+        let q = q - self.ride(self.e[e].on.iter().map(|o| o.face)).map_or(Vec3::ZERO, |r| r.0);
         let Some(c) = &self.e[e].curve else { return 0.0 };
         let t = if end { c.b } else { c.a };
         match c.kind {
@@ -332,7 +348,11 @@ impl Net {
     fn corner(&self, here: &[(usize, Vec3, Vec2)], edges: &[(usize, bool)], uses: &[Vec<(usize, usize)>]) -> Result<Vec3, &'static str> {
         // Where an open face goes over smoothly into a wall, the wall alone holds the corner.
         let lifted = |f: usize| self.f[f].open && edges.iter().any(|(e, _)| self.e[*e].smooth && uses[*e].iter().any(|u| u.0 == f) && uses[*e].iter().any(|u| !self.f[u.0].open));
-        let here: Vec<&(usize, Vec3, Vec2)> = here.iter().filter(|h| !lifted(h.0)).collect();
+        // With a round that went along the corner starts from where that takes it.
+        let ride = self.ride(here.iter().map(|h| h.0));
+        let gone = |p: Vec3| ride.map_or(p, |(by, wider, a)| p + by + push::away(&a, p) * wider);
+        let here: Vec<(usize, Vec3, Vec2)> = here.iter().filter(|h| !lifted(h.0)).map(|h| (h.0, gone(h.1), h.2)).collect();
+        let here: Vec<&(usize, Vec3, Vec2)> = here.iter().collect();
         let start = mean(here.iter().map(|h| h.1));
         if let [(f, ..)] = here[..] && let SurfKind::Cone { r, sin, cos } = self.f[*f].surf.kind && edges.iter().any(|(e, _)| self.e[*e].sort == Sort::Tip) {
             let f = &self.f[*f];
@@ -346,7 +366,9 @@ impl Net {
         let most = here.iter().map(|h| self.f[h.0].d.abs()).fold(0.0, f64::max);
         let slack = if here.iter().any(|h| self.free(h.0)) { 1e-6 + 1e-2 * most } else { 1e-7 };
         let fits = |q: Vec3| here.iter().all(|(f, _, uv)| (self.height(*f, q, *uv).0 - self.f[*f].d).abs() < slack);
+        if ride.is_some() && fits(start) { return Ok(start); }
         if let [(n, fs)] = &kinds[..] {
+            if ride.is_some() { return Err("faces that go over smoothly would move differently"); }
             if fs.iter().any(|f| (self.f[*f].d - self.f[fs[0]].d).abs() > 1e-12) { return Err("faces that go over smoothly would move differently"); }
             let near = here.iter().find(|h| h.0 == fs[0]).map_or(Vec2::ZERO, |h| h.2);
             return Ok(start + *n * (self.f[fs[0]].d - self.height(fs[0], start, near).0));
@@ -547,9 +569,11 @@ impl Net {
         let [(f, _), (g, _)] = uses[i][..] else { return None };
         let on = |f: usize, s: f64| e.on.iter().find(|p| p.face == f).map_or(Vec2::ZERO, |p| p.at(s));
         // How far both ends slide along the edge.
-        let slide = |p: f64, q: Vec3| { let (p, d) = c.d1(p); Some((q - p).dot(d.normalized()?)) };
+        let ride = self.ride(uses[i].iter().map(|u| u.0));
+        let moved = |t: f64| { let (p, d) = c.d1(t); (ride.map_or(p, |(by, wider, a)| p + by + push::away(&a, p) * wider), d) };
+        let slide = |p: f64, q: Vec3| { let (p, d) = moved(p); Some((q - p).dot(d.normalized()?)) };
         let (s0, s1) = if a == b { (0.0, 0.0) } else { (slide(c.a, first)?, slide(c.b, last)?) };
-        let (p, d) = c.d1(c.a + (c.b - c.a) * s);
+        let (p, d) = moved(c.a + (c.b - c.a) * s);
         let d = d.normalized()?;
         let p = p + d * (s0 + (s1 - s0) * s);
         self.meet(&[(f, on(f, s)), (g, on(g, s))], &[(p, d)], p)

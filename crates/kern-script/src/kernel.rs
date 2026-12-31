@@ -322,6 +322,9 @@ pub trait Kernel: Send + Sync {
     /// Puts other surfaces in the place of faces, looking the same way. The faces around grow or shrink until they meet
     /// the new ones.
     fn replace(&self, cx: &Ctx, body: &Self::Body, faces: &[usize], by: &By<'_, Self::Body>) -> KResult<Vec<Self::Body>>;
+    /// Moves faces by `d` along their normals, outwards if positive. The others stay on their surfaces and grow or shrink until they
+    /// meet the moved ones again; rounds between them go along.
+    fn push(&self, cx: &Ctx, body: &Self::Body, faces: &[usize], d: f64) -> KResult<Vec<Self::Body>>;
 
     /// The surface that a line leaves behind on its way along `dir`.
     fn pull(&self, cx: &Ctx, line: &Path, dir: Vec3) -> KResult<Self::Body>;

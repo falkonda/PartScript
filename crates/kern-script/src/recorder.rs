@@ -592,6 +592,22 @@ impl Kernel for Recorder {
         })
     }
 
+    /// The faces and what lies on them move, and the others stay as they were.
+    fn push(&self, cx: &Ctx, body: &Solid, faces: &[usize], d: f64) -> KResult<Vec<Solid>> {
+        self.op(cx, || {
+            let mut out = body.clone();
+            out.volume += faces.iter().map(|i| body.faces[*i].area).sum::<f64>() * d;
+            if out.volume <= 0.0 { return Err(KernelError::failed("nothing is left").hint("move by less")); }
+            for i in faces {
+                let f = &mut out.faces[*i];
+                if let FaceKind::Flat { normal } = f.kind { let m = normal * d; f.mid += m; f.bounds = Aabb3 { min: f.bounds.min + m, max: f.bounds.max + m }; out.bounds = out.bounds.union(f.bounds); }
+                f.also.push(cx.feature);
+            }
+            out.log = log(cx, "push", (faces, d), &[body]);
+            Ok(vec![out])
+        })
+    }
+
     fn transform(&self, cx: &Ctx, body: &Solid, t: &Transform, relabel: &[(u32, u32)]) -> KResult<Solid> {
         self.op(cx, || {
             let k = t.scale();

@@ -264,6 +264,12 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             let v: Vec<Vec<K::Body>> = body()?.par_iter().enumerate().map(|(i, b)| if parts[i].is_empty() { Ok(vec![b.clone()]) } else { Ok(k.remove(cx, b, &parts[i])?) }).collect::<Res<_>>()?;
             Val::Body(Arc::new(v.into_iter().flatten().collect()))
         }
+        Op::Push { sel, d } => {
+            let topo = topology(&input[1])?;
+            let parts = split(topo, &pick(sel, topo, What::Faces)?, What::Faces);
+            let v: Vec<Vec<K::Body>> = body()?.par_iter().enumerate().map(|(i, b)| if parts[i].is_empty() { Ok(vec![b.clone()]) } else { Ok(k.push(cx, b, &parts[i], *d)?) }).collect::<Res<_>>()?;
+            Val::Body(Arc::new(v.into_iter().flatten().collect()))
+        }
         Op::Take(sel) => {
             let topo = topology(&input[1])?;
             let parts = split(topo, &pick(sel, topo, What::Faces)?, What::Faces);
