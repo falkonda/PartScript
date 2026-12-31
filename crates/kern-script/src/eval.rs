@@ -1011,6 +1011,7 @@ pub fn unknown_method(w: &Words, name: &str, ty: Ty) -> String {
     if ty == Ty::LIST && w.core_method(name).is_some_and(|s| s.recv.meets(Ty::BODY)) { return "join the bodies first: union(list)".into(); }
     if ty == Ty::SHAPE && name == "shell" { return "for a wall of 2 write s-s.offset(-2)".into(); }
     if ty == Ty::SHAPE && w.core_method(name).is_some_and(|s| s.recv.meets(Ty::BODY)) { return "extrude or revolve the shape first".into(); }
+    if ty == Ty::FORM && w.core_method(name).is_some_and(|s| s.recv.meets(Ty::BODY)) { return "make the form a body first: f.solid()".into(); }
     if let Some(c) = closest(name, fits.iter().copied()) { return format!("did you mean .{c}?"); }
     if ty == Ty::SKETCH {
         if w.core_method(name).is_some_and(|s| s.recv.meets(Ty::SHAPE)) { return format!("take its shape first: s.shape.{name}(...)"); }

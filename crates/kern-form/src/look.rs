@@ -91,6 +91,34 @@ impl Cage {
         if sets.len() == 1 { return vec![(self.clone(), (0..self.faces.len()).collect())]; }
         sets.into_values().map(|l| { let mut c = Self { points: self.points.clone(), faces: l.iter().map(|f| self.faces[*f].clone()).collect(), sharp: self.sharp.clone(), mirror: None }; c.tidy(); (c, l) }).collect()
     }
+    /// The parts that stay flat, as they lie in one plane within hard edges: their corners, the direction they look to and their area.
+    pub fn flats(&self) -> Vec<(Vec<Vec3>, Vec3, f64)> {
+        let square = |f: usize| { let f = &self.faces[f]; (0..f.len()).fold(Vec3::ZERO, |s, i| s + self.points[f[i] as usize].cross(self.points[f[(i + 1) % f.len()] as usize])) * 0.5 };
+        let mut beside: HashMap<crate::cage::Edge, Vec<usize>> = HashMap::new();
+        for (i, f) in self.faces.iter().enumerate() { for k in 0..f.len() { beside.entry(crate::cage::edge(f[k], f[(k + 1) % f.len()])).or_default().push(i); } }
+        let size = self.points.iter().map(|p| p.norm()).fold(0.0, f64::max);
+        let (mut done, mut out) = (vec![false; self.faces.len()], vec![]);
+        for i in 0..self.faces.len() {
+            if done[i] { continue; }
+            let Some(n) = square(i).normalized() else { continue };
+            let o = self.points[self.faces[i][0] as usize];
+            let flat = |f: usize| self.faces[f].iter().all(|p| (self.points[*p as usize] - o).dot(n).abs() < 1e-9 * size) && square(f).dot(n) > 0.0;
+            if !flat(i) { continue; }
+            let (mut todo, mut own, mut hard) = (vec![i], vec![], true);
+            done[i] = true;
+            while let Some(f) = todo.pop() {
+                own.push(f);
+                let c = &self.faces[f];
+                for k in 0..c.len() {
+                    let e = crate::cage::edge(c[k], c[(k + 1) % c.len()]);
+                    if self.sharp.get(&e).is_some_and(|s| crate::cage::steps(*s).is_infinite()) { continue; }
+                    match beside[&e].iter().find(|g| **g != f) { None => {} Some(g) if flat(*g) => if !std::mem::replace(&mut done[*g], true) { todo.push(*g); }, Some(_) => hard = false }
+                }
+            }
+            if hard { let mut p: Vec<u32> = own.iter().flat_map(|f| self.faces[*f].iter().copied()).collect(); p.sort_unstable(); p.dedup(); out.push((p.iter().map(|p| self.points[*p as usize]).collect(), n, own.iter().map(|f| square(*f).norm()).sum())); }
+        }
+        out
+    }
     /// What the flat faces enclose, less than 0 if they look inward.
     pub fn volume(&self) -> f64 { self.faces.iter().map(|f| (1..f.len() - 1).map(|i| self.points[f[0] as usize].dot(self.points[f[i] as usize].cross(self.points[f[i + 1] as usize])) / 6.0).sum::<f64>()).sum() }
     /// Refuses a form that runs through itself.

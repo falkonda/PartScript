@@ -486,7 +486,7 @@ pub enum Slot {
 pub fn assign(w: &Words, sig: &Sig, args: &[(Option<&str>, Ty)]) -> Result<Vec<Slot>, (String, String)> {
     let usage = || format!("usage: {}", sig.usage());
     // `side=back` where text is wanted.
-    let quotes = |p: &Param, ty: Ty| if sig.host && ty == Ty::SEL && p.ty.meets(Ty::STR) { "put the word in quotes".into() } else { usage() };
+    let quotes = |p: &Param, ty: Ty| if sig.host && ty == Ty::SEL && p.ty.meets(Ty::STR) { "put the word in quotes".into() } else if ty == Ty::FORM && p.ty.meets(Ty::BODY) { "make the form a body first: f.solid()".into() } else { usage() };
     let rest = sig.params.iter().position(|p| p.need == Need::Rest);
     let positional = rest.unwrap_or(sig.params.len());
     // Something else than True or False in the place of a switch such as `center` is one too many.
@@ -621,8 +621,8 @@ mod tests {
     #[test]
     fn table_parses_and_names_are_unique() {
         let mut seen = std::collections::HashSet::new();
-        // Only sketches and what is in them may use a name again.
-        for s in &CORE.sigs { assert!(seen.insert((s.recv == Ty::NEVER, if s.drawn() { s.recv.0 } else { 0 }, s.name)), "{} twice", s.name); }
+        // Only sketches, forms and what is in them may use a name again.
+        for s in &CORE.sigs { assert!(seen.insert((s.recv == Ty::NEVER, if s.drawn() || s.recv == Ty::FORM || s.recv == Ty::BITS { s.recv.0 } else { 0 }, s.name)), "{} twice", s.name); }
         assert!(CORE.sigs.len() > 80);
         assert_eq!(CORE.core_method("fillet").unwrap().usage(), "fillet(r, sel..., smooth=, to=, ease=, chain=, r=, len=, z=, ...)");
     }

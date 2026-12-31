@@ -104,6 +104,13 @@ closed path (with holes a list), `shape.surface()` flat. `.thicken(t)` makes a s
 `patch(tube.edges(top),smooth=True,bulge=1)` closes a run of open edges or paths, without `smooth` it may have a kink there.
 `ruled(b.edges(top),d,angle=0)` sends lines out of edges: 0 goes on like the face beside them, 90 upright on it, `other=True` the other face, `along=Z` a direction.
 
+**Forms** are soft shapes, shaped like clay by a cage of faces: `f=form(box(60,110,38),n=[2,4,2])`, also from `sphere` (`n=3`), `cylinder` (`n=[8,2]`),
+`torus`, `form(shape,h)` or `form(points,[[0,1,2,3],...],sharp=[[0,1]])`. `f.symmetric(X)` first, then both sides follow.
+`f.at([0,0,9],sel,reach=20)` `f.rotate(X,20,sel)` `f.scale(0.8,sel)` move parts of the cage; `f.pull(12,sel)` or `f.pull([x,y,z],sel)` grows new faces,
+`f.inset(4,sel)` `f.loop(X,parts=3)` `f.bridge(left,right,rings=1)` `f.fill()` `f.delete(sel)` `f.weld(gap=0.1)` `f.sharp(0.5,sel)` (1 hard) `f.relax()`
+`f.flatten(bottom)` `f.finer()` `f.union(g)`. Selectors work on the cage; `f.points(front and top)` `f.edges(..)` `f.faces(..)` choose one kind.
+`f.solid()` is an exact body for holes, rounds and shells; an open form gives `f.surface()` to thicken.
+
 **Sketch**, when corners would need solving: draw roughly, then give rules and sizes.
 `s=sketch()`; `a=s.line([x,y],[x,y])` `s.arc(a.end,[mid],[end])` `s.circle(c,r)` `s.rect([x,y],[x,y])`
 `s.poly([x,y],...)` (lists of lines) `s.point([x,y])`; places drawn alike are one point; `help=True` draws guides. Rules:
