@@ -320,7 +320,7 @@ holes, rounds, shells and everything else.
 | `form(points,faces,sharp=)` | the cage as numbers: faces as the numbers of their corners, walked around as seen from outside. `sharp=[[0,1],[1,2,0.5]]` names edges by two points |
 | `f.at([x,y,z],sel...,reach=)` | moves faces, edges or points; without a choice all of it. With `reach` what is near comes along, less and less up to that distance |
 | `f.rotate(axis,deg,sel...)`, `f.scale(k,sel...)` | turns and scales them around their own middle, or around `at=` |
-| `f.pull(d,sel...)` | pulls new faces out of these, `d` straight out or along `[x,y,z]` |
+| `f.pull(d,sel...)` | pulls new faces out of these, `d` straight out or along `[x,y,z]`. An open border grows by its edges: `f.pull(8,f.edges(outer))` |
 | `f.inset(d,sel...)` | a smaller face inside of the face |
 | `f.loop(sel...,at=,parts=)` | a loop of new edges across these edges, in the middle, at `at` (0 to 1) or in `parts` |
 | `f.bridge(a,b,rings=)` | joins two faces, or two openings named by an edge, with a tunnel or a neck |
