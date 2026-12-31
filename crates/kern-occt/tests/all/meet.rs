@@ -73,6 +73,18 @@ fn balls_cones_rings_and_free_faces() {
     let l = meet(&[By::Faces(&a, &every(&a))], &[By::Faces(&b, &every(&b))]).unwrap();
     assert_eq!(l.len(), 1);
     whole(&l[0]);
+    // a cut straight across a wall gives its place there to compare with
+    let q = places(&l[0]);
+    for p in q.iter().skip(3).step_by(q.len() / 9) {
+        let cut = Frame::from_z(Vec3::new(p.x, 0.0, 0.0), Vec3::X).unwrap();
+        for w in [&a, &b] {
+            let l = meet(&[By::Faces(w, &every(w))], &[By::Plane(cut)]).unwrap();
+            let Seg3::Line { a, b } = &l[0].segs[0] else { panic!("{l:?}") };
+            let d = (*b - *a).normalized().unwrap();
+            let off = (*p - *a).cross(d).norm();
+            assert!(off < 2e-7, "{off} at {p:?}");
+        }
+    }
 }
 
 #[test]
@@ -82,4 +94,40 @@ fn what_does_not_meet_is_said() {
     assert!(e.message.contains("do not meet"), "{e:?}");
     let p = |z: f64| By::Plane(Frame::from_z(Vec3::new(0.0, 0.0, z), Vec3::Z).unwrap());
     assert!(meet(&[p(0.0)], &[p(1.0)]).unwrap_err().message.contains("without an end"));
+}
+
+#[test]
+fn touching_and_overlapping_sides() {
+    let b = body("cylinder(10,40)");
+    // a plane that only touches a cylinder has one line with it
+    let l = meet(&[By::Faces(&b, &round(&b))], &[By::Plane(Frame::from_z(Vec3::new(10.0, 0.0, 0.0), Vec3::X).unwrap())]);
+    if let Ok(l) = &l { assert!(l.len() == 1 && matches!(&l[0].segs[..], [Seg3::Line { a, b }] if (a.x - 10.0).abs() < 1e-6 && a.y.abs() < 1e-3 && (a.dist(*b) - 40.0).abs() < 1e-6), "{l:?}"); } else { assert!(l.unwrap_err().message.contains("do not meet")); }
+    // two flat faces in one plane share an area: its border is what they meet in
+    let (p, q) = (body("box(20,20,5)"), body("box(20,20,5).move(10,0,0)"));
+    let (t, u) = (faces(&p, |f| f.mid.z > 4.9), faces(&q, |f| f.mid.z > 4.9));
+    // the same face twice as well
+    for (b, f, x) in [(&q, &u, 0.0), (&p, &t, -10.0)] {
+        let l = meet(&[By::Faces(&p, &t)], &[By::Faces(b, f)]).unwrap();
+        assert!(l.len() == 1 && l[0].segs.len() == 4 && closed(&l[0]), "{l:?}");
+        lies(&l, |p| (p.z - 5.0).abs().max((x - p.x).max(0.0)));
+    }
+}
+
+#[test]
+fn far_from_the_middle_and_very_small() {
+    // five metres away, and a pipe of a tenth of a millimetre
+    for (k, at) in [(1.0, 5000.0), (0.01, 0.0), (100.0, 0.0)] {
+        let a = body(&format!("cylinder({},{},center=True).move({at},0,0)", 10.0 * k, 60.0 * k));
+        let b = body(&format!("cylinder({},{},center=True).rotate(X,90).move({at},0,0)", 7.0 * k, 60.0 * k));
+        let l = meet(&[By::Faces(&a, &round(&a))], &[By::Faces(&b, &round(&b))]).unwrap();
+        assert!(l.len() == 2 && l.iter().all(closed), "{k} {at} {}", l.len());
+        lies(&l, |p| ((p.x - at).hypot(p.y) - 10.0 * k).abs().max(((p.x - at).hypot(p.z) - 7.0 * k).abs()));
+    }
+    // equal pipes meet in two ellipses that cross
+    let (a, b) = (body("cylinder(10,60,center=True)"), body("cylinder(10,60,center=True).rotate(X,90)"));
+    let l = meet(&[By::Faces(&a, &round(&a))], &[By::Faces(&b, &round(&b))]).unwrap();
+    assert!(l.len() == 2 && l.iter().all(closed), "{}", l.len());
+    lies(&l, |p| (p.y.abs() - p.z.abs()).abs());
+    // each stays in its own plane
+    assert!(l.iter().all(|l| { let q = places(l); q.iter().all(|p| (p.y - p.z).abs() < 1e-6) || q.iter().all(|p| (p.y + p.z).abs() < 1e-6) }));
 }
