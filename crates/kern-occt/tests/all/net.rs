@@ -1,6 +1,6 @@
 //! Bodies that are only triangles, among solids, with the words of the language.
 use crate::common::*;
-use kern_occt::kern_mesh::{write, Kind, Mesh};
+use kern_occt::kern_mesh::{obj, ply, stl, Mesh};
 use kern_occt::Occt;
 use kern_script::kernel::Kernel;
 use kern_script::{Options, Report, Runner};
@@ -33,7 +33,7 @@ fn a_solid_becomes_a_mesh_and_works_like_one() {
 
 #[test]
 fn joined_and_cut_with_solids() {
-    let hole = PI * 16.0 * 10.0;
+    let hole = PI * 64.0 * 10.0;
     for (src, want) in [
         ("b=box(20,20,10).mesh()-cylinder(8,30)", 4000.0 - hole),
         ("b=box(20,20,10)-cylinder(8,30).mesh(off=0.002)", 4000.0 - hole),
@@ -42,20 +42,21 @@ fn joined_and_cut_with_solids() {
         ("b=union(box(20,20,10).mesh(),box(5,5,40),box(40,5,5))", mass("b=union(box(20,20,10),box(5,5,40),box(40,5,5))").volume),
     ] { near(volume(src), want, 2e-3, src); assert!(one(src).mesh().is_some(), "{src}"); }
     // what no mesh touches stays a solid
-    assert!(one("b=box(10,10,10)-box(5,5,5).mesh().at(50,0,0)").mesh().is_none() || volume("b=box(10,10,10)-box(5,5,5).mesh().at(50,0,0)") == 1000.0);
+    let r = run("b=box(10,10,10)-box(5,5,5).mesh().at(50,0,0)");
+    assert!(r.ok() && r.to_string().contains("misses") && r.bodies[0].1[0].mesh().is_none(), "{r}");
 }
 
 #[test]
 fn split_and_flat_cut() {
-    near(volume("a,b=box(20,20,10).mesh().split(Z,1)"), 20.0 * 20.0 * 4.0, 1e-9, "the upper part");
-    near(volume("b,a=box(20,20,10).mesh().split(Z,1)"), 20.0 * 20.0 * 6.0, 1e-9, "the lower part");
+    near(volume("a,b=box(20,20,10).mesh().split(Z,1)"), 20.0 * 20.0 * 9.0, 1e-9, "the upper part");
+    near(volume("b,a=box(20,20,10).mesh().split(Z,1)"), 20.0 * 20.0, 1e-9, "the lower part");
     let whole = "s=box(20,20,10)-cylinder(8,30)\n";
-    let want = mass(&format!("{whole}b=s.section(Z,1).extrude(3)")).volume;
-    near(volume(&format!("{whole}b=s.mesh(off=0.002).section(Z,1).extrude(3)")), want, 2e-3, "a face with a hole in it");
+    let want = mass(&format!("{whole}b=s.section(Z,1).thicken(3)")).volume;
+    near(volume(&format!("{whole}b=s.mesh(off=0.002).section(Z,1).thicken(3)")), want, 2e-3, "a face with a hole in it");
     // a ring within a ring
     let tubes = "s=cylinder(40,10)-cylinder(30,20)+(cylinder(20,10)-cylinder(10,20))\n";
-    let r = run(&format!("{tubes}f=s.mesh(off=0.002).section(X,0)"));
-    assert!(r.ok(), "{r}");
+    let want = mass_of_pieces(&format!("{tubes}b=s.section(X,0)")).area;
+    near(mass_of_pieces(&format!("{tubes}b=s.mesh(off=0.002).section(X,0)")).area, want, 2e-3, "a ring within a ring");
 }
 
 /// A cube with a side missing, one side the wrong way round and a loose crumb.
@@ -73,8 +74,7 @@ fn broken() -> Mesh {
 #[test]
 fn files_come_in_as_meshes_and_are_repaired() {
     let m = broken();
-    for (kind, name) in [(Kind::Stl, "s.stl"), (Kind::Obj, "s.obj"), (Kind::Ply, "s.ply"), (Kind::ThreeMf, "s.3mf")] {
-        let file = write(kind, &[("s", &m)], 1.0).unwrap();
+    for (name, file) in [("s.stl", stl(&[&m])), ("s.obj", obj(&[("s", &m)])), ("s.ply", ply(&m))] {
         let r = with(&format!("s=load(\"{name}\")\nb=s.repair()\nb"), name, file.clone());
         assert!(r.ok(), "{name}\n{r}");
         let b = &r.bodies.iter().find(|x| x.0 == "b").unwrap().1[0];
@@ -99,15 +99,17 @@ fn out_again() {
     let r = run("b=box(20,20,10).mesh()-cylinder(8,30)\nexport(b,\"b.stl\")\nexport(b,\"b.3mf\")\nexport(b,\"b.glb\")\nexport(b,\"b.png\")");
     assert!(r.ok(), "{r}");
     assert_eq!(r.exports.len(), 4);
-    let back = with("b=load(\"b.stl\")\nb", "b.stl", r.exports[0].bytes.to_vec());
-    assert!(back.ok(), "{back}");
-    near(Occt.mass(&back.bodies[0].1[0]).unwrap().volume, volume("b=box(20,20,10).mesh()-cylinder(8,30)"), 1e-5, "there and back");
+    for (i, name) in ["b.stl", "b.3mf"].iter().enumerate() {
+        let back = with(&format!("b=load(\"{name}\")\nb"), name, r.exports[i].bytes.to_vec());
+        assert!(back.ok(), "{back}");
+        near(Occt.mass(&back.bodies[0].1[0]).unwrap().volume, volume("b=box(20,20,10).mesh()-cylinder(8,30)"), 1e-5, "there and back");
+    }
 }
 
 #[test]
 fn says_what_a_mesh_cannot_do() {
-    for s in ["fillet(1)", "chamfer(1)", "shell(1)", "offset(1)", "hole(3)", "draft(5)"] { let src = format!("b=box(9,9,9).mesh().{s}"); let r = run(&src); let t = r.to_string(); assert!(!r.ok() && !t.contains("panic"), "{src}\n{t}"); println!("{src}: {}", t.lines().take(3).collect::<Vec<_>>().join(" / ")); }
-    wrong("b=box(9,9,9).mesh().fillet(1)", "only triangles");
+    for s in ["fillet(1)", "chamfer(1)", "shell(1)", "offset(1)", "draft(5)"] { let src = format!("b=box(9,9,9).mesh().{s}"); let r = run(&src); let t = r.to_string(); assert!(!r.ok() && !t.contains("panic"), "{src}\n{t}"); println!("{src}: {}", t.lines().take(3).collect::<Vec<_>>().join(" / ")); }
+    wrong("b=box(9,9,9).mesh().fillet(1)", "a mesh has none that");
     wrong("b=box(9,9,9).repair()", "no mesh");
     wrong("b=box(9,9,9).mesh().reduce()", "one of the two");
     wrong("b=box(9,9,9).mesh().reduce(100,off=1)", "one of the two");
