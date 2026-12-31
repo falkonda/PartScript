@@ -3,7 +3,7 @@ use crate::body::{Body, Parts, all, compound};
 use crate::boolean::boolean;
 use crate::fail::{Explain, Res, guard, note, short};
 use crate::merge::merge;
-use crate::geom::{Curve, at, ax1, gauss, of_vec, ovec, pnt};
+use crate::geom::{Curve, Surf, SurfKind, at, ax1, gauss, of_vec, ovec, pnt};
 use crate::profile::{self, Outline};
 use kern_math::{Frame, Transform, Vec2, Vec3};
 use kern_script::kernel::{BoolOp, Ctx, ErrorKind, KernelError, Nurbs, Path, Profile, Seg3, wound};
@@ -14,6 +14,7 @@ use occt_geom::geom2d::Line2d;
 use occt_gp::{Dir2d, Pnt2d};
 use occt_prim::MakeRevol;
 use occt_prim::prism::MakePrism;
+use occt_sewing::Sewing;
 use occt_topo::{Builder, Edge, Face, Orientation, Shape, ShapeEnum, Vertex, Wire, top_exp};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -479,6 +480,8 @@ pub fn sweep(cx: &Ctx, p: &Profile, path: &Path) -> Res<Body> {
 
     // Carry the outline along, with everything that can go wrong on the way.
     let mut runs = vec![Run { pieces: vec![], from: Transform::IDENTITY, twist: 0.0, before: first, after: None }];
+    // The places along a ring without a corner, which can also be closed without a union.
+    let mut ring: Option<Vec<Vec3>> = None;
     let (mut now, mut volume, mut sure) = (Transform::IDENTITY, 0.0, true);
     for (i, p) in list.iter().enumerate() {
         let tight = |at: Vec3, r: f64, need: f64| KernelError::failed(format!("the path bends at {} with radius {}, tighter than the shape allows", say(at), short(r))).hint(format!("make that radius larger than {}, or the shape smaller", short(need)));
@@ -544,6 +547,7 @@ pub fn sweep(cx: &Ctx, p: &Profile, path: &Path) -> Res<Body> {
                     if need > 1.0 - 1e-6 { return Err(KernelError::failed(format!("the path bends at {} with radius {}, tighter than the shape allows", say(*p), short(1.0 / k.norm()))).hint(format!("make that radius larger than {}, or the shape smaller", short(need / k.norm())))); }
                 }
             }
+            ring = Some(stops.iter().map(|s| s.0).collect());
             // Turned, every piece goes by itself: the port joins them badly.
             let some = if turned { 1 } else { r.pieces.len().div_ceil(2) };
             let (mut t, mut gone) = (Transform::IDENTITY, 0.0);
@@ -560,9 +564,13 @@ pub fn sweep(cx: &Ctx, p: &Profile, path: &Path) -> Res<Body> {
     for r in &runs { parts.extend(run(cx, &tool, r)?); }
     let single = parts.len() == 1;
     let b = if single { parts.remove(0) } else {
-        let mut v = boolean(cx, BoolOp::Union, &parts.iter().collect::<Vec<_>>(), &[]).map_err(|e| if e.kind == ErrorKind::Cancelled { e } else { KernelError::failed("the pieces of the sweep cannot be joined").hint("round the corners of the path with r=") })?;
-        if v.len() != 1 { note(what, &format!("{} separate pieces", v.len())); return Err(KernelError::failed("the pieces of the sweep cannot be joined").hint("round the corners of the path with r=")); }
-        v.remove(0)
+        let made = boolean(cx, BoolOp::Union, &parts.iter().collect::<Vec<_>>(), &[]).and_then(|mut v| if v.len() == 1 { Ok(v.remove(0)) } else { note(what, &format!("{} separate pieces", v.len())); Err(KernelError::failed("the pieces do not touch")) });
+        match made {
+            Ok(b) => b,
+            Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
+            // Where a ring goes on smoothly, its pieces touch in a whole face. The last digit of the path can decide whether the port sees that, so the walls are sewn then.
+            Err(_) => ring.filter(|l| !close(l, tool.reach)).and_then(|_| sewn(cx, &runs, &parts).inspect_err(|e| note("ring", e)).ok()).ok_or_else(|| KernelError::failed("the pieces of the sweep cannot be joined").hint("round the corners of the path with r="))?,
+        }
     };
     let v = b.mass()?.volume;
     let slack = if list.iter().any(|p| p.is_free()) { 1e-4 } else { 1e-6 };
@@ -571,6 +579,40 @@ pub fn sweep(cx: &Ctx, p: &Profile, path: &Path) -> Res<Body> {
     // Where the path crosses itself the union is smaller than the sum.
     if v < volume * (1.0 - slack) && sure && (single || !crowded(&parts)?) { return Err(KernelError::failed(what)); }
     Ok(merge(b))
+}
+
+/// Whether a closed way comes back so close to itself that what is `reach` wide would touch itself.
+fn close(l: &[Vec3], reach: f64) -> bool {
+    let mut at = vec![0.0];
+    for w in l.windows(2) { at.push(at[at.len() - 1] + w[0].dist(w[1])); }
+    let all = at[at.len() - 1];
+    // An arc as tight as it may be is this long when it has come back so far.
+    (0..l.len()).any(|i| (i + 1..l.len()).any(|j| { let d = at[j] - at[i]; d.min(all - d) > 1.01 * PI * reach && l[i].dist(l[j]) < 2.02 * reach }))
+}
+
+/// A ring from the walls of its runs, without the faces in which they touch.
+fn sewn(cx: &Ctx, runs: &[Run], parts: &[Body]) -> Res<Body> {
+    let what = "the pieces of the ring do not fit together";
+    if runs.len() != parts.len() { return Err(KernelError::failed(what)); }
+    guard(what, || {
+        let mut s = Sewing::new(1e-5, true, true, true, false);
+        for (r, b) in runs.iter().zip(parts) {
+            let ends = [r.pieces[0].point(false), r.pieces[r.pieces.len() - 1].point(true)];
+            let mut caps = 0;
+            for f in &b.parts.faces {
+                let k = Surf::of(f)?;
+                // half a ring has both ends in one plane, so it counts that the face lies in it, not which end it is
+                if matches!(k.kind, SurfKind::Plane) && ends.iter().any(|(p, d)| k.at.z.cross(*d).norm() < 1e-4 && (*p - k.at.o).dot(k.at.z).abs() < 1e-5) { caps += 1; continue; }
+                s.add(f.as_shape()).because(what)?;
+            }
+            if caps != 2 { note(what, &caps); return Err(KernelError::failed(what)); }
+        }
+        s.perform().because(what)?;
+        note(what, &(s.nb_free_edges(), s.nb_multiple_edges(), s.nb_contigous_edges()));
+        let b = Body::made(glue(&all(s.sewed_shape(), ShapeEnum::Face), what)?, cx.feature);
+        let bad = crate::ask::check(&b)?;
+        if bad.is_empty() { Ok(b) } else { note(what, &bad); Err(KernelError::failed(what)) }
+    })
 }
 
 /// Whether bodies that do not follow each other come close.

@@ -6,6 +6,7 @@ use crate::body::{Body, Side, all, moved_box};
 use crate::fail::{Explain, Res, note};
 use crate::geom::{Curve, CurveKind, Surf, SurfKind, at, coord, gauss};
 use crate::spline::{Base, Fast};
+use crate::worked::Worked;
 use kern_math::{Aabb3, Point2, Transform, Vec3};
 use kern_script::kernel::{Bend, EdgeInfo, EdgeKind, FaceInfo, FaceKind, KernelError, Mass, Origin};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
@@ -17,7 +18,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::rc::Rc;
-use std::sync::OnceLock;
 
 pub struct Info {
     pub faces: Vec<FaceInfo>,
@@ -577,11 +577,11 @@ pub struct Weight { pub mass: Mass, faces: Vec<(f64, Vec<usize>)> }
 pub fn weigh(body: &Body) -> Res<Weight> { Ok(Ready::new(body)?.weigh(body)) }
 
 /// Everything. `weight` may be known already.
-pub fn measure(body: &Body, weight: &OnceLock<Res<Weight>>) -> Res<Info> {
+pub fn measure(body: &Body, weight: &Worked<Res<Weight>>) -> Res<Info> {
     let parts = &body.parts;
     let many = parts.faces.len() > MANY;
     let ready = Ready::new(body)?;
-    let weight = weight.get_or_init(|| Ok(ready.weigh(body))).as_ref().map_err(KernelError::clone)?;
+    let weight = weight.get_or(|| Ok(ready.weigh(body))).as_ref().map_err(KernelError::clone)?;
     let Ready { curves, skins, edge_box, of_face } = &ready;
     let boxed = |i: usize| skins[i].bounds(of_face[i].iter().fold(Aabb3::EMPTY, |b, (e, _)| b.union(edge_box[*e])));
     let face_box: Vec<Aabb3> = if many { (0..skins.len()).into_par_iter().map(boxed).collect() } else { (0..skins.len()).map(boxed).collect() };
