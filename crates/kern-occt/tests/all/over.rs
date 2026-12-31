@@ -52,3 +52,10 @@ fn only_the_chosen_edge() {
     near(-grown(b, "b.chamfer(1,top and front,line,chain=False)"), 30.0 * left(0.0) + ends, 1e-5, "a chamfer");
     assert!(grown(b, "b.fillet(1,top and front,line)") < -110.0 * left(0.0) * 0.3, "without it the round goes all around");
 }
+
+#[test]
+fn past_a_notch_beside_the_edge() {
+    // A pocket that comes out of the wall within the reach of the round: it is all the same what is cut first.
+    let (b, notch) = ("b=box([0,0,0],[40,40,6])", "b-=poly([36.2,0],[36.8,0],[39.3,1.5],[39.3,6],[34,6],[34,1.5]).extrude(3).at(z=3)");
+    for step in ["b.fillet(5,right and front)", "b.chamfer(5,right and front)"] { near(volume(&format!("{b}\n{notch}\n{step}")), volume(&format!("{b}\n{step}\n{notch}")), 1e-7, step); }
+}

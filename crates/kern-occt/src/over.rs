@@ -311,7 +311,42 @@ pub fn overruns(b: &Body, edges: &[(usize, Cut)]) -> bool {
         }
         Ok(false)
     };
-    runs(b, edges).is_ok_and(|r| r.iter().any(|r| one(r).unwrap_or(false)))
+    match runs(b, edges) { Ok(r) => r.iter().any(|r| one(r).unwrap_or_else(|e| { note("overruns", &e.message); false })), Err(e) => { note("overruns", &e.message); false } }
+}
+
+/// Whether a body `n` that has these strips lacks a part of one. The port may let a strip end at a notch beside the edge.
+pub fn strays(b: &Body, n: &Body, edges: &[(usize, Cut)], feature: u32) -> bool {
+    let one = |r: &Run, new: &[Skin]| -> Res<bool> {
+        let (p, s) = sides(b, r)?;
+        let (tips, on, _) = wedge(p, &s, r.cut, r.concave, [None; 2])?;
+        // near its ends another strip may meet it
+        let rim = 1.5 * tips[0].dist(p).max(tips[1].dist(p)) / if let Way::Ring { r, .. } = r.line { r } else { 1.0 };
+        let (lo, hi) = if r.to - r.from > 2.0 * rim { (r.from + rim, r.to - rim) } else { let m = 0.5 * (r.from + r.to); (m, m) };
+        for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let f = r.line.frame(lo + (hi - lo) * t).because(WHAT)?;
+            for k in [0.06, 0.5, 0.94] {
+                let q = match r.cut {
+                    Cut::Bevel(_) => tips[0] + (tips[1] - tips[0]) * k,
+                    Cut::Round(size) => {
+                        // the middle of the ball lies on the far side of the strip
+                        let side = tips[1] - tips[0];
+                        let deep = (size * size - 0.25 * side.norm2()).max(0.0).sqrt();
+                        let m = (tips[0] + tips[1]) * 0.5;
+                        let c = m + (m - on).normalized().because(WHAT)? * deep;
+                        let (a, z) = (tips[0] - c, tips[1] - c);
+                        let turn = a.cross(z).atan2(a.dot(z)) * k;
+                        c + a * turn.cos() + a.perp() * turn.sin()
+                    }
+                };
+                let q = f.to_world(Vec3::new(q.x, q.y, 0.0));
+                if new.iter().any(|s| { let uv = place(&s.surf, q, Vec2::ZERO); s.surf.d0(uv.x, uv.y).dist(q) < 1e-4 && s.holds(uv) }) { continue; }
+                if crate::ask::contains(b, q)? != r.concave { note("over", &format!("a strip is missing at {q:?}")); return Ok(true); }
+            }
+        }
+        Ok(false)
+    };
+    let new: Vec<Skin> = n.parts.faces.iter().zip(&n.face_tags).filter(|x| x.1.contains(&feature)).filter_map(|x| Skin::of(x.0).ok()).collect();
+    runs(b, edges).is_ok_and(|r| r.iter().any(|r| one(r, &new).unwrap_or(false)))
 }
 
 fn say(v: &[Body]) -> String { format!("{} ({:.4})", v.len(), v.iter().filter_map(|b| b.mass().ok()).map(|m| m.volume).sum::<f64>()) }
@@ -511,12 +546,27 @@ pub fn over(cx: &Ctx, b: &Body, on: &Body, edges: &[(usize, Cut)]) -> Res<Body> 
     for (i, r) in runs.iter().enumerate() { for v in &r.ends {
         if matches!(r.line, Way::Ring { .. }) && r.to - r.from > TAU - 1e-6 { continue; }
         let others: Vec<&Run> = runs.iter().enumerate().filter(|(j, o)| *j != i && o.ends.iter().any(|w| is(v, w))).map(|x| x.1).collect();
-        if others.iter().any(|o| o.concave != r.concave) || others.len() > 1 && matches!(r.cut, Cut::Round(_)) { return no("the strips meet in a corner"); }
+        if others.iter().any(|o| o.concave != r.concave) || others.len() > 1 { return no("the strips meet in a corner"); }
     } }
     let quiet = Ctx::new(cx.feature, cx.cancel.clone());
     let (mut add, mut take) = (vec![], vec![]);
     let mut tools = vec![];
-    for r in &runs { let (t, whole, strip) = tool(&quiet, b, r)?; if r.concave { add.extend(t); } else { take.extend(t); } tools.push((whole, strip)); }
+    let mut done: Vec<(usize, Body, Aabb3)> = vec![];
+    for (i, r) in runs.iter().enumerate() {
+        let (t, whole, strip) = tool(&quiet, b, r)?;
+        // two strips that do not begin at the same corner must leave something between them
+        for x in &t {
+            let room = x.bounds()?;
+            for (j, y, box_) in &done {
+                if *j == i || runs[*j].concave != r.concave || runs[*j].ends.iter().any(|v| r.ends.iter().any(|w| is(v, w))) || !room.intersects(box_) { continue; }
+                let both = boolean(&quiet, BoolOp::Intersection, &[x], &[y])?;
+                if both.iter().map(|b| b.mass().map(|m| m.volume)).sum::<Result<f64, _>>()? > 1e-7 * x.mass()?.volume { return no("two strips run into each other"); }
+            }
+            done.push((i, x.clone(), room));
+        }
+        if r.concave { add.extend(t); } else { take.extend(t); }
+        tools.push((whole, strip));
+    }
     // around a corner that sticks out both go on until they meet
     for ([i, j], v) in turns(b, &runs)? {
         let both = boolean(&quiet, BoolOp::Intersection, &[&tools[i].0], &[&tools[j].0])?;

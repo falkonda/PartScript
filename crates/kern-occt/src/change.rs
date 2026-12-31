@@ -266,7 +266,8 @@ pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<B
     let (first, mut spare) = Spare::after(|| try_fillet(cx, b, &run, r, grows, smooth, &lines));
     if let Ok(n) = first {
         // no part of a round is flat: such a face only closes a hole that the port was left with
-        if !smooth && patched(&n, cx.feature) && let Some(b) = past(cx, b, &cuts, &v, grows, &|e| port(e).filter(|n| !patched(n, cx.feature)))? { return Ok(b); }
+        let bad = |n: &Body, e: &[usize]| patched(n, cx.feature) || crate::over::strays(b, n, &cuts.iter().filter(|c| e.contains(&c.0)).copied().collect::<Vec<_>>(), cx.feature);
+        if !smooth && bad(&n, &run) && let Some(b) = past(cx, b, &cuts, &v, grows, &|e| port(e).filter(|n| !bad(n, e)))? { return Ok(b); }
         return told(n);
     }
     if run.len() > v.len() {
@@ -287,16 +288,17 @@ pub fn alone(cx: &Ctx, b: &Body, edges: &[(usize, Strip)]) -> Res<Body> {
     firm(b)?;
     let (v, grows) = corners(b, edges.iter().map(|e| e.0), "round")?;
     let chosen: Vec<(usize, Strip)> = edges.iter().filter(|e| v.contains(&e.0)).copied().collect();
+    let cuts = chosen.iter().map(|(i, s)| Ok((*i, match s { Strip::Round(r) => Cut::Round(*r), Strip::Bevel(c) => bevel(b, *i, c)? }))).collect::<Res<Vec<_>>>()?;
+    let what = "this cannot end where the edge goes on smoothly";
+    let made = guard(what, || crate::over::over(cx, b, b, &cuts)).and_then(|n| sound(b, n, grows, 1e-6).map_err(|e| { note("alone", &e); KernelError::failed(what) }));
+    let why = match made { Ok(n) => return Ok(n), Err(e) if e.kind == ErrorKind::Cancelled => return Err(e), Err(_) => KernelError::failed(what).hint("let it go on along the smooth edges") };
     if onwards(b, &v)?.is_empty() {
         let rounds: Vec<(usize, f64)> = chosen.iter().filter_map(|e| if let Strip::Round(r) = e.1 { Some((e.0, r)) } else { None }).collect();
         if rounds.len() == chosen.len() { return fillet(cx, b, &rounds, false); }
         let bevels: Vec<(usize, Chamfer)> = chosen.iter().filter_map(|e| if let Strip::Bevel(c) = e.1 { Some((e.0, c)) } else { None }).collect();
         if bevels.len() == chosen.len() { return chamfer(cx, b, &bevels); }
     }
-    let cuts = chosen.iter().map(|(i, s)| Ok((*i, match s { Strip::Round(r) => Cut::Round(*r), Strip::Bevel(c) => bevel(b, *i, c)? }))).collect::<Res<Vec<_>>>()?;
-    let what = "this cannot end where the edge goes on smoothly";
-    let n = guard(what, || crate::over::over(cx, b, b, &cuts)).map_err(|e| if e.kind == ErrorKind::Cancelled { e } else { KernelError::failed(what).hint("let it go on along the smooth edges") })?;
-    sound(b, n, grows, 1e-6).map_err(|e| { note("alone", &e); KernelError::failed(what).hint("let it go on along the smooth edges") })
+    Err(why)
 }
 
 /// Whether a round has flat faces of its own.
@@ -409,7 +411,11 @@ pub fn chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)]) -> Res<Body> {
     let port = |e: &[usize]| try_chamfer(cx, b, &edges.iter().filter(|x| e.contains(&x.0)).copied().collect::<Vec<_>>(), 1.0, Grows::Unsure).ok();
     if crate::over::turning(b, &cuts) && let Some(b) = past(cx, b, &cuts, &v, grows, &|e| port(e).filter(|_| !crate::over::turning(b, &cuts.iter().filter(|c| e.contains(&c.0)).copied().collect::<Vec<_>>())))? { return Ok(b); }
     let (first, mut spare) = Spare::after(|| try_chamfer(cx, b, &edges, 1.0, grows));
-    if let Ok(b) = first { return Ok(b); }
+    if let Ok(n) = first {
+        let bad = |n: &Body, e: &[usize]| crate::over::strays(b, n, &cuts.iter().filter(|c| e.contains(&c.0)).copied().collect::<Vec<_>>(), cx.feature);
+        if bad(&n, &edges.iter().map(|e| e.0).collect::<Vec<_>>()) && let Some(b) = past(cx, b, &cuts, &v, grows, &|e| port(e).filter(|n| !bad(n, e)))? { return Ok(b); }
+        return Ok(n);
+    }
     if edges.len() > v.len() {
         let edges: Vec<(usize, Chamfer)> = edges.iter().filter(|e| v.contains(&e.0)).copied().collect();
         let (second, s) = Spare::after(|| try_chamfer(cx, b, &edges, 1.0, grows));
