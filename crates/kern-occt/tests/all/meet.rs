@@ -131,3 +131,31 @@ fn far_from_the_middle_and_very_small() {
     // each stays in its own plane
     assert!(l.iter().all(|l| { let q = places(l); q.iter().all(|p| (p.y - p.z).abs() < 1e-6) || q.iter().all(|p| (p.y + p.z).abs() < 1e-6) }));
 }
+
+/// As it stands in a path, where the first pole is the end of what comes before.
+fn written(c: &kern_script::kernel::Nurbs<Vec3>) -> String {
+    let p: Vec<String> = c.poles[1..].iter().map(|p| format!("[{:.9},{:.9},{:.9}]", p.x, p.y, p.z)).collect();
+    let weights = if c.weights.is_empty() { String::new() } else { format!(",weights={:?}", c.weights) };
+    format!("nurbs({},degree={},knots={:?}{weights})", p.join(","), c.degree, c.knots)
+}
+
+/// The last digits of a path differ from one computer to the next, and in a written script. A ring closes with all of them.
+#[test]
+fn a_bead_closes_whatever_the_last_digits_are() {
+    let (a, b) = (body("cylinder(15,100,center=True)"), body("cylinder(9,100,center=True).rotate(X,90)"));
+    let l = meet(&[By::Faces(&a, &round(&a))], &[By::Faces(&b, &round(&b))]).unwrap();
+    let mut n = 1u64;
+    let mut hair = || { n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((n >> 33) as f64 / (1u64 << 30) as f64 - 1.0) * 1e-9 };
+    let mut size = None;
+    for i in 0..24 {
+        let mut segs = l[i % 2].segs.clone();
+        for s in &mut segs { if let Seg3::Nurbs(c) = s { let k = c.poles.len(); for p in &mut c.poles[1..k - 1] { *p = *p + Vec3::new(hair(), hair(), hair()); } } }
+        let text: Vec<String> = segs.iter().map(|s| if let Seg3::Nurbs(c) = s { written(c) } else { panic!("{s:?}") }).collect();
+        let p = places(&Path { segs: segs.clone() })[0];
+        let r = body(&format!("circle(1).sweep(path([{:?},{:?},{:?}],{}))", p.x, p.y, p.z, text.join(",")));
+        assert_eq!(Occt.check(&r).unwrap(), Vec::<String>::new());
+        let v = Occt.mass(&r).unwrap().volume;
+        assert!((v - *size.get_or_insert(v)).abs() < 1e-4, "{v} {size:?}");
+        assert!(r.parts.faces.len() <= 2, "{}", r.parts.faces.len());
+    }
+}
