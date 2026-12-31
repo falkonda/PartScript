@@ -111,6 +111,7 @@ pub enum Op {
     Bounds,
     Check,
     Solids,
+    Inertia,
     Inside(Vec3),
     /// Inputs: two bodies.
     Distance,
@@ -244,6 +245,7 @@ impl Op {
             Op::Bounds => { h.u64(23); }
             Op::Check => { h.u64(24); }
             Op::Solids => { h.u64(25); }
+            Op::Inertia => { h.u64(33); }
             Op::Inside(p) => { h.u64(26); feed3(h, *p); }
             Op::Distance => { h.u64(27); }
             Op::Overlap => { h.u64(28); }
@@ -298,6 +300,7 @@ impl Op {
             Op::Bounds => "box",
             Op::Check => "check",
             Op::Solids => "solids",
+            Op::Inertia => "inertia",
             Op::Inside(_) => "inside",
             Op::Distance => "dist",
             Op::Overlap => "overlap",
@@ -310,7 +313,7 @@ impl Op {
 
     /// Makes a body, as opposed to a query.
     pub fn is_body(&self) -> bool {
-        !matches!(self, Op::Topo | Op::Mass | Op::Bounds | Op::Check | Op::Solids | Op::Inside(_) | Op::Distance | Op::Overlap | Op::Get(_) | Op::Count(..) | Op::Describe(..) | Op::Info)
+        !matches!(self, Op::Topo | Op::Mass | Op::Inertia | Op::Bounds | Op::Check | Op::Solids | Op::Inside(_) | Op::Distance | Op::Overlap | Op::Get(_) | Op::Count(..) | Op::Describe(..) | Op::Info)
     }
 
     /// The first input is a body whose features live on in the result.

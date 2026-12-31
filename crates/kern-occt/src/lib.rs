@@ -105,6 +105,7 @@ impl kern_script::Kernel for Occt {
     fn faces(&self, b: &Body) -> Res<Vec<FaceInfo>> { Ok(b.faces()?.to_vec()) }
     fn edges(&self, b: &Body) -> Res<Vec<EdgeInfo>> { Ok(b.edges()?.to_vec()) }
     fn mass(&self, b: &Body) -> Res<Mass> { b.mass() }
+    fn squares(&self, b: &Body) -> Res<[f64; 6]> { measure::squares(b) }
     fn bounds(&self, b: &Body) -> Res<Aabb3> { b.bounds() }
     fn distance(&self, _: &Ctx, a: &Body, b: &Body) -> Res<f64> { ask::distance(a, b) }
     fn contains(&self, b: &Body, p: Vec3) -> Res<bool> { ask::contains(b, p) }
