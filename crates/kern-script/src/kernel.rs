@@ -312,6 +312,9 @@ pub trait Kernel: Send + Sync {
     fn shell(&self, cx: &Ctx, body: &Self::Body, open: &[usize], thickness: f64) -> KResult<Self::Body>;
     /// Moves every face outward by `d`, or inward if negative.
     fn offset(&self, cx: &Ctx, body: &Self::Body, d: f64) -> KResult<Self::Body>;
+    /// Moves every place away from `at`, so that the body is `k` times as large along X, Y and Z. All factors are more than 0.
+    /// The parts and their names stay. Circles become ellipses where the factors differ.
+    fn scale(&self, cx: &Ctx, body: &Self::Body, at: Vec3, k: Vec3) -> KResult<Self::Body>;
     /// Tilts faces so the body gets narrower along `neutral.z` for a positive `angle`; the
     /// section in the frame's xy plane stays.
     fn draft(&self, cx: &Ctx, body: &Self::Body, faces: &[usize], neutral: &Frame, angle: f64) -> KResult<Self::Body>;
