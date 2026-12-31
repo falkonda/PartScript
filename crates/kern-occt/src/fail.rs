@@ -1,5 +1,5 @@
 //! Errors of the port as one line for the script.
-use kern_script::kernel::{KernelError, KResult};
+use kern_script::kernel::{Ctx, KernelError, KResult};
 use std::cell::Cell;
 use std::fmt::Debug;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -37,8 +37,21 @@ pub fn guard<T>(what: &str, f: impl FnOnce() -> Res<T>) -> Res<T> {
     let before = QUIET.replace(true);
     let r = catch_unwind(AssertUnwindSafe(f));
     QUIET.set(before);
-    r.unwrap_or_else(|_| Err(KernelError::failed(what)))
+    r.unwrap_or_else(|why| Err(if why.is::<occt_parallel::Stopped>() { KernelError::cancelled() } else { KernelError::failed(what) }))
 }
+
+/// The same for work that may last long: it ends soon after the run is cancelled, also inside the port.
+pub fn stoppable<T>(cx: &Ctx, f: impl FnOnce() -> Res<T>) -> Res<T> {
+    let cancel = cx.cancel.clone();
+    let r = occt_parallel::stoppable(std::sync::Arc::new(move || cancel.is_cancelled()), f);
+    // Something may have been taken for a failure on the way up.
+    if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
+    r.unwrap_or_else(|_| Err(KernelError::cancelled()))
+}
+
+/// For loops on the cores that the whole program shares: while a thread waits there, it does jobs of others, which must not end
+/// when this work does.
+pub fn shared<T>(f: impl FnOnce() -> T) -> T { occt_parallel::unasked(f) }
 
 /// A length as it is shown in a message.
 pub fn short(x: f64) -> String {

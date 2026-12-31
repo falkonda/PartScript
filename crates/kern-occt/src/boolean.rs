@@ -1,6 +1,6 @@
 //! Joining, cutting and intersecting, with the origin of every face and edge.
 use crate::body::{Body, Parts, Tags, all, children, compound};
-use crate::fail::{Explain, Res, guard, note, short};
+use crate::fail::{self, Explain, Res, guard, note, short, stoppable};
 use crate::geom::{Curve, Surf, ax3};
 use crate::merge::merge;
 use crate::score::KEPT;
@@ -122,7 +122,10 @@ fn swept(shape: &Shape) -> Res<()> {
     Ok(())
 }
 
-fn run(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body]) -> Res<Vec<Body>> {
+/// It may stand on another thread than the one that asked for it, so it looks for itself whether it is still wanted.
+fn run(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body]) -> Res<Vec<Body>> { stoppable(cx, || run_all(cx, op, a, b)) }
+
+fn run_all(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body]) -> Res<Vec<Body>> {
     if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
     let (name, what) = match op { Operation::Fuse => ("join", "the bodies cannot be joined"), Operation::Cut => ("cut", "the cut failed"), _ => ("intersection", "the intersection failed") };
     let shapes = |v: &[&Body]| v.iter().map(|b| b.shape.clone()).collect::<Vec<_>>();
@@ -239,11 +242,11 @@ fn groups(all: &[&Body]) -> Res<Vec<Vec<usize>>> {
 
 fn unite(cx: &Ctx, all: &[&Body]) -> Res<Vec<Body>> {
     if all.iter().any(|b| b.sheet) { return Err(KernelError::failed("surfaces are not joined with solids").hint("sew(a,b) joins surfaces that meet in an edge; or make them solid first with .thicken(t)")); }
-    let parts: Vec<Vec<Body>> = groups(all)?.into_par_iter().map(|g| {
+    let parts: Vec<Vec<Body>> = { let g = groups(all)?; fail::shared(|| g.into_par_iter().map(|g| {
         let v: Vec<&Body> = g.iter().map(|i| all[*i]).collect();
         if v.len() == 1 { return Ok(vec![v[0].clone()]); }
         run(cx, Operation::Fuse, &v[..1], &v[1..])
-    }).collect::<Res<_>>()?;
+    }).collect::<Res<_>>())? };
     let out: Vec<Body> = parts.into_iter().flatten().collect();
     // What stayed apart by no more than a hair was surely meant to touch.
     if let Some(d) = slip(&out.iter().collect::<Vec<_>>()) { cx.remark(format!("faces miss each other by {d}, so the bodies do not touch"), HINT); }
@@ -259,14 +262,14 @@ pub fn boolean(cx: &Ctx, op: BoolOp, targets: &[&Body], tools: &[&Body]) -> Res<
     match op {
         BoolOp::Union => unite(cx, &targets.iter().chain(tools).copied().collect::<Vec<_>>()),
         BoolOp::Difference => {
-            let v: Vec<Vec<Body>> = targets.par_iter().map(|t| { let k = near(t)?; if k.is_empty() { Ok(vec![(*t).clone()]) } else { run(cx, Operation::Cut, &[t], &k) } }).collect::<Res<_>>()?;
+            let v: Vec<Vec<Body>> = fail::shared(|| targets.par_iter().map(|t| { let k = near(t)?; if k.is_empty() { Ok(vec![(*t).clone()]) } else { run(cx, Operation::Cut, &[t], &k) } }).collect::<Res<_>>())?;
             Ok(v.into_iter().flatten().collect())
         }
         BoolOp::Intersection => {
             // The common part with several tools is the common part with their union.
             let one = if tools.len() > 1 { unite(cx, tools)? } else { tools.iter().map(|b| (*b).clone()).collect() };
             let pairs: Vec<(&Body, &Body)> = targets.iter().flat_map(|t| one.iter().map(move |o| (*t, o))).collect();
-            let v: Vec<Vec<Body>> = pairs.par_iter().map(|(t, o)| if reach(t)?.intersects(&reach(o)?) { run(cx, Operation::Common, &[t], &[o]) } else { Ok(vec![]) }).collect::<Res<_>>()?;
+            let v: Vec<Vec<Body>> = fail::shared(|| pairs.par_iter().map(|(t, o)| if reach(t)?.intersects(&reach(o)?) { run(cx, Operation::Common, &[t], &[o]) } else { Ok(vec![]) }).collect::<Res<_>>())?;
             Ok(v.into_iter().flatten().collect())
         }
     }

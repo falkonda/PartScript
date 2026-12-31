@@ -512,6 +512,11 @@ impl Kernel for Recorder {
         out.log = log(cx, "swell", (edges, law), &[body]);
         Ok(out)
     }
+    fn alone(&self, cx: &Ctx, body: &Solid, edges: &[(usize, Strip)]) -> KResult<Solid> {
+        let rounds: Vec<(usize, f64)> = edges.iter().filter_map(|e| if let Strip::Round(r) = e.1 { Some((e.0, r)) } else { None }).collect();
+        let bevels: Vec<(usize, Chamfer)> = edges.iter().filter_map(|e| if let Strip::Bevel(c) = e.1 { Some((e.0, c)) } else { None }).collect();
+        if bevels.is_empty() { self.fillet(cx, body, &rounds) } else { self.chamfer(cx, body, &bevels) }
+    }
     fn chamfer(&self, cx: &Ctx, body: &Solid, edges: &[(usize, Chamfer)]) -> KResult<Solid> {
         self.op(cx, || {
             let mut out = body.clone();

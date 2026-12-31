@@ -559,7 +559,8 @@ impl Surf {
     }
 
     /// `spot` for all pairs, `u` by `u`.
-    pub fn spots(&self, us: &[f64], vs: &[f64]) -> Option<Vec<(Vec3, Vec3)>> {
+    pub fn spots(&self, us: &[f64], vs: &[f64]) -> Option<Vec<(Vec3, Vec3)>> { crate::fail::shared(|| self.all_spots(us, vs)) }
+    fn all_spots(&self, us: &[f64], vs: &[f64]) -> Option<Vec<(Vec3, Vec3)>> {
         let fast = if matches!(self.kind, SurfKind::Other) { self.fast() } else { None };
         let Some(fast) = fast else { return us.par_iter().map(|u| vs.iter().map(|v| self.spot(*u, *v)).collect::<Option<Vec<_>>>()).collect::<Option<Vec<_>>>().map(|v| v.concat()) };
         let at: Vec<(f64, f64, Base)> = vs.iter().map(|v| { let y = self.inside(0.0, *v).1; (*v, y, fast.base(y)) }).collect();

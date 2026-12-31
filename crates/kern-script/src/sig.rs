@@ -204,8 +204,8 @@ shape|path|list.revolve(deg:num=,axis:list=,at:list=) body
 shape|list|path.sweep(path:path|list|shape) body
 
 body|pick.hole(d:num|str,at:list=,depth:num=,on:sel=,cbore:list=,csink:list=,head:str=) body
-body|pick|shape|list.fillet(r:num,*sel:sel,smooth:bool=,to:num|list=,ease:bool=) same
-body|pick|shape|list.chamfer(d:num,*sel:sel,d2:num=,on:sel=) same
+body|pick|shape|list.fillet(r:num,*sel:sel,smooth:bool=,to:num|list=,ease:bool=,chain:bool=) same
+body|pick|shape|list.chamfer(d:num,*sel:sel,d2:num=,on:sel=,chain:bool=) same
 shape|pick.surface() body
 shape.outline() path|list
 body.thicken(t:num,center:bool=) body
@@ -589,6 +589,6 @@ mod tests {
         // Only sketches and what is in them may use a name again.
         for s in &CORE.sigs { assert!(seen.insert((s.recv == Ty::NEVER, if s.drawn() { s.recv.0 } else { 0 }, s.name)), "{} twice", s.name); }
         assert!(CORE.sigs.len() > 80);
-        assert_eq!(CORE.core_method("fillet").unwrap().usage(), "fillet(r, sel..., smooth=, to=, ease=, r=, len=, z=, ...)");
+        assert_eq!(CORE.core_method("fillet").unwrap().usage(), "fillet(r, sel..., smooth=, to=, ease=, chain=, r=, len=, z=, ...)");
     }
 }

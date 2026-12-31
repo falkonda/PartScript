@@ -1,4 +1,5 @@
 //! All integration tests in one program: linking the port takes longer than running them.
+mod aside;
 mod common;
 mod docs;
 mod draft;
@@ -9,6 +10,7 @@ mod known;
 mod meet;
 mod mirrored;
 mod offset;
+mod over;
 mod parts;
 mod patch;
 mod promises;
