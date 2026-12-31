@@ -176,7 +176,7 @@ impl<'a> Aside<'a> {
         for (i, f) in n.parts.faces.iter().enumerate() {
             let s = Skin::of(f)?;
             if !s.surf.same(&was) && !matches!(was.kind, SurfKind::Other) { continue; }
-            let uv = place(&s.surf, p, Vec2::ZERO);
+            let uv = s.foot(p);
             if s.surf.d0(uv.x, uv.y).dist(p) < 1e-6 && s.holds_by(uv, 1e-7, &mut FaceClassifier::new()) { return Ok(Some(i)); }
         }
         Ok(None)

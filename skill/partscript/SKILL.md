@@ -153,6 +153,9 @@ selected alone, such as for `.offset(2,area=[70,80])`.
 match that many); a body: what came from it; `"name"`: made by the step with `name="name"`;
 `new`: made by the last step. `b.edges(sel)` on a line shows what matches.
 
+**Meshes** `load("scan.stl")` (also `.obj` `.ply` `.3mf`) or `b.mesh(off=0.05)` gives a body of triangles. It moves, joins, cuts and splits like
+others; `.repair()` closes holes, `.reduce(5000)` or `.reduce(off=0.1)` makes it lighter, `.smooth(0.3)` takes noise out. It has no edges, so no `.fillet`, and no `.step`.
+
 **Questions** `b` (all in one line, also for 2D) `b.volume` `b.area` `b.center` `b.inertia` ([x,y,z], bodies: volume × distance², about the centre) `b.box` `b.size` `b.valid`
 `b.solids` `b.inside(x,y,z)` `dist(a,b)` `overlap(a,b)` `b.faces(sel).count`.
 

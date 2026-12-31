@@ -9,7 +9,7 @@ use crate::flat;
 use crate::graph::{Field, HolePoint, HoleSpec, Lead, Op};
 use crate::hash::Hasher;
 use crate::hull;
-use crate::kernel::{Bend, BoolOp, EdgeInfo, EdgeKind, Join, Kernel, Law, Nurbs, Origin, Profile};
+use crate::kernel::{Bend, BoolOp, EdgeInfo, EdgeKind, Join, Kernel, Law, MeshOp, Nurbs, Origin, Profile};
 use crate::select::{CORNERS, Ids, Sel, Topo, What, Word, axis, pick};
 use crate::shape::{self, Bad, Elem};
 use crate::sig::{Sig, Slot, Ty};
@@ -1582,6 +1582,31 @@ impl<K: Kernel> Eval<'_, K> {
                 let sel = self.selection(line, b)?.unwrap_or(Sel::Word(Word::All));
                 if let Some((m, f)) = sel.misuse(what) { return err(line, m, f); }
                 Ok(Value::Pick(Arc::new(Pick { body: n, what, sel: Arc::new(sel), text })))
+            }
+            "mesh" => {
+                let off = self.opt_num(line, b, "off")?;
+                if off.is_some_and(|d| !(d > 0.0) || !is_length(d)) { return err(line, "off is how far the triangles may lie from the body", "give it in mm, such as b.mesh(off=0.05)"); }
+                Ok(Value::Body(self.push(line, Op::Mesh(MeshOp::Make { off }), vec![n])?))
+            }
+            "repair" => {
+                let holes = self.opt_num(line, b, "holes")?;
+                if holes.is_some_and(|d| !(d >= 0.0)) { return err(line, "holes is how wide a hole may be to be closed", "give it in mm; 0 leaves all holes open"); }
+                let loose = !matches!(b.take("loose"), Some(Value::Bool(true)));
+                Ok(Value::Body(self.push(line, Op::Mesh(MeshOp::Repair { holes, loose }), vec![n])?))
+            }
+            "reduce" => {
+                let (count, off) = (self.opt_num(line, b, "n")?, self.opt_num(line, b, "off")?);
+                if count.is_some() == off.is_some() { return err(line, "reduce needs one of the two: how many triangles, or how far off they may be", "b.reduce(5000) or b.reduce(off=0.1)"); }
+                if count.is_some_and(|n| !(4.0..=4e9).contains(&n)) { return err(line, "a mesh needs at least 4 triangles", "b.reduce(5000)"); }
+                if off.is_some_and(|d| !(d > 0.0) || !is_length(d)) { return err(line, "off is how far the new triangles may be from the old ones", "give it in mm, such as b.reduce(off=0.1)"); }
+                Ok(Value::Body(self.push(line, Op::Mesh(MeshOp::Reduce { count: count.map(|n| n.round() as usize), off }), vec![n])?))
+            }
+            "smooth" => {
+                let (much, keep, most) = (self.num_or(line, b, "much", 0.3)?, self.num_or(line, b, "keep", 40.0)?, self.opt_num(line, b, "most")?);
+                if !(0.0..=1.0).contains(&much) { return err(line, "much goes from 0 to 1", "b.smooth(0.3)"); }
+                if !(0.0..=180.0).contains(&keep) { return err(line, "keep is the angle from which an edge stays sharp", "give it in degrees, such as keep=40"); }
+                if most.is_some_and(|d| !(d >= 0.0)) { return err(line, "most is how far a place may move", "give it in mm, such as most=0.1"); }
+                Ok(Value::Body(self.push(line, Op::Mesh(MeshOp::Calm { much, keep: keep.to_radians(), most }), vec![n])?))
             }
             "thicken" => {
                 let (t, both) = (self.num_or(line, b, "t", 0.0)?, self.centred(line, b)?);

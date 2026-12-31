@@ -3,12 +3,12 @@
 use crate::body::{Body, all};
 use crate::boolean::{History, sheets, trace};
 use crate::fail::{Explain, Res, guard, note};
-use crate::geom::{Curve, Surf, at};
-use crate::grow::place;
+use crate::geom::{Curve, at};
 use crate::heal::middle;
+use crate::measure::Skin;
 use crate::merge::merge;
 use crate::sweep::say;
-use kern_math::{Vec2, Vec3};
+use kern_math::Vec3;
 use kern_script::kernel::{By, Ctx, KernelError};
 use occt_bop::ShapeKey;
 use occt_bop::bopalgo::{Builder as Splitter, BuilderSolid};
@@ -20,11 +20,11 @@ use std::collections::{HashMap, HashSet};
 const WHAT: &str = "the body cannot be split";
 
 /// A face of the cutting surface, and the way it looks.
-struct Blade { face: Face, surf: Surf, turned: bool }
+struct Blade { face: Face, skin: Skin }
 
 impl Blade {
-    fn of(f: &Face) -> Res<Self> { Ok(Self { surf: Surf::of(f)?, turned: f.as_shape().orientation() == Orientation::Reversed, face: f.clone() }) }
-    fn normal(&self, p: Vec3) -> Option<Vec3> { let q = place(&self.surf, p, Vec2::ZERO); self.surf.normal(q.x, q.y).map(|n| if self.turned { -n } else { n }) }
+    fn of(f: &Face) -> Res<Self> { Ok(Self { skin: Skin::of(f)?, face: f.clone() }) }
+    fn normal(&self, p: Vec3) -> Option<Vec3> { let q = self.skin.foot(p); self.skin.normal(q.x, q.y) }
 }
 
 struct Cut<'a>(&'a Splitter);
@@ -123,15 +123,15 @@ fn flat(own: &[Shape], knife: &HashMap<ShapeKey, usize>, blades: &[Blade]) -> Re
         let k = match parts.iter().position(|p| p.0 == g) { Some(k) => k, None => { parts.push((g, vec![], None)); parts.len() - 1 } };
         parts[k].1.push(own[i].clone());
         let face = Face::from_shape_unchecked(own[i].oriented(Orientation::Forward));
-        let surf = Surf::of(&face)?;
+        let skin = Skin::of(&face)?;
         for e in &edges[i] {
             let Some(b) = cuts.get(&ShapeKey(e.clone())) else { continue };
             let Some(c) = Curve::of(&Edge::from_shape_unchecked(e.clone())) else { continue };
             // the way into the face, seen along its surface: the inside is to the left of its edges
             let (p, d) = c.d1(c.a + 0.47 * (c.b - c.a));
             let d = if e.orientation() == Orientation::Reversed { -d } else { d };
-            let q = place(&surf, p, Vec2::ZERO);
-            let (Some(n), Some(m)) = (surf.normal(q.x, q.y), blades[*b].normal(p)) else { continue };
+            let q = skin.foot(p);
+            let (Some(n), Some(m)) = (skin.normal(q.x, q.y), blades[*b].normal(p)) else { continue };
             // a cut that stops within the face leaves it whole
             if crate::body::children(&own[i]).iter().flat_map(crate::body::children).any(|x| x.is_same(e) && x.orientation() == Orientation::Internal) { return Err(ends(p)); }
             let s = n.cross(d).normalized().map_or(0.0, |w| w.dot(m));

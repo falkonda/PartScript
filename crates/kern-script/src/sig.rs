@@ -242,6 +242,10 @@ body.center() list
 body.inertia() list
 body|shape.box() list
 body|shape.size() list
+body.mesh(off:num=) body
+body.repair(holes:num=,loose:bool=) body
+body.reduce(n:num=,off:num=) body
+body.smooth(much:num=,keep:num=,most:num=) body
 body.solids() num
 body.valid() bool
 body.info() str
