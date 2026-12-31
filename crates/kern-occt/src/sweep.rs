@@ -564,12 +564,14 @@ pub fn sweep(cx: &Ctx, p: &Profile, path: &Path) -> Res<Body> {
     for r in &runs { parts.extend(run(cx, &tool, r)?); }
     let single = parts.len() == 1;
     let b = if single { parts.remove(0) } else {
-        let made = boolean(cx, BoolOp::Union, &parts.iter().collect::<Vec<_>>(), &[]).and_then(|mut v| if v.len() == 1 { Ok(v.remove(0)) } else { note(what, &format!("{} separate pieces", v.len())); Err(KernelError::failed("the pieces do not touch")) });
+        // Where a ring goes on smoothly, its pieces touch in a whole face. Sewing the walls is far quicker then than a union, which looks at
+        // every pair of faces, and the last digit of the path can decide whether the port sees the common face at all.
+        let whole = ring.filter(|l| !close(l, tool.reach)).and_then(|_| sewn(cx, &runs, &parts).inspect_err(|e| note("ring", e)).ok());
+        let made = if let Some(b) = whole { Ok(b) } else { boolean(cx, BoolOp::Union, &parts.iter().collect::<Vec<_>>(), &[]).and_then(|mut v| if v.len() == 1 { Ok(v.remove(0)) } else { note(what, &format!("{} separate pieces", v.len())); Err(KernelError::failed("the pieces do not touch")) }) };
         match made {
             Ok(b) => b,
             Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
-            // Where a ring goes on smoothly, its pieces touch in a whole face. The last digit of the path can decide whether the port sees that, so the walls are sewn then.
-            Err(_) => ring.filter(|l| !close(l, tool.reach)).and_then(|_| sewn(cx, &runs, &parts).inspect_err(|e| note("ring", e)).ok()).ok_or_else(|| KernelError::failed("the pieces of the sweep cannot be joined").hint("round the corners of the path with r="))?,
+            Err(_) => return Err(KernelError::failed("the pieces of the sweep cannot be joined").hint("round the corners of the path with r=")),
         }
     };
     let v = b.mass()?.volume;
