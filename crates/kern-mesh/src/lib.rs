@@ -64,6 +64,17 @@ impl Mesh {
         let (m, w) = all.into_iter().fold((Vec3::ZERO, 0.0), |s, x| (s.0 + x.0, s.1 + x.1));
         if w == 0.0 { self.bounds().center() } else { o + m * (1.0 / w) }
     }
+    /// The squares of the distances from `o`, xx, yy, zz, yz, zx and xy, summed over what it holds, or over its skin if that is `open`.
+    pub fn squares(&self, o: Vec3, open: bool) -> [f64; 6] {
+        let all: Vec<[f64; 6]> = (0..self.t.len()).into_par_iter().map(|t| {
+            let v = self.corners(t).map(|p| p - o);
+            let (w, s) = (if open { (v[1] - v[0]).cross(v[2] - v[0]).norm() / 24.0 } else { v[0].dot(v[1].cross(v[2])) / 120.0 }, v[0] + v[1] + v[2]);
+            let f = |g: fn(Vec3) -> f64, h: fn(Vec3) -> f64| w * (v.iter().map(|p| g(*p) * h(*p)).sum::<f64>() + g(s) * h(s));
+            let (x, y, z): (fn(Vec3) -> f64, fn(Vec3) -> f64, fn(Vec3) -> f64) = (|p| p.x, |p| p.y, |p| p.z);
+            [f(x, x), f(y, y), f(z, z), f(y, z), f(z, x), f(x, y)]
+        }).collect();
+        all.iter().fold([0.0; 6], |s, q| std::array::from_fn(|k| s[k] + q[k]))
+    }
     pub fn moved(&self, m: &Transform) -> Self {
         let p = self.p.par_iter().map(|p| m.point(*p)).collect();
         Self { p, t: if m.is_mirrored() { self.t.iter().map(|t| [t[0], t[2], t[1]]).collect() } else { self.t.clone() } }

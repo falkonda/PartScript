@@ -732,6 +732,7 @@ cannot become a `.step` file or a drawing.
 |---|---|
 | `b` or `b.info` | volume, area, box, counts and validity in one line |
 | `b.volume` `b.area` `b.center` | |
+| `b.inertia` | `[x,y,z]`: moments of inertia about the axes through the centre, in mm⁵: times the density they are those of the mass. For a section second moments of its area, in mm⁴ |
 | `b.box` `b.size` | `[[x,y,z],[x,y,z]]`, `[w,d,h]` |
 | `s.area` `s.box` `s.size` | the same for a 2D shape without splines |
 | `b.solids` `b.valid` | number of separate solids; whether the kernel's checks pass |
@@ -750,12 +751,14 @@ a
 print(dist(a,b),overlap(a,b),a.box[1][2],a.size,a.valid,a.inside(0,0,5))
 if a.volume>500: a.hole(3)
 a.solids
+print(box(20,10,30).inertia)
 print(a.dist(b),a.overlap(b))
 ```
 ```text
 a: volume 1000, area 600, box [-5,-5,0]..[5,5,10], 6 faces, 12 edges, valid
 13 0 10 [10,10,10] True True
 a.solids = 1
+[500000,650000,250000]
 13 0
 ```
 

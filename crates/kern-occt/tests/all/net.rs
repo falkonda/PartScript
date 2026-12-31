@@ -116,3 +116,13 @@ fn says_what_a_mesh_cannot_do() {
     wrong("b=box(9,9,9).mesh()\nexport(b,\"b.step\")", "STEP");
     let r = run("b=box(9,9,9).mesh()\nexport(b,\"b.pdf\")"); println!("{r}"); assert!(!r.ok());
 }
+
+#[test]
+fn moments_of_inertia() {
+    for (src, rel) in [("box(20,30,5).at(100,3,7).rotate(X,20)", 1e-9), ("(box(30,20,10)-cylinder(4,50).at(9,2,0)).rotate(Y,30)", 1e-3), ("box(20,30,5).shell(1,top)", 1e-9)] {
+        let of = |s: String| Occt.squares(&one(&s)).unwrap();
+        let (a, b) = (of(format!("b={src}")), of(format!("b=({src}).mesh(off=0.002)")));
+        let most = a[0].max(a[1]).max(a[2]);
+        for k in 0..6 { assert!((a[k] - b[k]).abs() < rel * most, "{src}: {a:?} {b:?}"); }
+    }
+}
