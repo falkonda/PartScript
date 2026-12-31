@@ -1,0 +1,116 @@
+//! Cutting, joining, and what is solid where triangles cross. All of it on `manifold-rust`: quick where both meshes are fine, and with exact numbers
+//! where triangles run through each other.
+use crate::{Mesh, No, Res, Stop, go};
+use kern_math::{Aabb3, Vec3};
+use manifold_rust::cancel::CancelToken;
+
+use manifold_rust::manifold::Manifold;
+use manifold_rust::types::{BooleanEngine, Error, MeshGL64, OpType, WindingRule};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How { Join, Cut, Common }
+
+pub(crate) fn there(m: &Mesh, soup: bool) -> Manifold {
+    let g = MeshGL64 { num_prop: 3, vert_properties: m.p.iter().flat_map(|p| [p.x, p.y, p.z]).collect(), tri_verts: m.t.iter().flatten().map(|c| u64::from(*c)).collect(), ..MeshGL64::default() };
+    if soup { Manifold::from_mesh_gl64_robust(&g) } else { Manifold::from_mesh_gl64(&g) }
+}
+pub(crate) fn back(m: &Manifold) -> Mesh {
+    let g = m.get_mesh_gl64(-1);
+    let n = (g.num_prop as usize).max(3);
+    let mut to: Vec<u32> = (0..(g.vert_properties.len() / n) as u32).collect();
+    for (a, b) in g.merge_from_vert.iter().zip(&g.merge_to_vert) { to[*a as usize] = *b as u32; }
+    let p = g.vert_properties.chunks_exact(n).map(|c| Vec3::new(c[0], c[1], c[2])).collect();
+    let t = g.tri_verts.chunks_exact(3).map(|c| [c[0], c[1], c[2]].map(|c| to[c as usize])).filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]).collect();
+    Mesh { p, t }.packed()
+}
+/// Ends the work of the library soon after it is not wanted any more.
+pub(crate) fn watched<T: Send>(stop: Stop<'_>, f: impl FnOnce(&CancelToken) -> T + Send) -> T {
+    let token = CancelToken::new();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let (t, d) = (&token, &done);
+        let watcher = s.spawn(move || while !d.load(std::sync::atomic::Ordering::Relaxed) { if stop() { t.cancel(); return; } std::thread::park_timeout(std::time::Duration::from_millis(20)); });
+        let r = f(&token);
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        watcher.thread().unpark();
+        r
+    })
+}
+fn said(m: &Manifold) -> Res<()> {
+    match m.status() { Error::NoError => Ok(()), Error::Cancelled => Err(No::Stopped), Error::NotClosed | Error::NotManifold => Err(No::why("The mesh has holes, so it has no inside. Repair it first")), e => Err(No::why(format!("The mesh cannot be worked on ({e:?})"))) }
+}
+/// Whatever has something on both of its sides goes, and what is left is one closed skin.
+pub(crate) fn rebuilt(m: &Mesh, any: bool, stop: Stop<'_>) -> Res<Mesh> {
+    let r = watched(stop, |t| { let x = there(m, true); if x.status() != Error::NoError { return x; } x.rebuild_solid_with_token(if any { WindingRule::Nonzero } else { WindingRule::Positive }, Some(t)) });
+    said(&r)?;
+    Ok(back(&r))
+}
+
+/// Joins, cuts or keeps what both have. All of the first list are joined before, as are all of the second one.
+pub fn boolean(how: How, of: &[&Mesh], by: &[&Mesh], stop: Stop<'_>) -> Res<Mesh> {
+    let op = match how { How::Join => OpType::Add, How::Cut => OpType::Subtract, How::Common => OpType::Intersect };
+    let r = watched(stop, |t| {
+        let one = |l: &[&Mesh]| -> Res<Manifold> {
+            let mut l: Vec<Manifold> = l.iter().map(|m| there(m, true)).collect();
+            for m in &l { said(m)?; }
+            // two by two, so that no large one is worked on again and again
+            while l.len() > 1 { l = l.chunks(2).map(|c| if let [a, b] = c { a.boolean_with_engine_and_token(b, OpType::Add, BooleanEngine::Auto, Some(t)) } else { c[0].clone() }).collect(); }
+            let m = l.pop().unwrap_or_else(Manifold::empty);
+            said(&m).map(|()| m)
+        };
+        Ok(one(of)?.boolean_with_engine_and_token(&one(by)?, op, BooleanEngine::Auto, Some(t)))
+    })?;
+    said(&r)?;
+    Ok(back(&r))
+}
+
+/// The part in front of a plane, where `n` points, and the one behind it. If the mesh is closed so are both. An open one is only cut.
+pub fn slice(m: &Mesh, o: Vec3, n: Vec3, stop: Stop<'_>) -> Res<[Mesh; 2]> {
+    let n = n.normalized().ok_or_else(|| No::why("The cut has no direction"))?;
+    go(stop)?;
+    let d: Vec<f64> = m.p.iter().map(|p| (*p - o).dot(n)).collect();
+    let near = 1e-9 * m.size();
+    let on = |t: &[u32; 3], f: &dyn Fn(f64) -> bool| t.iter().all(|c| f(d[*c as usize]));
+    if m.t.iter().all(|t| on(t, &|v| v >= -near)) { return Ok([m.clone(), Mesh::default()]); }
+    if m.t.iter().all(|t| on(t, &|v| v <= near)) { return Ok([Mesh::default(), m.clone()]); }
+    if !m.is_closed() { return Ok(parted(m, &d)); }
+    let block = block(&m.bounds(), o, n);
+    let (a, b) = rayon::join(|| boolean(How::Common, &[m], &[&block], stop), || boolean(How::Cut, &[m], &[&block], stop));
+    Ok([a?, b?])
+}
+/// A block that has all of a box that lies in front of a plane.
+fn block(b: &Aabb3, o: Vec3, n: Vec3) -> Mesh {
+    let far = b.size().norm() * 2.0 + (b.center() - o).norm() * 2.0;
+    let o = b.center() - n * (b.center() - o).dot(n);
+    let x = n.any_perp().unwrap_or(Vec3::X);
+    let y = n.cross(x);
+    let p = (0..8).map(|i| o + x * if i & 1 == 0 { -far } else { far } + y * if i & 2 == 0 { -far } else { far } + n * if i & 4 == 0 { 0.0 } else { far }).collect();
+    Mesh { p, t: vec![[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4], [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]] }
+}
+/// Cuts triangles in two along the plane, and closes nothing.
+fn parted(m: &Mesh, d: &[f64]) -> [Mesh; 2] {
+    let mut p = m.p.clone();
+    let mut mid = std::collections::HashMap::new();
+    let (mut front, mut behind) = (vec![], vec![]);
+    for t in &m.t {
+        let s = t.map(|c| d[c as usize]);
+        if s.iter().all(|v| *v >= 0.0) { front.push(*t); continue; }
+        if s.iter().all(|v| *v <= 0.0) { behind.push(*t); continue; }
+        let (mut f, mut b) = (vec![], vec![]);
+        for k in 0..3 {
+            let (i, j) = (t[k], t[(k + 1) % 3]);
+            let (x, y) = (s[k], s[(k + 1) % 3]);
+            if x >= 0.0 { f.push(i); }
+            if x <= 0.0 { b.push(i); }
+            if x * y < 0.0 {
+                let c = *mid.entry((i.min(j), i.max(j))).or_insert_with(|| { let (lo, hi) = (i.min(j), i.max(j)); let (u, v) = (d[lo as usize], d[hi as usize]); p.push(m.at(lo).lerp(m.at(hi), u / (u - v))); p.len() as u32 - 1 });
+                f.push(c); b.push(c);
+            }
+        }
+        for (l, to) in [(f, &mut front), (b, &mut behind)] { for k in 1..l.len().max(1) - 1 { to.push([l[0], l[k], l[k + 1]]); } }
+    }
+    let all = Mesh { p, t: vec![] };
+    [all.only(front.into_iter()), all.only(behind.into_iter())]
+}
+/// Whether the strict reader of the library takes it: every edge has two triangles, and the skin is nowhere pinched in between.
+pub(crate) fn strict(m: &Mesh) -> bool { there(m, false).status() == Error::NoError }
