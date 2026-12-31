@@ -213,18 +213,18 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             let hit = sel.as_ref().map(|s| pick(s, topo, What::Edges)).transpose()?.map(|h| split(topo, &h, What::Edges));
             each(body()?, |i, b| match &hit { None => Ok(k.extend(cx, b, &[], *d)?), Some(h) if h[i].is_empty() => Ok(b.clone()), Some(h) => Ok(k.extend(cx, b, &h[i], *d)?) })?
         }
-        Op::Fillet { sel, r, smooth } => {
+        Op::Fillet { sel, r, smooth, chain } => {
             let topo = topology(&input[1])?;
             let hit = pick(sel, topo, What::Edges)?;
             let parts = split(topo, &hit, What::Edges);
-            each(body()?, |i, b| if parts[i].is_empty() { Ok(b.clone()) } else { let e: Vec<(usize, f64)> = parts[i].iter().map(|e| (*e, *r)).collect(); Ok(if *smooth { k.smooth(cx, b, &e) } else { k.fillet(cx, b, &e) }?) })?
+            each(body()?, |i, b| if parts[i].is_empty() { Ok(b.clone()) } else { let e: Vec<(usize, f64)> = parts[i].iter().map(|e| (*e, *r)).collect(); Ok(if *smooth { k.smooth(cx, b, &e) } else if !chain { k.alone(cx, b, &e.iter().map(|(i, r)| (*i, Strip::Round(*r))).collect::<Vec<_>>()) } else { k.fillet(cx, b, &e) }?) })?
         }
         Op::Swell { sel, law } => {
             let topo = topology(&input[1])?;
             let parts = split(topo, &pick(sel, topo, What::Edges)?, What::Edges);
             each(body()?, |i, b| if parts[i].is_empty() { Ok(b.clone()) } else { Ok(k.swell(cx, b, &parts[i], law)?) })?
         }
-        Op::Chamfer { sel, d1, d2, on } => {
+        Op::Chamfer { sel, d1, d2, on, chain } => {
             let topo = topology(&input[1])?;
             let hit = pick(sel, topo, What::Edges)?;
             let faces = on.as_ref().map(|s| pick(s, topo, What::Faces).map_err(|e| SelError { message: e.message.replace("{sel}", "on="), ..e })).transpose()?;
@@ -244,7 +244,7 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             let parts = split(topo, &hit, What::Edges);
             let mut from = 0;
             let sized: Vec<Vec<(usize, Chamfer)>> = parts.iter().map(|p| { let v = p.iter().zip(&size[from..]).map(|(e, c)| (*e, *c)).collect(); from += p.len(); v }).collect();
-            each(body()?, |i, b| if sized[i].is_empty() { Ok(b.clone()) } else { Ok(k.chamfer(cx, b, &sized[i])?) })?
+            each(body()?, |i, b| if sized[i].is_empty() { Ok(b.clone()) } else { Ok(if *chain { k.chamfer(cx, b, &sized[i]) } else { k.alone(cx, b, &sized[i].iter().map(|(e, c)| (*e, Strip::Bevel(*c))).collect::<Vec<_>>()) }?) })?
         }
         Op::Shell { open, t } => {
             let topo = topology(&input[1])?;

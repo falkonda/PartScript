@@ -178,11 +178,11 @@ pub struct Law {
     pub smooth: bool,
 }
 
-/// Distances from the edge along its two faces.
 /// What replaces an edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Strip { Round(f64), Bevel(Chamfer) }
 
+/// Distances from the edge along its two faces.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chamfer {
     pub d1: f64,

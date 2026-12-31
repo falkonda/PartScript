@@ -1548,22 +1548,25 @@ impl<K: Kernel> Eval<'_, K> {
                 let r = self.length(line, b, "r")?;
                 let smooth = match b.take("smooth") { Some(v) => matches!(self.settle(line, v)?, Value::Bool(true)), None => false };
                 let ease = match b.take("ease") { Some(v) => matches!(self.settle(line, v)?, Value::Bool(true)), None => false };
+                let chain = match b.take("chain") { Some(v) => !matches!(self.settle(line, v)?, Value::Bool(false)), None => true };
                 let to = match b.take("to") { None | Some(Value::None) => None, Some(v) => Some(self.radii(line, r, v)?).filter(|at| at.iter().any(|p| p[1] != r)) };
                 if ease && to.is_none() { return err(line, "ease= is for a radius that changes", "give to= as well"); }
                 if smooth && to.is_some() { return err(line, "a smooth round cannot change its size", "leave out smooth= or to="); }
+                if !chain && (smooth || to.is_some()) { return err(line, "chain=False works only for plain rounds of one size", "leave out smooth= and to="); }
                 let sel = self.selection(line, b)?.unwrap_or(Sel::Word(Word::All));
                 let (topo, sel) = self.resolve(line, &sel, n, What::Edges, &text)?;
                 if let Some(at) = to { return Ok(Value::Body(self.push_text(line, Op::Swell { sel, law: Law { at, smooth: ease } }, vec![n, topo], text)?)); }
-                Ok(Value::Body(self.push_text(line, Op::Fillet { sel, r, smooth }, vec![n, topo], text)?))
+                Ok(Value::Body(self.push_text(line, Op::Fillet { sel, r, smooth, chain }, vec![n, topo], text)?))
             }
             "chamfer" => {
                 let d1 = self.length(line, b, "d")?;
                 let d2 = match self.opt_num(line, b, "d2")? { Some(d) => self.positive(line, d, "d2")?, None => d1 };
+                let chain = match b.take("chain") { Some(v) => !matches!(self.settle(line, v)?, Value::Bool(false)), None => true };
                 let on = match b.take("on") { Some(v) => Some(self.on_faces(line, v, n, &b.on_text.clone())?), None => None };
                 if d1 != d2 && on.is_none() { return err(line, "a chamfer with two sizes needs on=", "on= names the face where d is measured, such as on=top"); }
                 let sel = self.selection(line, b)?.unwrap_or(Sel::Word(Word::All));
                 let (topo, sel) = self.resolve(line, &sel, n, What::Edges, &text)?;
-                Ok(Value::Body(self.push_text(line, Op::Chamfer { sel, d1, d2, on }, vec![n, topo], text)?))
+                Ok(Value::Body(self.push_text(line, Op::Chamfer { sel, d1, d2, on, chain }, vec![n, topo], text)?))
             }
             "shell" => {
                 let t = self.length(line, b, "t")?;

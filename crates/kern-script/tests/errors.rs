@@ -41,7 +41,7 @@ const CASES: &[(&str, &[&str])] = &[
     ("b=box(1,1,1)\nb.faces(top).workplane()", &["2: a set of faces or edges has no `.workplane` | use .hole(d, on=top), or shape.on(b, top)"]),
     ("b=box(1,1,1)\nb.edges(\"|Z\").fillet(0.1)", &["2: no feature is named \"|Z\" | write Z without quotes"]),
     ("a=math.sin(3)", &["1: there is no `math` module | write sin without `math.` (angles in degrees)"]),
-    ("a=box(1,2,3).fillet(radius=0.1,angel=3)", &["1: fillet has no argument `angel=` | usage: fillet(r, sel..., smooth=, to=, ease=, r=, len=, z=, ...)"]),
+    ("a=box(1,2,3).fillet(radius=0.1,angel=3)", &["1: fillet has no argument `angel=` | usage: fillet(r, sel..., smooth=, to=, ease=, chain=, r=, len=, z=, ...)"]),
     // Results that go nowhere.
     ("box(1,1,1)\nx=1", &["1: the result of this line is not kept | write `name = ...`"]),
     ("box(1,1,1).fillet(0.1)\nx=1", &["1: the result of this line is not kept | write `name = ...`"]),
@@ -121,6 +121,7 @@ const CASES: &[(&str, &[&str])] = &[
     ("a=rect(9,9)\na.fillet(1,top)", &["2: fillet: a 2D shape is flat, so `top` does not tell its corners apart | use near(x,y), convex, concave, outer, inner, left, right, front, back, x= or y="]),
     ("a=rect(9,9)\na.fillet(1,to=2)", &["2: the corners of a 2D shape have one radius each | extrude it first and round the edges with to="]),
     ("a=box(9,9,9)\na.fillet(1,Z,to=2,smooth=True)", &["2: a smooth round cannot change its size | leave out smooth= or to="]),
+    ("a=box(9,9,9)\na.fillet(1,Z,chain=False,smooth=True)", &["2: chain=False works only for plain rounds of one size | leave out smooth= and to="]),
     ("a=box(9,9,9)\na.fillet(1,Z,to=0)", &["2: to is 0, but must be positive | give a positive to"]),
     ("a=rect(9,9)\na.fillet(1,circle)", &["2: `circle, curve, flat, round, smooth, ...` does not apply to corners | use near(x,y), convex, concave, outer, inner, left, right, front, back, x= or y="]),
     ("a=rect(9,9)\nb=a.extrude(2)\na.fillet(1,b)", &["3: names and bodies do not select the corners of a 2D shape | use near(x,y), convex, concave, outer, inner, left, right, front, back, x= or y="]),
@@ -165,7 +166,7 @@ const CASES: &[(&str, &[&str])] = &[
     // Names of one's own that hide a selector.
     ("def front(x): return x\nb=box(9,9,9)\nb.chamfer(1,front)", &["3: `front` is a function of this script and no longer the selector | give the function another name, such as `my_front`"]),
     ("top=5\nb=box(9,9,9)\nb.chamfer(1,top)", &["3: `top` is a variable of this script and no longer the selector | give the variable another name, such as `my_top`"]),
-    ("def f(x): return x\nb=box(9,9,9)\nb.chamfer(1,f)", &["3: chamfer takes a selector such as top, Z or a body's name here, not a function | usage: chamfer(d, sel..., d2=, on=, r=, len=, z=, ...)"]),
+    ("def f(x): return x\nb=box(9,9,9)\nb.chamfer(1,f)", &["3: chamfer takes a selector such as top, Z or a body's name here, not a function | usage: chamfer(d, sel..., d2=, on=, chain=, r=, len=, z=, ...)"]),
     // In a loop, a failing line is reported once.
     ("for i in range(5):\n b=box(1,1,1)\n b.fillet(3)", &["3: fillet: radius 3 is too large for an edge 1 long | use r of at most 0.5"]),
 ];

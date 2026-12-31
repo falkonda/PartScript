@@ -80,10 +80,11 @@ pub enum Op {
     /// Inputs: the body to place, topology of the body it is placed on, and its own if one of its faces comes to lie there.
     Place { on: Sel<Ids>, by: Option<Sel<Ids>>, gap: f64 },
     /// Inputs of these: body, its topology.
-    Fillet { sel: Sel<Ids>, r: f64, smooth: bool },
+    /// Without `chain` a round ends with the edge, also where that goes on smoothly.
+    Fillet { sel: Sel<Ids>, r: f64, smooth: bool, chain: bool },
     /// Rounds whose radius changes evenly from the first to the second along each edge.
     Swell { sel: Sel<Ids>, law: Law },
-    Chamfer { sel: Sel<Ids>, d1: f64, d2: f64, on: Option<Sel<Ids>> },
+    Chamfer { sel: Sel<Ids>, d1: f64, d2: f64, on: Option<Sel<Ids>>, chain: bool },
     Shell { open: Option<Sel<Ids>>, t: f64 },
     /// Without a selector: everything that stands along the pull direction.
     Draft { sel: Option<Sel<Ids>>, neutral: Frame, angle: f64 },
@@ -204,8 +205,8 @@ impl Op {
             Op::Half { plane, above } => { h.u64(114).u64(u64::from(*above)); feed_frame(h, plane); }
             Op::Place { on, by, gap } => { h.u64(15).f64(*gap).u64(u64::from(by.is_some())); on.feed(h); by.iter().for_each(|s| s.feed(h)); }
             Op::Swell { sel, law } => { h.u64(117).u64(u64::from(law.smooth)).u64(law.at.len() as u64); law.at.iter().flatten().for_each(|x| { h.f64(*x); }); sel.feed(h); }
-            Op::Fillet { sel, r, smooth } => { h.u64(if *smooth { 116 } else { 16 }).f64(*r); sel.feed(h); }
-            Op::Chamfer { sel, d1, d2, on } => { h.u64(17).f64(*d1).f64(*d2); sel.feed(h); h.u64(u64::from(on.is_some())); on.iter().for_each(|s| s.feed(h)); }
+            Op::Fillet { sel, r, smooth, chain } => { h.u64(if *smooth { 116 } else if *chain { 16 } else { 216 }).f64(*r); sel.feed(h); }
+            Op::Chamfer { sel, d1, d2, on, chain } => { h.u64(if *chain { 17 } else { 217 }).f64(*d1).f64(*d2); sel.feed(h); h.u64(u64::from(on.is_some())); on.iter().for_each(|s| s.feed(h)); }
             Op::Remove(sel) => { h.u64(118); sel.feed(h); }
             Op::Push { sel, d } => { h.u64(132).f64(*d); sel.feed(h); }
             Op::Take(sel) => { h.u64(127); sel.feed(h); }
