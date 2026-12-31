@@ -1,6 +1,6 @@
 //! The exact form of edges: what a drawing gets that takes them over.
 use kern_math::{Frame, Transform, Vec2, Vec3};
-use kern_occt::show::{Way, trace, way};
+use kern_occt::show::{Way, trace, turns, way};
 use kern_occt::{Body, Occt};
 use kern_script::Kernel;
 use kern_script::kernel::{BoolOp, Cancel, Ctx, Nurbs, Profile, Seg2};
@@ -135,4 +135,29 @@ fn few_poles_for_what_walls_leave() {
         } }
         assert!(n > 0);
     }
+}
+
+/// How the faces of an edge turn, on straight and round walls, outside and inside, and where it changes along the edge.
+#[test]
+fn how_faces_turn_at_an_edge() {
+    let is = |b: &Body, want: f64, n: usize| {
+        let l: Vec<_> = (0..Occt.edges(b).unwrap().len()).map(|i| turns(b, i).unwrap()).collect();
+        assert!(l.iter().all(|t| t.len() == 9));
+        assert_eq!(l.iter().filter(|t| t.iter().all(|t| (t - want.to_radians()).abs() < 1e-6)).count(), n, "{want}: {l:?}");
+    };
+    let q = Occt.cuboid(&cx(1), &Frame::WORLD, Vec3::new(30.0, 20.0, 10.0)).unwrap();
+    is(&q, 90.0, 12);
+    let pipe = Occt.cylinder(&cx(2), &at(Vec3::new(15.0, 10.0, 10.0), Vec3::Z), 4.0, 9.0).unwrap();
+    // a boss on the block has one more edge inside, and both of its own are square
+    is(&Occt.boolean(&cx(3), BoolOp::Union, &[&q], &[&pipe]).unwrap()[0], 90.0, 14);
+    // the wall of this cone leans by atan(1/2)
+    let lean = 0.5f64.atan().to_degrees();
+    let cone = Occt.cone(&cx(1), &Frame::WORLD, 20.0, 10.0, 20.0).unwrap();
+    is(&cone, 90.0 + lean, 1);
+    is(&cone, 90.0 - lean, 1);
+    // cut at an angle the wall of a pipe meets the plane differently all around
+    let a = Occt.cylinder(&cx(1), &at(Vec3::new(0.0, 0.0, -30.0), Vec3::Z), 10.0, 60.0).unwrap();
+    let cut = common(&a, &block(&at(Vec3::ZERO, Vec3::new(1.0, 0.0, 1.0)), 100.0));
+    assert!((0..Occt.edges(&cut).unwrap().len()).filter_map(|i| turns(&cut, i)).any(|t| { let (lo, hi) = t.iter().fold((9.0f64, 0.0f64), |b, v| (b.0.min(*v), b.1.max(*v))); hi - lo > 1.0 }));
+    assert!(turns(&q, 99).is_none());
 }

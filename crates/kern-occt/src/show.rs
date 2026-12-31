@@ -321,6 +321,9 @@ pub fn features(b: &Body) -> Vec<u32> { sorted(b.face_tags.iter().chain(&b.edge_
 /// Those that a face on it is called after.
 pub fn faced(b: &Body) -> Vec<u32> { let mut v: Vec<u32> = b.face_tags.iter().filter_map(|t| t.first().copied()).collect(); v.sort_unstable(); v.dedup(); v }
 
+/// By how much the two faces of an edge turn there, at places along it: 0 without a corner, pi for a knife. A right angle is half of that.
+pub fn turns(b: &Body, edge: usize) -> Option<Vec<f64>> { crate::measure::turns(b, edge) }
+
 /// Edges that run on into each other without a corner. Equal numbers belong together.
 pub fn chains(b: &Body) -> Vec<u32> {
     if let Some((k, _)) = b.kin() { return chains(k); }
