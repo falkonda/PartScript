@@ -1,7 +1,7 @@
 //! Bodies written and read again, and the triangles of a mesh.
 use crate::common::*;
 use kern_occt::Occt;
-use kern_script::{Options, Runner};
+use kern_script::{Kernel, Options, Runner};
 use std::collections::HashMap;
 
 const PARTS: [&str; 9] = [
@@ -50,6 +50,30 @@ fn the_outline_of_a_face_is_its_outer_bound() {
         assert!(bounds("FACE_OUTER_BOUND(").iter().all(|n| *n >= 4), "{src}\n{:?}", bounds("FACE_OUTER_BOUND("));
         assert_eq!(bounds("FACE_BOUND("), [1; 6], "{src}: three bores in both ends");
     });
+}
+
+/// The tube of a ring that is wider than the ring closes to a lens around the axis. There its normal turned the wrong way, so
+/// that a dome was seen from inside and its volume was wrong.
+#[test]
+fn a_dome_from_a_wide_ring_looks_outwards() {
+    let step = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\nENDSEC;\nDATA;
+#1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n#2=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));\n#3=(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT());
+#4=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),#1,'distance_accuracy_value','');\n#5=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#4)) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2,#3)) REPRESENTATION_CONTEXT('',''));
+#6=CARTESIAN_POINT('',(0.,0.,0.));\n#7=DIRECTION('',(0.,0.,1.));\n#8=DIRECTION('',(1.,0.,0.));\n#9=DIRECTION('',(0.,0.,-1.));\n#10=DIRECTION('',(-1.,0.,0.));\n#11=DIRECTION('',(0.,-1.,0.));
+#12=AXIS2_PLACEMENT_3D('',#6,#7,#8);\n#13=AXIS2_PLACEMENT_3D('',#6,#9,#8);\n#14=AXIS2_PLACEMENT_3D('',#6,#7,#10);\n#15=CARTESIAN_POINT('',(-1.,0.,0.));\n#16=AXIS2_PLACEMENT_3D('',#15,#11,#8);
+#17=CARTESIAN_POINT('',(3.,0.,0.));\n#18=CARTESIAN_POINT('',(0.,0.,3.872983346207417));\n#19=VERTEX_POINT('',#17);\n#20=VERTEX_POINT('',#18);
+#21=CIRCLE('',#12,3.);\n#22=CIRCLE('',#16,4.);\n#23=EDGE_CURVE('',#19,#19,#21,.T.);\n#24=EDGE_CURVE('',#19,#20,#22,.T.);
+#25=ORIENTED_EDGE('',*,*,#23,.T.);\n#26=ORIENTED_EDGE('',*,*,#24,.T.);\n#27=ORIENTED_EDGE('',*,*,#24,.F.);\n#28=EDGE_LOOP('',(#25,#26,#27));\n#29=FACE_OUTER_BOUND('',#28,.T.);
+#30=DEGENERATE_TOROIDAL_SURFACE('',#14,1.,4.,.F.);\n#31=ADVANCED_FACE('',(#29),#30,.F.);
+#32=ORIENTED_EDGE('',*,*,#23,.F.);\n#33=EDGE_LOOP('',(#32));\n#34=FACE_OUTER_BOUND('',#33,.T.);\n#35=PLANE('',#13);\n#36=ADVANCED_FACE('',(#34),#35,.T.);
+#37=CLOSED_SHELL('',(#31,#36));\n#38=MANIFOLD_SOLID_BREP('',#37);\n#39=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#38),#5);\nENDSEC;\nEND-ISO-10303-21;\n";
+    let l = Occt.read(&kern_script::kernel::Ctx::new(0, Default::default()), step.as_bytes()).unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(l.len(), 1);
+    let h = 15f64.sqrt();
+    near(l[0].mass().unwrap().volume, std::f64::consts::PI * (17.0 * h - h * h * h / 3.0 - h - 16.0 * (h / 4.0).asin()), 1e-6, "volume");
+    let s = kern_occt::show::show(&l[0], kern_occt::show::Fine { chord: 0.01, turn: 0.2, small: 0.0 }).unwrap_or_else(|e| panic!("{}", e.message));
+    // From a place inside every point is seen from behind.
+    assert!(s.at.iter().zip(&s.out).all(|(p, n)| (*p - kern_math::Vec3::new(0.0, 0.0, 1.0)).dot(*n) > 0.0));
 }
 
 #[test]

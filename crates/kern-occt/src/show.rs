@@ -151,6 +151,8 @@ fn patch(face: &Face, was: &Face, t: &Triangulation, from: &[u32]) -> Res<Patch>
     let uv = |i: usize| t.uv_nodes.get(i).map(|q| (q.x(), q.y()));
     let mut out: Vec<Option<Vec3>> = (0..pts.len()).map(|i| {
         let (u, v) = uv(i)?;
+        // A ring that is narrower than its tube has two tips, and only the triangles tell from which side one is seen.
+        if let SurfKind::Torus { major, minor } = surf.kind && (major + minor * v.cos()).abs() < 1e-9 * minor { return None; }
         let n = surf.normal(u, v).filter(|n| n.is_finite())?;
         Some(if turned { -n } else { n })
     }).collect();
@@ -233,7 +235,8 @@ pub fn show(b: &Body, fine: Fine) -> Res<Shown> {
         for (i, k) in of.iter().enumerate() {
             let Some(k) = k else { continue };
             for (e, p) in &mesh.edge_polys_by_face[*k] {
-                let Some(p) = p.first() else { continue };
+                // (a face that could not be divided has edges without points)
+                let Some(p) = p.first().filter(|p| !p.nodes.contains(&0)) else { continue };
                 let alike = || mine[i].iter().copied().filter(|m| b.parts.edges[*m].edge.as_shape().tshape_addr() == e.as_shape().tshape_addr());
                 // Opposite edges of a face may be one and the same in two places as well.
                 let end = |n: Option<&usize>| n.map_or(Vec3::ZERO, |n| s.at[n - 1 + first[i] as usize]);
