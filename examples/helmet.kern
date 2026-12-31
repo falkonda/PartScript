@@ -1,0 +1,12 @@
+# The shell of a helmet, shaped like clay: a ball that is longer than wide, open below and at the face.
+f=form(sphere(115),n=4)
+f.symmetric(X)
+f.scale([0.85,1.05,1],f.points())
+f.delete(bottom)
+f.delete(f.faces(front,z=[-120,30]))
+f.sharp(outer)
+f
+
+helmet=f.surface().thicken(4)
+helmet
+export(helmet,"helmet.step")

@@ -34,6 +34,70 @@ impl Skin {
         }
         m
     }
+    /// How far the skin lies from the endless soft surface of its cage at most, in mm, looked at in about `places` places.
+    pub fn off(&self, n: &crate::net::Net, points: &[Vec3], places: usize) -> f64 {
+        let q = self.poles.apply(points);
+        let (mut m, mut r) = (n.clone(), points.to_vec());
+        while m.faces() < 20_000 { let (a, w) = m.finer(); r = w.apply(&r); m = a; }
+        let r = m.limit().apply(&r);
+        let ends = |i: usize| { let c = &self.patches[i]; (c.ku[c.ku.len() - 1], c.kv[c.kv.len() - 1]) };
+        let net: Vec<Vec<(Vec3, f64, f64)>> = (0..self.patches.len()).map(|i| {
+            let (a, b) = ends(i);
+            let (na, nb) = ((a * 24.0).max(4.0) as usize, (b * 24.0).max(4.0) as usize);
+            (0..=na).flat_map(|x| (0..=nb).map(move |y| (a * x as f64 / na as f64, b * y as f64 / nb as f64))).map(|(u, v)| (self.at(&q, i, u, v)[0], u, v)).collect()
+        }).collect();
+        let far = |x: &Vec3| {
+            // The nearest place of each patch: at a border the right one can't be told beforehand.
+            let near: Vec<(f64, f64, f64)> = net.iter().map(|l| l.iter().map(|n| (n.0.dist(*x), n.1, n.2)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((f64::MAX, 0.0, 0.0))).collect();
+            let least = near.iter().map(|n| n.0).fold(f64::MAX, f64::min);
+            let mut best = least;
+            for (i, (d, mut u, mut v)) in near.into_iter().enumerate() {
+                if d > 1.5 * least + 0.02 { continue; }
+                let (eu, ev) = ends(i);
+                for _ in 0..12 {
+                    let d = self.at(&q, i, u, v);
+                    let m = *x - d[0];
+                    best = best.min(m.norm());
+                    let (a, b, g) = (d[1].dot(d[1]), d[1].dot(d[2]), d[2].dot(d[2]));
+                    let det = a * g - b * b;
+                    if det <= 0.0 { break; }
+                    let (x, y) = (m.dot(d[1]), m.dot(d[2]));
+                    let (p, q) = (u + (x * g - y * b) / det, v + (y * a - x * b) / det);
+                    // On a border only the way along it is left.
+                    (u, v) = match ((0.0..=eu).contains(&p), (0.0..=ev).contains(&q)) {
+                        (true, true) => (p, q),
+                        (false, true) => { let p = p.clamp(0.0, eu); (p, (v + (y - (p - u) * b) / g).clamp(0.0, ev)) }
+                        (true, false) => { let q = q.clamp(0.0, ev); ((u + (x - (q - v) * b) / a).clamp(0.0, eu), q) }
+                        _ => (p.clamp(0.0, eu), q.clamp(0.0, ev)),
+                    };
+                }
+            }
+            best
+        };
+        let some: Vec<Vec3> = r.iter().step_by((r.len() / places.max(1)).max(1)).copied().collect();
+        let far = &far;
+        std::thread::scope(|s| { let h: Vec<_> = some.chunks(some.len().div_ceil(crate::skin::cores())).map(|c| s.spawn(move || c.iter().map(far).fold(0.0, f64::max))).collect(); h.into_iter().map(|h| h.join().unwrap_or(f64::MAX)).fold(0.0, f64::max) })
+    }
+    /// The smallest radius of the outward bends and of the hollow ones, in mm: how thick a wall can be, and how far the form can grow.
+    pub fn tightest(&self, points: &[Vec3]) -> [f64; 2] {
+        let q = self.poles.apply(points);
+        let mut k = [0.0f64; 2];
+        for (i, c) in self.patches.iter().enumerate() {
+            let places = |k: &[f64]| { let mut s: Vec<f64> = k.to_vec(); s.dedup(); let mut o = vec![s[0]]; for w in s.windows(2) { for j in 1..=6 { o.push(w[0] + (w[1] - w[0]) * f64::from(j) / 6.0); } } o };
+            let pv = places(&c.kv);
+            for u in places(&c.ku) { for v in &pv {
+                let x = self.at(&q, i, u, *v);
+                let Some(n) = x[1].cross(x[2]).normalized() else { continue };
+                let (e, f, g, l, m, r) = (x[1].dot(x[1]), x[1].dot(x[2]), x[2].dot(x[2]), x[3].dot(n), x[4].dot(n), x[5].dot(n));
+                let det = e * g - f * f;
+                if det < 1e-9 * (e + g) * (e + g) { continue; }
+                let (h, w) = ((e * r - 2.0 * f * m + g * l) / (2.0 * det), (l * r - m * m) / det);
+                let s = (h * h - w).max(0.0).sqrt();
+                k = [k[0].max(s - h), k[1].max(h + s)];
+            } }
+        }
+        k.map(|k| if k > 1e-12 { 1.0 / k } else { f64::INFINITY })
+    }
 }
 
 /// How much a surface bends square to a direction in it.

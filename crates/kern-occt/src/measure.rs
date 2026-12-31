@@ -364,6 +364,8 @@ impl Skin {
                                 more.push(0.5 * (l + r));
                             }
                         }
+                        // Where it was cut just at a grid line, neither side has it inside.
+                        if i < n && { let j = us.partition_point(|x| *x < b.x); us[j.saturating_sub(1)..].iter().take(2).any(|x| (*x - b.x).abs() <= e.max(1e-12)) } { more.push(r0); }
                         (l0, a) = (r0, b);
                     }
                 }

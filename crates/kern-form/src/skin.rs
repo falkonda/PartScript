@@ -128,7 +128,7 @@ impl Maker<'_> {
         let k = mine.len();
         let kind = if kind == Kind::Corner && k > 1 && (self.inward)(n, &mine, w) { Kind::Inner } else { kind };
         if kind.plain(k) { return At::Plain; }
-        if Self::semi(n, p) || n.edges_at(p as usize).iter().any(|e| Self::semi(n, n.other(*e, p))) || kind.closed() && level < (self.depth)(name) { return At::Finer; }
+        if Self::semi(n, p) || n.edges_at(p as usize).iter().any(|e| Self::semi(n, n.other(*e, p))) || level < (self.depth)(name) { return At::Finer; }
         At::Cap(kind, mine, i)
     }
     /// The two points beyond an edge of a face, those beside its corner `i` and beside the next.
@@ -244,13 +244,15 @@ pub(crate) fn pieces(n0: &Net, w0: &Weights, points: &[Vec3], within: f64) -> Re
         for s in sectors {
             if kind.plain(s.len()) { continue; }
             if s.len() > CROWD { return Err(Stuck::Crowded(p)); }
-            if !kind.closed() { continue; }
+            let kind = if kind == Kind::Corner && s.len() > 1 && inward(n0, &s, w0) { Kind::Inner } else { kind };
             let cap = cap::cap(kind, s.len());
             let Some(star) = Maker::star(n0, &cap.star, &s) else { continue };
             let mut star: Vec<Vec3> = star.iter().map(|p| here[*p as usize]).collect();
             let mut k = 0;
             while k < DEEPEST && cap.off(&star) >= within { star = cap.star.inward(&star); k += 1; }
-            deep.insert(p, k);
+            // Both sides of a sharp edge go as deep as the one that needs it.
+            let d = deep.entry(p).or_insert(0);
+            *d = k.max(*d);
         }
     } }
     let depth = |p: u32| deep.get(&p).copied().unwrap_or(0);

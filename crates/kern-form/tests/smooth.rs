@@ -72,27 +72,8 @@ fn measure(name: &str, (p, f): &Cage, sharp: &[(u32, u32, f64)]) -> Seen {
             }
         }
     }
-    // Against the endless surface: every limit point of a much finer mesh to the nearest place of the patches.
-    let (mut m, mut r) = (n.clone(), p.clone());
-    for _ in 0..6 { let (a, w) = m.finer(); r = w.apply(&r); m = a; }
-    let r = m.limit().apply(&r);
-    let mut net = vec![];
-    for (i, c) in s.patches.iter().enumerate() { let (a, b) = (c.ku[c.ku.len() - 1], c.kv[c.kv.len() - 1]); let (na, nb) = ((a * 24.0) as usize, (b * 24.0) as usize); for x in 0..=na { for y in 0..=nb { let (u, v) = (a * x as f64 / na as f64, b * y as f64 / nb as f64); net.push((s.at(&q, i, u, v)[0], i, u, v)); } } }
-    let step = (r.len() / 1500).max(1);
-    for x in r.iter().step_by(step) {
-        // The nearest place of each patch: at a border the right one can't be told beforehand.
-        let mut near: Vec<Option<(f64, f64, f64)>> = vec![None; s.patches.len()];
-        for n in &net { let d = n.0.dist(*x); if near[n.1].is_none_or(|b| d < b.0) { near[n.1] = Some((d, n.2, n.3)); } }
-        let least = near.iter().flatten().map(|n| n.0).fold(f64::MAX, f64::min);
-        let mut best = f64::MAX;
-        for (i, n) in near.iter().enumerate() {
-        let Some((d, mut u, mut v)) = *n else { continue };
-        if d > least + 1.0 { continue; }
-        let c = &s.patches[i];
-        for _ in 0..12 { let d = s.at(&q, i, u, v); let m = *x - d[0]; best = best.min(m.norm()); let (a, b, g) = (d[1].dot(d[1]), d[1].dot(d[2]), d[2].dot(d[2])); let det = a * g - b * b; let (x, y) = (m.dot(d[1]), m.dot(d[2])); u = (u + (x * g - y * b) / det).clamp(0.0, c.ku[c.ku.len() - 1]); v = (v + (y * a - x * b) / det).clamp(0.0, c.kv[c.kv.len() - 1]); }
-        }
-        seen.off = seen.off.max(best);
-    }
+    seen.off = s.off(&n, p, 1500);
+    println!("  smallest radii {:?}", s.tightest(p));
     println!("{name}: {} patches {} poles, gap {:.1e} mm, turn {:.1e} deg, bend {:.1e}/mm, off {:.1e} mm, {took:?}", seen.faces, seen.poles, seen.gap, seen.turn, seen.bend, seen.off);
     seen
 }

@@ -1,0 +1,12 @@
+# The handle of a tool, shaped like clay: a rod with two waists, a guard for the finger and a wide end.
+f=form(cylinder(14,110),n=[8,5])
+f.symmetric(Y)
+for z in [22,66]: f.scale([0.8,0.8,1],f.points(z=[z-6,z+6]))
+f.pull([18,0,4],right,z=[70,110])
+f.scale(1.3,bottom)
+f
+
+handle=f.solid()
+handle.hole(8,depth=60)
+handle
+export(handle,"handle.step")

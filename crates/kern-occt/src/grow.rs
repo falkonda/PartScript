@@ -1024,6 +1024,7 @@ impl Moved {
                     tol = tol.max(1.5 * x);
                     Builder.update_edge_pcurve(&m.edge, Some(c), Some(&s), &l, tol).because(WHAT)?;
                 }
+                if tol > 1e-5 { note("far off", &(tol, bt::tolerance_edge(&m.edge), m.c.d0(m.c.a), m.c.d0(m.c.b))); }
                 if tol > 1e-3 { return Err(KernelError::failed("an edge is too far off its face")); }
                 Builder.range_on_surface(&m.edge, Some(&s), &l, m.c.a, m.c.b).because(WHAT)?;
                 let (v, w) = top_exp::vertices(&m.edge, false);
