@@ -110,7 +110,7 @@ impl Cage {
         Ok(r)
     }
     /// Drops points that no face uses, and sharpness of edges that are gone. Gives the new numbers.
-    fn tidy(&mut self) -> Vec<u32> {
+    pub(crate) fn tidy(&mut self) -> Vec<u32> {
         let mut new = vec![NONE; self.points.len()];
         for p in self.faces.iter().flatten() { new[*p as usize] = 0; }
         let mut k = 0;
@@ -224,9 +224,9 @@ impl Cage {
         let mut c = self.clone();
         let across = self.across();
         let chosen: BTreeSet<u32> = points.iter().copied().collect();
-        // With a mirror each side listens to what is chosen on it; what is chosen on both follows the hand on the side of the first point.
+        // With a mirror each side listens to what is chosen on it; what is chosen on both follows what is meant for the side that the plane looks to.
         let side = |p: u32| self.mirror.map_or(0.0, |m| { let d = (self.points[p as usize] - m.at).dot(m.normal); match &across { Some(a) if d.abs() <= 1e-9 && a[p as usize] != p => if p < a[p as usize] { 1e-6 } else { -1e-6 }, _ => d } });
-        let lead = points.iter().map(|p| side(*p)).find(|s| s.abs() > 1e-9).unwrap_or(1.0).signum();
+        let lead = { let s: Vec<f64> = points.iter().map(|p| side(*p)).filter(|s| s.abs() > 1e-9).collect(); if !s.is_empty() && s.iter().all(|s| *s < 0.0) { -1.0 } else { 1.0 } };
         let own: Vec<u32> = match &across { None => chosen.iter().copied().collect(), Some(a) => chosen.iter().copied().filter(|p| side(*p) * lead >= -1e-9 || !chosen.contains(&a[*p as usize])).collect() };
         // Points that lie on each other are still not the same: only those chosen go all the way.
         let set: BTreeSet<u32> = own.iter().copied().collect();
@@ -354,12 +354,14 @@ impl Cage {
     /// Pulls faces out, or pushes them in with less than 0. Faces that hang together go as one. They keep their numbers.
     pub fn pull(&mut self, faces: &[usize], way: Way) -> Done<Vec<usize>> {
         let all = self.has(&self.both(&self.has(faces)?))?;
-        let first = self.has(faces)?[0];
         let across = self.across();
+        // A direction is meant for the side where something is chosen, and with something on both for the side that the plane looks to.
+        let side = |c: &Self, f: &[usize]| c.mirror.map_or(0.0, |m| { let d = f.iter().map(|f| (c.center(*f) - m.at).dot(m.normal)).sum::<f64>() / f.len() as f64; if d.abs() < 1e-9 * c.size() { 0.0 } else { d } });
+        let lead = if faces.iter().all(|f| side(self, &[*f]) < 0.0) { -1.0 } else { 1.0 };
         self.try_it(|c| {
             for part in c.parts(&all)? {
                 let look = part.iter().fold(Vec3::ZERO, |s, f| s + c.look(*f)).normalized();
-                let own = part.contains(&first) || across.is_none() || part.iter().any(|f| faces.contains(f));
+                let own = across.is_none() || side(c, &part) * lead >= 0.0;
                 let by = match &way {
                     Way::Out(d) => { let Some(n) = look else { return no("these faces look to all sides at once, so there is no way out of them", "choose fewer faces, or give a direction") }; n * *d }
                     Way::By(v) => if own { *v } else { c.mirror.map_or(*v, |m| m.turn(*v)) },

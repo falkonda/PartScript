@@ -105,6 +105,7 @@ dependencies = [
 name = "kern-script"
 version = "0.4.0"
 dependencies = [
+ "kern-form",
  "kern-math",
  "rayon",
 ]

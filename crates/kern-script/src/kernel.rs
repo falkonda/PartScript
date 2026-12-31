@@ -345,6 +345,8 @@ pub trait Kernel: Send + Sync {
     /// The surface through lines, one after the other.
     fn stretch(&self, cx: &Ctx, lines: &[Path], ruled: bool) -> KResult<Self::Body>;
 
+    /// The soft surface of a cage: solids where it is closed, surfaces else, one for each part that hangs together.
+    fn form(&self, _cx: &Ctx, _cage: &kern_form::Cage) -> KResult<Vec<Self::Body>> { Err(KernelError::unsupported("this kernel cannot make forms")) }
     /// The profile itself as a flat surface.
     fn flat(&self, cx: &Ctx, profile: &Profile) -> KResult<Self::Body>;
     /// Some faces of a body as surfaces of their own.

@@ -128,6 +128,7 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
         Op::Carry { line, way } => one(k.carry(cx, line, way)?),
         Op::Stretch { lines, ruled } => one(k.stretch(cx, &lines.iter().map(|p| (**p).clone()).collect::<Vec<_>>(), *ruled)?),
         Op::Flat(p) => one(k.flat(cx, p)?),
+        Op::Form(c) => Val::Body(Arc::new(k.form(cx, c)?)),
         Op::Load { bytes, digest: _ } => {
             let b = k.read(cx, bytes)?;
             if b.is_empty() { return Err(Fail::op("the file holds no solids", "load a file with solid bodies")); }

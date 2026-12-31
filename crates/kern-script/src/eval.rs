@@ -316,7 +316,7 @@ impl<'a, K: Kernel> Eval<'a, K> {
             Value::None => Ok(false),
             Value::List(l) => Ok(!l.items.is_empty()),
             Value::Str(s) => Ok(!s.is_empty()),
-            v @ (Value::Body(_) | Value::Shape(_)) => err(line, format!("{} is neither true nor false", self.what(&v)), "compare something, such as b.volume > 0 or b is not None"),
+            v @ (Value::Body(_) | Value::Shape(_) | Value::Form(_)) => err(line, format!("{} is neither true nor false", self.what(&v)), "compare something, such as b.volume > 0 or b is not None"),
             v => err(line, format!("{} is neither true nor false", self.what(&v)), "compare something, such as b.volume > 0"),
         }
     }
@@ -485,13 +485,13 @@ impl<'a, K: Kernel> Eval<'a, K> {
             // The host has done it, or it is an answer to print.
             _ if asked == Some(true) => return Ok(()),
             _ if asked.is_some() => {}
-            Value::Body(_) | Value::Shape(_) | Value::Path(_) | Value::List(_) if matches!(e.kind, Kind::Method { .. }) && (e.root_var().is_some() || !shown) => {
+            Value::Body(_) | Value::Shape(_) | Value::Path(_) | Value::Form(_) | Value::List(_) if matches!(e.kind, Kind::Method { .. }) && (e.root_var().is_some() || !shown) => {
                 let Some(var) = e.root_var() else { return err(line, "the result of this line is not kept", "write `name = ...`") };
                 self.own(line, var)?;
                 self.set(var, v);
                 return Ok(());
             }
-            Value::Body(_) | Value::Shape(_) | Value::Path(_) if !shown && !matches!(e.kind, Kind::Name(_)) => return err(line, "the result of this line is not kept", "write `name = ...`"),
+            Value::Body(_) | Value::Shape(_) | Value::Path(_) | Value::Form(_) if !shown && !matches!(e.kind, Kind::Name(_)) => return err(line, "the result of this line is not kept", "write `name = ...`"),
             _ => {}
         }
         if self.quiet { return Ok(()); }
@@ -558,6 +558,8 @@ impl<'a, K: Kernel> Eval<'a, K> {
             }
             Value::Thing(t) => { let s = self.world.as_mut().map_or(String::new(), |w| w.show(t, false)); self.charge(line, s.len())?; s }
             Value::Sketch(s) => self.show_sketch(line, s)?,
+            Value::Form(f) => self.show_form(line, &f)?,
+            Value::Bits(b) => { self.charge(line, 6)?; self.show_bits(&b) }
             Value::Mark(s, m) => self.show_mark(line, s, m)?,
             v @ (Value::Path(_) | Value::Elem(_) | Value::Sel(_) | Value::Plane(_) | Value::Def(..) | Value::Lazy(..) | Value::Poison) => self.what(&v),
         })
@@ -953,7 +955,7 @@ pub fn rebound(w: &Words, body: &[Stmt], out: &mut BTreeSet<Name>) {
         match &s.kind {
             StmtKind::Expr(e @ Expr { kind: Kind::Method { name, .. }, .. }) => {
                 // What only a host has changes things, not variables.
-                let query = w.core_method(name).map_or(!w.methods(name, Ty::ANY).is_empty(), |s| !s.ret.meets(Ty::BODY.or(Ty::SHAPE)) && !matches!(s.name, "around" | "append"));
+                let query = w.core_method(name).map_or(!w.methods(name, Ty::ANY).is_empty(), |s| !s.ret.meets(Ty::BODY.or(Ty::SHAPE).or(Ty::FORM)) && !matches!(s.name, "around" | "append"));
                 if !query { out.extend(e.root_var().cloned()); }
             }
             StmtKind::If { arms, other } => { arms.iter().for_each(|(_, b)| rebound(w, b, out)); rebound(w, other, out); }

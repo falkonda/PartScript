@@ -202,7 +202,7 @@ impl Checker<'_> {
 
     fn expr_stmt(&mut self, e: &Expr) {
         let t = self.expr(e);
-        let solid = Ty::BODY.or(Ty::SHAPE).or(Ty::PATH);
+        let solid = Ty::BODY.or(Ty::SHAPE).or(Ty::PATH).or(Ty::FORM);
         match &e.kind {
             Kind::Method { name, .. } => {
                 let changes = t.meets(solid) && t != Ty::ANY || matches!(&**name, "append" | "around");

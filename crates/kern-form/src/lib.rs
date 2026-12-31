@@ -3,6 +3,7 @@
 pub mod cage;
 pub mod cap;
 pub mod lin;
+pub mod look;
 pub mod net;
 pub mod skin;
 pub mod star;

@@ -93,6 +93,7 @@ impl kern_script::Kernel for Occt {
     fn scale(&self, _: &Ctx, b: &Body, at: Vec3, k: Vec3) -> Res<Body> { fail::guard("the body cannot be scaled", || scale::scale(b, at, k)) }
     fn split(&self, cx: &Ctx, b: &Body, by: &By<'_, Body>) -> Res<[Vec<Body>; 2]> { fail::stoppable(cx, || cleave::split(cx, b, by)) }
     fn score(&self, cx: &Ctx, b: &Body, faces: &[usize], by: &[By<'_, Body>]) -> Res<Body> { fail::stoppable(cx, || score::score(cx, b, faces, by)) }
+    fn form(&self, cx: &Ctx, c: &kern_form::Cage) -> Res<Vec<Body>> { fail::stoppable(cx, || form::cage(cx, c)) }
     fn extend(&self, cx: &Ctx, b: &Body, edges: &[usize], d: f64) -> Res<Body> { fail::stoppable(cx, || skin::extend(cx, b, edges, d)) }
     fn patch(&self, cx: &Ctx, edges: &[(&Body, &[usize])], lines: &[Path], smooth: bool, full: f64) -> Res<Vec<Body>> { fail::stoppable(cx, || patch::over(cx, edges, lines, smooth, full)) }
     fn ruled(&self, cx: &Ctx, b: &Body, edges: &[usize], along: Option<Vec3>, d: f64, angle: f64, other: bool) -> Res<Vec<Body>> { fail::stoppable(cx, || ruled::along(cx, b, edges, along, d, angle, other)) }

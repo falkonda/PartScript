@@ -93,7 +93,9 @@ impl Cage {
         if !n.is_multiple_of(4) { return Err(Trouble { why: "the number of faces around it has to be 4, 8, 12 and so on".into(), hint: "so both ends can be closed with four-sided faces".into() }); }
         let mut c = Self::default();
         let at = |i: usize, j: usize| ((j * n) + i % n) as u32;
-        for j in 0..=m { for i in 0..n { let a = TAU * (i as f64 + 0.5) / n as f64; c.points.push(Vec3::new(a.cos(), a.sin(), j as f64 / m as f64)); } }
+        // So that both ends are the same on both sides of the middle, and four faces look to the four sides.
+        let turn = if n == 4 { 0.5 } else { 0.0 };
+        for j in 0..=m { for i in 0..n { let a = TAU * (i as f64 + turn) / n as f64; c.points.push(Vec3::new(a.cos(), a.sin(), j as f64 / m as f64)); } }
         for j in 0..m { for i in 0..n { c.faces.push(vec![at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]); } }
         c.cover(&(0..n).map(|i| at(i, m)).collect::<Vec<_>>());
         c.cover(&(0..n).rev().map(|i| at(i, 0)).collect::<Vec<_>>());

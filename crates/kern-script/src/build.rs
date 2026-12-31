@@ -148,17 +148,17 @@ fn at_frame(p: Vec3) -> Frame { Frame::WORLD.with_origin(p) }
 const MIXED: (&str, &str) = ("a list and a single coordinate are mixed", "give the height by name: .at([x,y],z=5)");
 
 impl<K: Kernel> Eval<'_, K> {
-    fn opt_num(&mut self, line: u32, b: &mut Bound, name: &str) -> Ev<Option<f64>> {
+    pub(crate) fn opt_num(&mut self, line: u32, b: &mut Bound, name: &str) -> Ev<Option<f64>> {
         match b.take(name) { None | Some(Value::None) => Ok(None), Some(v) => self.number(line, v, name).map(Some) }
     }
-    fn num_or(&mut self, line: u32, b: &mut Bound, name: &str, d: f64) -> Ev<f64> { Ok(self.opt_num(line, b, name)?.unwrap_or(d)) }
+    pub(crate) fn num_or(&mut self, line: u32, b: &mut Bound, name: &str, d: f64) -> Ev<f64> { Ok(self.opt_num(line, b, name)?.unwrap_or(d)) }
 
-    fn length(&mut self, line: u32, b: &mut Bound, name: &str) -> Ev<f64> {
+    pub(crate) fn length(&mut self, line: u32, b: &mut Bound, name: &str) -> Ev<f64> {
         let Some(x) = self.opt_num(line, b, name)? else { return err(line, format!("{} needs `{name}`", b.sig.name), format!("usage: {}", b.sig.usage())) };
         self.positive(line, x, name)
     }
 
-    fn positive(&mut self, line: u32, x: f64, name: &str) -> Ev<f64> { bad(line, shape::positive(name, x)) }
+    pub(crate) fn positive(&mut self, line: u32, x: f64, name: &str) -> Ev<f64> { bad(line, shape::positive(name, x)) }
 
     /// How the radius goes on from `r`: to another one, to several at equal distances, or to `[place, radius]` pairs.
     fn radii(&mut self, line: u32, r: f64, v: Value) -> Ev<Vec<[f64; 2]>> {
@@ -191,11 +191,11 @@ impl<K: Kernel> Eval<'_, K> {
         }
     }
 
-    fn opt_point(&mut self, line: u32, b: &mut Bound, name: &str, d: Vec3) -> Ev<Vec3> {
+    pub(crate) fn opt_point(&mut self, line: u32, b: &mut Bound, name: &str, d: Vec3) -> Ev<Vec3> {
         match b.take(name) { None | Some(Value::None) => Ok(d), Some(v) => self.point(line, v, name) }
     }
 
-    fn direction(&mut self, line: u32, b: &mut Bound, name: &str, d: Vec3) -> Ev<Vec3> {
+    pub(crate) fn direction(&mut self, line: u32, b: &mut Bound, name: &str, d: Vec3) -> Ev<Vec3> {
         let v = self.opt_point(line, b, name, d)?;
         if v.norm() < 1e-9 || !v.is_finite() { return err(line, format!("{name} has no direction"), "use X, Y, Z or [x,y,z]"); }
         Ok(v)
@@ -216,7 +216,7 @@ impl<K: Kernel> Eval<'_, K> {
     }
 
     /// `x,y,z`, `[x,y,z]` or `[x,y],z=`.
-    fn coordinates(&mut self, line: u32, b: &mut Bound) -> Ev<Vec3> {
+    pub(crate) fn coordinates(&mut self, line: u32, b: &mut Bound) -> Ev<Vec3> {
         let (x, y, z) = (b.take("x"), b.take("y"), b.take("z"));
         let p = if let Some(v @ Value::List(_)) = x {
             if y.is_some() { return err(line, MIXED.0, MIXED.1); }
@@ -273,7 +273,7 @@ impl<K: Kernel> Eval<'_, K> {
         }
     }
 
-    fn selector(&mut self, line: u32, v: Value) -> Ev<Sel<Feat>> {
+    pub(crate) fn selector(&mut self, line: u32, v: Value) -> Ev<Sel<Feat>> {
         Ok(match v {
             Value::Sel(s) => (*s).clone(),
             Value::Pick(p) => (*p.sel).clone(),
@@ -315,7 +315,7 @@ impl<K: Kernel> Eval<'_, K> {
     }
 
     /// All selectors and filters of a call as one; `None` if there are none.
-    fn selection(&mut self, line: u32, b: &mut Bound) -> Ev<Option<Sel<Feat>>> {
+    pub(crate) fn selection(&mut self, line: u32, b: &mut Bound) -> Ev<Option<Sel<Feat>>> {
         let mut all = vec![];
         for v in std::mem::take(&mut b.rest) { all.push(self.selector(line, v)?); }
         for (name, v) in std::mem::take(&mut b.filters) { all.push(self.filter(line, name, v)?); }
@@ -386,6 +386,8 @@ impl<K: Kernel> Eval<'_, K> {
             (Value::Str(x), Value::Str(y)) if op == BinOp::Add => { self.charge(line, x.len() + y.len())?; Ok(Value::Str(format!("{x}{y}").into())) }
             (Value::Str(_), _) | (_, Value::Str(_)) if op == BinOp::Add => err(line, "text and other values cannot be added", "write f\"text {value}\", or print(\"text\", value)"),
             (Value::List(x), Value::List(y)) if op == BinOp::Add => { let v = x.items.iter().chain(&y.items).cloned().collect(); self.list(line, v) }
+            (Value::Form(x), Value::Form(y)) if op == BinOp::Add => { let mut c = x.cage.clone(); self.charge(line, c.faces.len() + y.cage.faces.len())?; c.add(&y.cage); if c.across().is_none() { c.mirror = None; } Ok(crate::forming::whole(c)) }
+            (Value::Form(_), _) | (_, Value::Form(_)) => err(line, format!("`{}` does not work on {} and {}", op.text(), self.what(&a), self.what(&b)), "make the form a body first: f.solid()"),
             _ if has_body(&a) || has_body(&b) => self.combine(line, op, a, b),
             _ if has_shape(&a) || has_shape(&b) => self.combine_flat(line, op, a, b),
             (Value::List(_), Value::Num(_)) | (Value::Num(_), Value::List(_)) => err(line, format!("`{}` does not work on a list and a number", op.text()), "write [x*2 for x in list]"),
@@ -562,7 +564,7 @@ impl<K: Kernel> Eval<'_, K> {
         items.into_iter().map(|v| match v { Value::Elem(e) => Ok((*e).clone()), v => self.point(line, v, what).map(Elem::Point) }).collect()
     }
 
-    fn body(&mut self, line: u32, op: Op) -> Ev<Value> { Ok(Value::Body(self.push(line, op, vec![])?)) }
+    pub(crate) fn body(&mut self, line: u32, op: Op) -> Ev<Value> { Ok(Value::Body(self.push(line, op, vec![])?)) }
     fn shape(&self, line: u32, p: Result<Profile, Bad>) -> Ev<Value> { Ok(Value::Shape(Arc::new(bad(line, p)?))) }
 
     /// An argument that is True or False.
@@ -703,6 +705,7 @@ impl<K: Kernel> Eval<'_, K> {
                 self.shape(line, shape::rect(w, h, r))
             }
             "sketch" => self.new_sketch(line),
+            "form" => self.new_form(line, b),
             "circle" => { let r = self.radius(line, b)?; self.shape(line, shape::circle(r)) }
             "ellipse" => { let (x, y) = (self.length(line, b, "rx")?, self.length(line, b, "ry")?); self.shape(line, shape::ellipse(x, y)) }
             "slot" => { let (w, h) = (self.length(line, b, "w")?, self.length(line, b, "h")?); self.shape(line, shape::slot(w, h)) }
@@ -1174,7 +1177,7 @@ impl<K: Kernel> Eval<'_, K> {
         })
     }
 
-    fn turn(&mut self, line: u32, at: Vec3, axis: Vec3, deg: f64) -> Ev<Transform> {
+    pub(crate) fn turn(&mut self, line: u32, at: Vec3, axis: Vec3, deg: f64) -> Ev<Transform> {
         rotation(at, axis, deg).map_or_else(|| err(line, "the rotation axis has no direction", "use X, Y, Z or [x,y,z]"), Ok)
     }
 
@@ -1191,6 +1194,8 @@ impl<K: Kernel> Eval<'_, K> {
             }
             Value::Pick(p) => (Value::Body(p.body), Some(p)),
             Value::Sketch(s) => return self.sketch_word(line, name, s, b),
+            Value::Form(f) => return self.form_word(line, name, &f, b),
+            Value::Bits(c) => return self.bits_word(line, name, &c),
             Value::Mark(s, m) => return self.mark_word(line, name, s, m),
             v => (v, None),
         };

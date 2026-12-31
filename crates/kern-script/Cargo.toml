@@ -9,6 +9,7 @@ authors.workspace = true
 # The modelling crates are reached only through the `Kernel` trait. Whoever writes the
 # adapter adds them here.
 [dependencies]
+kern-form = { path = "../kern-form" }
 kern-math = { path = "../kern-math" }
 rayon = "1"
 

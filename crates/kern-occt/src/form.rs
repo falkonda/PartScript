@@ -4,7 +4,8 @@ use crate::fail::{Explain, Res};
 use crate::geom::{ax3, pnt};
 use crate::grow;
 use crate::profile;
-use kern_form::skin::{Border, Patch, Skin};
+use kern_form::Cage;
+use kern_form::skin::{Border, Patch, Skin, skin};
 use kern_math::{Frame, Vec2, Vec3};
 use kern_script::kernel::{Ctx, KernelError};
 use occt_geom::geom2d::{Curve2d, HCurve2d, Line2d};
@@ -40,6 +41,23 @@ fn rim<'a>(p: &'a Patch, q: &[Vec3], side: u8) -> (Vec<Vec3>, &'a [f64]) {
 }
 
 fn top(r: &mut [usize], mut i: usize) -> usize { while r[i] != i { r[i] = r[r[i]]; i = r[i]; } i }
+
+/// How far the solid may be off the endless soft surface, in mm.
+pub const NEAR: f64 = 0.005;
+
+/// Every part of a cage as a body.
+pub fn cage(cx: &Ctx, c: &Cage) -> Res<Vec<Body>> {
+    let bad = |t: kern_form::cage::Trouble| KernelError::failed(t.why).hint(t.hint);
+    c.clear().map_err(bad)?;
+    c.islands().into_iter().map(|(mut c, _)| {
+        let mut n = c.net().map_err(bad)?;
+        // Pushed through itself it looks inward: turned around it is the same shape.
+        if n.closed() && c.volume() < 0.0 { c.flip(); n = c.net().map_err(bad)?; }
+        if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
+        let s = skin(&n, &c.points, NEAR).map_err(|s| bad(c.stuck(&s)))?;
+        form(cx, &s, &c.points)
+    }).collect()
+}
 
 pub fn form(cx: &Ctx, s: &Skin, points: &[Vec3]) -> Res<Body> {
     let q = s.poles.apply(points);

@@ -8,6 +8,7 @@ use crate::hash::Hasher;
 use crate::kernel::{BoolOp, Law, Path, Profile, Seg2, Seg3};
 use crate::select::{Ids, Sel, What};
 use crate::value::{Feat, NodeId};
+use kern_form::Cage;
 use kern_math::{Frame, Transform, Vec2, Vec3};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -54,6 +55,8 @@ pub enum Op {
     Stretch { lines: Vec<Arc<Path>>, ruled: bool },
     /// The shape itself as a flat surface.
     Flat(Arc<Profile>),
+    /// The soft surface of a cage, solid if it is closed.
+    Form(Arc<Cage>),
     /// `digest` identifies the content.
     Load { bytes: Arc<[u8]>, digest: u128 },
 
@@ -184,6 +187,12 @@ impl Op {
             Op::Carry { line, way } => { h.u64(122); feed_path(h, line); feed_path(h, way); }
             Op::Stretch { lines, ruled } => { h.u64(123).u64(u64::from(*ruled)).u64(lines.len() as u64); lines.iter().for_each(|p| feed_path(h, p)); }
             Op::Flat(p) => { h.u64(124); feed_profile(h, p); }
+            Op::Form(c) => {
+                h.u64(135).u64(c.points.len() as u64).u64(c.faces.len() as u64).u64(c.sharp.len() as u64);
+                c.points.iter().for_each(|p| feed3(h, *p));
+                for f in &c.faces { h.u64(f.len() as u64); f.iter().for_each(|p| { h.u64(u64::from(*p)); }); }
+                for (e, s) in &c.sharp { h.u64(u64::from(e.0)).u64(u64::from(e.1)).f64(*s); }
+            }
             Op::Thicken(a, b) => { h.u64(125).f64(*a).f64(*b); }
             Op::Sew(gap) => { h.u64(126).f64(*gap); }
             Op::Patch { sels, lines, smooth, bulge } => {
@@ -259,6 +268,7 @@ impl Op {
             Op::Sweep { .. } | Op::Carry { .. } => "sweep",
             Op::Loft { .. } | Op::Stretch { .. } => "loft",
             Op::Flat(_) | Op::Take(_) => "surface",
+            Op::Form(_) => "form",
             Op::Thicken(..) => "thicken",
             Op::Sew(_) => "sew",
             Op::Patch { .. } => "patch",
