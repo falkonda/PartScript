@@ -658,8 +658,10 @@ pub fn turns(body: &Body, edge: usize) -> Option<Vec<f64>> {
 /// Which edges are smooth, without measuring anything else.
 pub fn smooth(body: &Body) -> Res<Vec<bool>> {
     if let Some(i) = body.known() { return Ok(i.edges.iter().map(|e| e.bend == Bend::Smooth).collect()); }
-    let skins: Vec<Skin> = body.parts.faces.par_iter().map(Skin::of).collect::<Res<_>>()?;
-    Ok(body.parts.edges.par_iter().map(|e| Curve::of(&e.edge).is_none_or(|c| bend(e, &c, &skins) == Bend::Smooth)).collect())
+    crate::fail::shared(|| {
+        let skins: Vec<Skin> = body.parts.faces.par_iter().map(Skin::of).collect::<Res<_>>()?;
+        Ok(body.parts.edges.par_iter().map(|e| Curve::of(&e.edge).is_none_or(|c| bend(e, &c, &skins) == Bend::Smooth)).collect())
+    })
 }
 
 /// A box about as large as the body, found from its edges and the round faces between them.

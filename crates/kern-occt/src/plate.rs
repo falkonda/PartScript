@@ -90,7 +90,7 @@ impl Plate {
         let (n, w) = (along * across, P * across + P);
         // How much it bends, cell by cell.
         let g = gauss(P);
-        let bent: Vec<Vec<f64>> = (0..cells[0] * cells[1]).into_par_iter().map(|c| {
+        let bent: Vec<Vec<f64>> = crate::fail::shared(|| (0..cells[0] * cells[1]).into_par_iter().map(|c| {
             let (i, j) = (c / cells[1], c % cells[1]);
             let (o, hu, hv) = (Vec2::new(ku[i], kv[j]), ku[i + 1] - ku[i], kv[j + 1] - kv[j]);
             let mut sum = vec![0.0; 36 * 36];
@@ -103,7 +103,7 @@ impl Plate {
                 }
             }
             sum
-        }).collect();
+        }).collect());
         let mut m = Band { n, w, a: vec![0.0; n * (w + 1)] };
         for (c, s) in bent.iter().enumerate() {
             let first = c / cells[1] * across + c % cells[1];

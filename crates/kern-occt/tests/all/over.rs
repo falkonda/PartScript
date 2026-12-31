@@ -59,3 +59,44 @@ fn past_a_notch_beside_the_edge() {
     let (b, notch) = ("b=box([0,0,0],[40,40,6])", "b-=poly([36.2,0],[36.8,0],[39.3,1.5],[39.3,6],[34,6],[34,1.5]).extrude(3).at(z=3)");
     for step in ["b.fillet(5,right and front)", "b.chamfer(5,right and front)"] { near(volume(&format!("{b}\n{notch}\n{step}")), volume(&format!("{b}\n{step}\n{notch}")), 1e-7, step); }
 }
+
+/// How high a round of radius `r` stands at the distance `t` from the wall.
+fn high(r: f64, t: f64) -> f64 { r - (r * r - (r - t) * (r - t)).sqrt() }
+
+#[test]
+fn it_ends_at_a_round_corner_of_the_floor() {
+    // The floor is 10 deep, and rounded by 5 on one side. The wall of that corner goes up with the round.
+    let b = "b=box([0,0,0],[30,20,5]).fillet(5,front and right)+box([0,10,5],[30,20,25])";
+    let gone = |t: f64| if t < 5.0 { 0.0 } else { 5.0 - (25.0 - (t - 5.0) * (t - 5.0)).sqrt() };
+    near(grown(b, "b.fillet(8,concave)"), sum(0.0, 8.0, |t| high(8.0, t) * (30.0 - gone(t))), 1e-5, "a round");
+}
+
+#[test]
+fn it_gets_wider_with_the_floor() {
+    // Beside the wall the floor is as wide as the wall, 2 further on it is wider.
+    let b = "b=box([0,-10,0],[20,0,20])+box([0,0,0],[20,2,5])+box([-5,2,0],[25,12,5])";
+    near(grown(b, "b.fillet(4,concave and X)"), sum(0.0, 4.0, |t| high(4.0, t) * if t < 2.0 { 20.0 } else { 30.0 }), 1e-4, "a round");
+}
+
+#[test]
+fn it_goes_on_as_long_as_the_body() {
+    // The lower side is 1 higher behind the edge, and the round of the edge runs on below it.
+    let b = "b=box([0,0,0],[10,20,10])+box([10,0,1],[60,20,10])";
+    let want = 10.0 * sum(0.0, 3.0, |z| high(3.0, z)) + 50.0 * sum(1.0, 3.0, |z| high(3.0, z));
+    near(-grown(b, "b.fillet(3,bottom and front)"), want, 1e-5, "a round");
+}
+
+#[test]
+fn a_round_that_nobody_wants_ends() {
+    use kern_script::kernel::{Ctx, ErrorKind, Kernel};
+    // Ten thousand edges would take minutes.
+    let r = kern_script::Runner::new(kern_occt::Occt).run("b=box(200,200,10)\nb.hole(2,at=grid(20,20,9))", &Default::default());
+    let b = &r.bodies.iter().find(|b| b.0 == "b").unwrap().1[0];
+    let cx = Ctx::new(1, Default::default());
+    let (stop, all) = (cx.cancel.clone(), (0..b.edges().unwrap().len()).map(|i| (i, 0.3)).collect::<Vec<_>>());
+    std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(150)); stop.cancel(); });
+    let begun = std::time::Instant::now();
+    let e = kern_occt::Occt.fillet(&cx, b, &all).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Cancelled);
+    assert!(begun.elapsed().as_secs_f64() < 5.0, "{:?}", begun.elapsed());
+}

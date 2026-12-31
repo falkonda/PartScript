@@ -13,7 +13,8 @@ impl<T> Worked<T> {
     pub fn get(&self) -> Option<&T> { self.0.get() }
     pub fn get_or(&self, work: impl FnOnce() -> T) -> &T {
         if let Some(v) = self.0.get() { return v; }
-        let v = work();
+        // To its end in any case: a failure because somebody gave up must not be kept.
+        let v = crate::fail::shared(work);
         self.0.get_or_init(|| v)
     }
 }

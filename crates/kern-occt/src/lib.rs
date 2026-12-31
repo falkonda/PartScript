@@ -67,36 +67,36 @@ impl kern_script::Kernel for Occt {
     fn torus(&self, cx: &Ctx, f: &Frame, major: f64, minor: f64) -> Res<Body> { fail::guard("the torus cannot be built", || make::torus(cx, f, major, minor)) }
     fn extrude(&self, cx: &Ctx, p: &Profile, dir: Vec3) -> Res<Body> { fail::guard("the extrusion failed", || make::extrude(cx, p, dir)) }
     fn revolve(&self, cx: &Ctx, p: &Profile, origin: Vec3, axis: Vec3, angle: f64) -> Res<Body> { fail::guard("the revolution failed", || make::revolve(cx, p, origin, axis, angle)) }
-    fn sweep(&self, cx: &Ctx, p: &Profile, path: &Path) -> Res<Body> { sweep::sweep(cx, p, path) }
-    fn loft(&self, cx: &Ctx, p: &[Profile], ruled: bool) -> Res<Body> { sweep::loft(cx, p, ruled) }
+    fn sweep(&self, cx: &Ctx, p: &Profile, path: &Path) -> Res<Body> { fail::stoppable(cx, || sweep::sweep(cx, p, path)) }
+    fn loft(&self, cx: &Ctx, p: &[Profile], ruled: bool) -> Res<Body> { fail::stoppable(cx, || sweep::loft(cx, p, ruled)) }
     fn pull(&self, cx: &Ctx, p: &Path, dir: Vec3) -> Res<Body> { skin::extrude(cx, p, dir) }
     fn spin(&self, cx: &Ctx, p: &Path, origin: Vec3, axis: Vec3, angle: f64) -> Res<Body> { skin::revolve(cx, p, origin, axis, angle) }
-    fn carry(&self, cx: &Ctx, p: &Path, way: &Path) -> Res<Body> { skin::sweep(cx, p, way) }
-    fn stretch(&self, cx: &Ctx, p: &[Path], ruled: bool) -> Res<Body> { skin::loft(cx, p, ruled) }
+    fn carry(&self, cx: &Ctx, p: &Path, way: &Path) -> Res<Body> { fail::stoppable(cx, || skin::sweep(cx, p, way)) }
+    fn stretch(&self, cx: &Ctx, p: &[Path], ruled: bool) -> Res<Body> { fail::stoppable(cx, || skin::loft(cx, p, ruled)) }
     fn flat(&self, cx: &Ctx, p: &Profile) -> Res<Body> { skin::flat(cx, p) }
     fn take(&self, cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> { skin::take(cx, b, faces) }
-    fn thicken(&self, cx: &Ctx, b: &Body, front: f64, back: f64) -> Res<Body> { skin::thicken(cx, b, front, back) }
-    fn sew(&self, cx: &Ctx, b: &[&Body], gap: f64) -> Res<Vec<Body>> { skin::sew(cx, b, gap) }
-    fn boolean(&self, cx: &Ctx, op: BoolOp, targets: &[&Body], tools: &[&Body]) -> Res<Vec<Body>> { boolean::boolean(cx, op, targets, tools) }
+    fn thicken(&self, cx: &Ctx, b: &Body, front: f64, back: f64) -> Res<Body> { fail::stoppable(cx, || skin::thicken(cx, b, front, back)) }
+    fn sew(&self, cx: &Ctx, b: &[&Body], gap: f64) -> Res<Vec<Body>> { fail::stoppable(cx, || skin::sew(cx, b, gap)) }
+    fn boolean(&self, cx: &Ctx, op: BoolOp, targets: &[&Body], tools: &[&Body]) -> Res<Vec<Body>> { fail::stoppable(cx, || boolean::boolean(cx, op, targets, tools)) }
     fn skin(&self, out: &[Body], tools: &[&Body]) -> Option<(usize, String)> { miss::skin(out, tools) }
-    fn section(&self, cx: &Ctx, b: &Body, plane: &Frame) -> Res<Vec<Body>> { boolean::section(cx, b, plane) }
-    fn fillet(&self, cx: &Ctx, b: &Body, e: &[(usize, f64)]) -> Res<Body> { change::fillet(cx, b, e, false) }
-    fn smooth(&self, cx: &Ctx, b: &Body, e: &[(usize, f64)]) -> Res<Body> { change::fillet(cx, b, e, true) }
-    fn swell(&self, cx: &Ctx, b: &Body, e: &[usize], law: &Law) -> Res<Body> { change::swell(cx, b, e, &|_| law.clone()) }
-    fn chamfer(&self, cx: &Ctx, b: &Body, e: &[(usize, Chamfer)]) -> Res<Body> { change::chamfer(cx, b, e) }
-    fn alone(&self, cx: &Ctx, b: &Body, e: &[(usize, Strip)]) -> Res<Body> { change::alone(cx, b, e) }
-    fn shell(&self, cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> { change::shell(cx, b, open, t) }
-    fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { if b.sheet { skin::offset(cx, b, d) } else { change::offset(cx, b, d) } }
+    fn section(&self, cx: &Ctx, b: &Body, plane: &Frame) -> Res<Vec<Body>> { fail::stoppable(cx, || boolean::section(cx, b, plane)) }
+    fn fillet(&self, cx: &Ctx, b: &Body, e: &[(usize, f64)]) -> Res<Body> { fail::stoppable(cx, || change::fillet(cx, b, e, false)) }
+    fn smooth(&self, cx: &Ctx, b: &Body, e: &[(usize, f64)]) -> Res<Body> { fail::stoppable(cx, || change::fillet(cx, b, e, true)) }
+    fn swell(&self, cx: &Ctx, b: &Body, e: &[usize], law: &Law) -> Res<Body> { fail::stoppable(cx, || change::swell(cx, b, e, &|_| law.clone())) }
+    fn chamfer(&self, cx: &Ctx, b: &Body, e: &[(usize, Chamfer)]) -> Res<Body> { fail::stoppable(cx, || change::chamfer(cx, b, e)) }
+    fn alone(&self, cx: &Ctx, b: &Body, e: &[(usize, Strip)]) -> Res<Body> { fail::stoppable(cx, || change::alone(cx, b, e)) }
+    fn shell(&self, cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> { fail::stoppable(cx, || change::shell(cx, b, open, t)) }
+    fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { fail::stoppable(cx, || if b.sheet { skin::offset(cx, b, d) } else { change::offset(cx, b, d) }) }
     fn scale(&self, _: &Ctx, b: &Body, at: Vec3, k: Vec3) -> Res<Body> { fail::guard("the body cannot be scaled", || scale::scale(b, at, k)) }
-    fn split(&self, cx: &Ctx, b: &Body, by: &By<'_, Body>) -> Res<[Vec<Body>; 2]> { cleave::split(cx, b, by) }
-    fn score(&self, cx: &Ctx, b: &Body, faces: &[usize], by: &[By<'_, Body>]) -> Res<Body> { score::score(cx, b, faces, by) }
-    fn extend(&self, cx: &Ctx, b: &Body, edges: &[usize], d: f64) -> Res<Body> { skin::extend(cx, b, edges, d) }
-    fn patch(&self, cx: &Ctx, edges: &[(&Body, &[usize])], lines: &[Path], smooth: bool, full: f64) -> Res<Vec<Body>> { patch::over(cx, edges, lines, smooth, full) }
-    fn ruled(&self, cx: &Ctx, b: &Body, edges: &[usize], along: Option<Vec3>, d: f64, angle: f64, other: bool) -> Res<Vec<Body>> { ruled::along(cx, b, edges, along, d, angle, other) }
-    fn remove(&self, cx: &Ctx, b: &Body, f: &[usize]) -> Res<Vec<Body>> { change::remove(cx, b, f) }
-    fn replace(&self, cx: &Ctx, b: &Body, f: &[usize], by: &By<'_, Body>) -> Res<Vec<Body>> { change::replace(cx, b, f, by) }
-    fn push(&self, cx: &Ctx, b: &Body, f: &[usize], d: f64) -> Res<Vec<Body>> { change::push(cx, b, f, d) }
-    fn draft(&self, cx: &Ctx, b: &Body, f: &[usize], neutral: &Frame, angle: f64) -> Res<Body> { change::draft(cx, b, f, neutral, angle) }
+    fn split(&self, cx: &Ctx, b: &Body, by: &By<'_, Body>) -> Res<[Vec<Body>; 2]> { fail::stoppable(cx, || cleave::split(cx, b, by)) }
+    fn score(&self, cx: &Ctx, b: &Body, faces: &[usize], by: &[By<'_, Body>]) -> Res<Body> { fail::stoppable(cx, || score::score(cx, b, faces, by)) }
+    fn extend(&self, cx: &Ctx, b: &Body, edges: &[usize], d: f64) -> Res<Body> { fail::stoppable(cx, || skin::extend(cx, b, edges, d)) }
+    fn patch(&self, cx: &Ctx, edges: &[(&Body, &[usize])], lines: &[Path], smooth: bool, full: f64) -> Res<Vec<Body>> { fail::stoppable(cx, || patch::over(cx, edges, lines, smooth, full)) }
+    fn ruled(&self, cx: &Ctx, b: &Body, edges: &[usize], along: Option<Vec3>, d: f64, angle: f64, other: bool) -> Res<Vec<Body>> { fail::stoppable(cx, || ruled::along(cx, b, edges, along, d, angle, other)) }
+    fn remove(&self, cx: &Ctx, b: &Body, f: &[usize]) -> Res<Vec<Body>> { fail::stoppable(cx, || change::remove(cx, b, f)) }
+    fn replace(&self, cx: &Ctx, b: &Body, f: &[usize], by: &By<'_, Body>) -> Res<Vec<Body>> { fail::stoppable(cx, || change::replace(cx, b, f, by)) }
+    fn push(&self, cx: &Ctx, b: &Body, f: &[usize], d: f64) -> Res<Vec<Body>> { fail::stoppable(cx, || change::push(cx, b, f, d)) }
+    fn draft(&self, cx: &Ctx, b: &Body, f: &[usize], neutral: &Frame, angle: f64) -> Res<Body> { fail::stoppable(cx, || change::draft(cx, b, f, neutral, angle)) }
     fn transform(&self, _: &Ctx, b: &Body, t: &Transform, relabel: &[(u32, u32)]) -> Res<Body> { fail::guard("the body cannot be moved", || change::transform(b, t, relabel)) }
     fn faces(&self, b: &Body) -> Res<Vec<FaceInfo>> { Ok(b.faces()?.to_vec()) }
     fn edges(&self, b: &Body) -> Res<Vec<EdgeInfo>> { Ok(b.edges()?.to_vec()) }
