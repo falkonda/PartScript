@@ -1,0 +1,123 @@
+# Radial engine with seven cylinders, two of them cut open: 85 parts, of which 18 are different.
+# A model to look at, not to build. Sizes in mm. Falkonda made the picture in the README from it.
+N=7
+throw=15
+L=62
+hub_r=13.5
+crank=205
+bore=14
+
+def ang(k):
+ return 90+360*k/N
+
+# The crank pin, the rod that leads, and the six that follow it
+pin=[throw*cos(crank),throw*sin(crank)]
+tilt=asin(-(pin[0]*cos(ang(0)+90)+pin[1]*sin(ang(0)+90))/L)
+def knuckle(k):
+ return [pin[0]+hub_r*cos(ang(k)+tilt),pin[1]+hub_r*sin(ang(k)+tilt)]
+def across(k):
+ q=knuckle(k)
+ return -q[0]*sin(ang(k))+q[1]*cos(ang(k))
+def lift(k):
+ q=knuckle(k)
+ return q[0]*cos(ang(k))+q[1]*sin(ang(k))+sqrt((L-hub_r)**2-across(k)**2)
+
+# One cylinder, drawn along x
+barrel=cylinder(17,45,axis=X).at(x=44)+cylinder(19.5,4,axis=X).at(x=48)
+barrel+=[cylinder(22.5,1.3,axis=X).at(x=54+3.4*i) for i in range(10)]
+barrel-=cylinder(bore,60,axis=X).at(x=36)
+head=cylinder(20,24,axis=X).at(x=89)
+head+=[cylinder(26,1.5,axis=X).at(x=90+3.6*i) for i in range(5)]
+head+=box([104,-19,-15],[115,19,28])
+head-=cylinder(bore,5,axis=X).at(x=88)
+head-=cylinder(3,31,axis=X).at(x=92)
+cover=box([115,-20,-16],[122,20,29])
+cover.fillet(5,X)
+cover.fillet(2.5,right)
+cover-=cylinder(3,31,axis=X).at(x=92)
+plug=cylinder(3,31,axis=X).at(x=92)+ngon(6,across=9).extrude(5).rotate(Y,90).at(x=122)
+cap=cylinder(2.8,13,axis=X).at(x=127)
+cap.fillet(1.2,right)
+tubes=[path([47,s*9,26],[111,s*10,22.6]) for s in [-1,1]]
+tubes=[circle(2.3).sweep(t) for t in tubes]
+stub=circle(4.6).sweep(path([104,0,-19],[116,0,-36]))
+head-=tubes+[stub]
+bosses=[cylinder(4.6,8,axis=X).at(43,s*9,25.6) for s in [-1,1]]
+
+# Piston with its rings and pin, at x=0
+piston=cylinder(bore-0.15,21,axis=X).at(x=-11)
+piston-=cylinder(bore-2.5,17.5,axis=X).at(x=-11.5)
+piston-=[(cylinder(bore+1,1.1,axis=X)-cylinder(bore-1,1.1,axis=X)).at(x=2.4+2.3*i) for i in range(3)]
+piston+=[cylinder(4.6,6).at(z=z) for z in [-11.5,5.5]]
+piston-=cylinder(3,40,center=True)
+wrist=cylinder(3,25,center=True)
+
+def rod(a,b):
+ l=sqrt((b[0]-a[0])**2+(b[1]-a[1])**2)
+ r=cylinder(5,7,center=True)+cylinder(5.2,9,center=True).at(x=l)
+ r+=box([0,-3.6,-3],[l,3.6,3])
+ r-=[box([9,-2.1,s*3.4-1.6],[l-9,2.1,s*3.4+1.6]) for s in [-1,1]]
+ r-=[cylinder(3,20,center=True),cylinder(3,20,center=True).at(x=l)]
+ w=atan2(b[1]-a[1],b[0]-a[0])
+ return r.rotate(Z,w).at(a)
+
+open=[3,4]
+front=box([-10,-60,0],[200,60,60])
+barrels=[]
+heads=[]
+covers=[]
+plugs=[]
+caps=[]
+pushers=[]
+pistons=[]
+rods=[]
+for k in range(N):
+ b,h,c=barrel,head,cover
+ if k in open:
+  b=b-front
+  h=h-front
+  c=c-front
+ else:
+  pushers+=[t.rotate(Z,ang(k)) for t in tubes]
+ barrels+=[b.rotate(Z,ang(k))]
+ heads+=[h.rotate(Z,ang(k))]
+ covers+=[c.rotate(Z,ang(k))]
+ plugs+=[plug.rotate(Z,ang(k))]
+ caps+=[cap.rotate(Z,ang(k))]
+ p=(piston+wrist).at(x=lift(k))
+ pistons+=[p.rotate(Z,ang(k))]
+ rods+=[rod(knuckle(k),[lift(k)*cos(ang(k)),lift(k)*sin(ang(k))])]
+
+# The housing, open in front
+house=cylinder(48,42).at(z=-22)
+house.chamfer(1.5,bottom)
+house-=cylinder(41,36).at(z=-16)
+house-=[cylinder(17.05,20,axis=X).at(x=38).rotate(Z,ang(k)) for k in range(N)]
+rim=cylinder(52,6).at(z=20)-cylinder(41,6).at(z=20)
+house+=rim
+house+=[b.rotate(Z,ang(k)) for k in range(N) if k not in open for b in bosses]
+house-=[t.rotate(Z,ang(k)) for k in range(N) if k not in open for t in tubes]
+house.hole(12,at=[0,0])
+rim_holes=ring(2*N,46.6,start=90)
+house.hole(3.2,at=rim_holes,depth=8)
+bolts=[screw("M3",6).at(p).at(z=26) for p in rim_holes]
+
+# The crank: pin, cheek with its counterweight, shaft
+cheek=hull(circle(12).at(pin[0],pin[1]),circle(14))
+cheek+=(circle(33)-circle(12))&hull(circle(1),circle(20).at(-3*pin[0],-3*pin[1]),circle(1).at(-2*pin[0],-2*pin[1]))
+shaft=cheek.extrude(6).at(z=-14)+cylinder(7,24).at(pin[0],pin[1],-14)+cylinder(5.9,40).at(z=-52)
+hub=cylinder(hub_r+6,3).at(z=-7.4)+cylinder(hub_r+6,3).at(z=4.4)+cylinder(8.2,10).at(z=-5)
+hub-=cylinder(7.1,40,center=True)
+hub=hub.at(pin)
+pins=[cylinder(3,16).at(knuckle(k)).at(z=-7.4) for k in range(N)]
+hub-=pins
+crank_nut=ngon(6,across=11).extrude(4).at(pin[0],pin[1],10)
+crank_nut.chamfer(0.6,top,outer)
+
+# The exhaust ring behind
+exhaust=torus(116,6).at(z=-36)
+exhaust+=[stub.rotate(Z,ang(k)) for k in range(N)]
+engine=[house,shaft,hub,crank_nut,exhaust]+pins+bolts+barrels+heads+covers+plugs+caps+pushers+pistons+rods
+print(len(engine),"parts")
+export(engine,"radial-engine.step")
+export(engine,"radial-engine.png")
