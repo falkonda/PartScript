@@ -3,6 +3,7 @@ use crate::Mesh;
 use kern_math::{Aabb3, Vec3};
 use rayon::prelude::*;
 
+#[derive(Clone, Copy)]
 struct Box3 { b: Aabb3, /** First in the order of a leaf, or the second child. */ at: u32, /** Triangles of a leaf, 0 for a branch. The first child follows it. */ n: u32 }
 /// The triangles of a mesh in boxes in boxes.
 pub struct Tree<'a> { pub m: &'a Mesh, boxes: Vec<Box3>, order: Vec<u32> }
@@ -12,21 +13,27 @@ fn far(b: &Aabb3, p: Vec3) -> f64 { let d = (b.min - p).max(p - b.max).max(Vec3:
 impl<'a> Tree<'a> {
     pub fn new(m: &'a Mesh) -> Self {
         let mut items: Vec<(Aabb3, u32)> = (0..m.t.len()).into_par_iter().map(|t| (Aabb3::from_points(m.corners(t)), t as u32)).collect();
-        let boxes = grow(&mut items, 0);
+        let mut boxes = vec![Box3 { b: Aabb3::EMPTY, at: 0, n: 0 }; nodes(items.len()).0];
+        if !items.is_empty() { grow(&mut items, 0, &mut boxes, 0); }
         Self { m, boxes, order: items.into_iter().map(|i| i.1).collect() }
     }
     /// The squared distance to the nearest triangle and which one it is, if it is nearer than `most` (squared).
     pub fn nearest(&self, p: Vec3, most: f64) -> Option<(f64, u32)> {
         if self.boxes.is_empty() { return None; }
         let mut best = (most, u32::MAX);
-        let mut open = vec![(far(&self.boxes[0].b, p), 0u32)];
-        while let Some((d, i)) = open.pop() {
+        // one place for each level, and the tree is balanced
+        let mut open = [(0.0f64, 0u32); 64];
+        let mut n = 1;
+        while n > 0 {
+            n -= 1;
+            let (d, i) = open[n];
             if d >= best.0 { continue; }
             let x = &self.boxes[i as usize];
             if x.n > 0 { for t in &self.order[x.at as usize..(x.at + x.n) as usize] { let d = to_triangle(p, self.m.corners(*t as usize)).norm2(); if d < best.0 { best = (d, *t); } } continue; }
             let (l, r) = (i + 1, x.at);
             let (dl, dr) = (far(&self.boxes[l as usize].b, p), far(&self.boxes[r as usize].b, p));
-            if dl < dr { open.push((dr, r)); open.push((dl, l)); } else { open.push((dl, l)); open.push((dr, r)); }
+            if dl < dr { open[n] = (dr, r); open[n + 1] = (dl, l); } else { open[n] = (dl, l); open[n + 1] = (dr, r); }
+            n += 2;
         }
         (best.1 != u32::MAX).then_some(best)
     }
@@ -67,22 +74,27 @@ fn meets(b: &Aabb3, p: Vec3, d: Vec3) -> bool {
     for (a, c, p, d) in [(b.min.x, b.max.x, p.x, d.x), (b.min.y, b.max.y, p.y, d.y), (b.min.z, b.max.z, p.z, d.z)] { let (s, t) = ((a - p) / d, (c - p) / d); lo = lo.max(s.min(t)); hi = hi.min(s.max(t)); }
     lo <= hi * (1.0 + 1e-12) + 1e-12
 }
-fn grow(l: &mut [(Aabb3, u32)], at: u32) -> Vec<Box3> {
-    if l.is_empty() { return vec![]; }
+/// How many boxes so many triangles need, and one more of them.
+fn nodes(n: usize) -> (usize, usize) {
+    if n <= 5 { return (usize::from(n > 0), 1); }
+    if n == 6 { return (1, 3); }
+    let (x, y) = nodes(n / 2);
+    if n % 2 == 0 { (1 + 2 * x, 1 + x + y) } else { (1 + x + y, 1 + 2 * y) }
+}
+/// Fills `out`, whose first place is `me` in the whole.
+fn grow(l: &mut [(Aabb3, u32)], at: u32, out: &mut [Box3], me: u32) {
     let b = l.iter().fold(Aabb3::EMPTY, |b, x| b.union(x.0));
-    if l.len() <= 6 { return vec![Box3 { b, at, n: l.len() as u32 }]; }
+    if l.len() <= 6 { out[0] = Box3 { b, at, n: l.len() as u32 }; return; }
     let s = b.size();
     let key = |x: &(Aabb3, u32)| { let c = x.0.min + x.0.max; if s.x >= s.y && s.x >= s.z { c.x } else if s.y >= s.z { c.y } else { c.z } };
     let h = l.len() / 2;
     l.select_nth_unstable_by(h, |x, y| key(x).total_cmp(&key(y)).then(x.1.cmp(&y.1)));
     let (x, y) = l.split_at_mut(h);
-    let (x, y) = if x.len() > 4000 { rayon::join(|| grow(x, at), || grow(y, at + h as u32)) } else { (grow(x, at), grow(y, at + h as u32)) };
-    let mut v = Vec::with_capacity(x.len() + y.len() + 1);
-    let r = x.len() as u32 + 1;
-    v.push(Box3 { b, at: r, n: 0 });
-    v.extend(x.into_iter().map(|b| if b.n == 0 { Box3 { at: b.at + 1, ..b } } else { b }));
-    v.extend(y.into_iter().map(|b| if b.n == 0 { Box3 { at: b.at + r, ..b } } else { b }));
-    v
+    let k = nodes(h).0;
+    let r = me + 1 + k as u32;
+    out[0] = Box3 { b, at: r, n: 0 };
+    let (p, q) = out[1..].split_at_mut(k);
+    if x.len() > 4000 { rayon::join(|| grow(x, at, p, me + 1), || grow(y, at + h as u32, q, r)); } else { grow(x, at, p, me + 1); grow(y, at + h as u32, q, r); }
 }
 
 /// The way from a point to the nearest place of a triangle.
@@ -113,19 +125,26 @@ pub fn to_triangle(p: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
 /// How far two skins lie apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Off { /** At the worst place. */ pub most: f64, /** On average over the area, as the root of the mean square. */ pub mean: f64 }
+impl Off { pub(crate) fn and(self, o: Self) -> Self { Self { most: self.most.max(o.most), mean: self.mean.max(o.mean) } } }
 
 /// Measured both ways, at the corners, the edges and the middle of each triangle, and closer together where one is large.
-pub fn off(a: &Mesh, b: &Mesh) -> Off { if a.is_empty() || b.is_empty() { return Off::default(); } let (x, y) = rayon::join(|| from(a, &Tree::new(b)), || from(b, &Tree::new(a))); Off { most: x.most.max(y.most), mean: x.mean.max(y.mean) } }
+pub fn off(a: &Mesh, b: &Mesh) -> Off { if a.is_empty() || b.is_empty() { return Off::default(); } let (x, y) = rayon::join(|| from(a, &Tree::new(b)), || from(b, &Tree::new(a))); x.and(y) }
 /// How far a mesh lies from another one, but not the other way.
-pub fn from(a: &Mesh, to: &Tree<'_>) -> Off {
+pub fn from(a: &Mesh, to: &Tree<'_>) -> Off { over(a, to, f64::INFINITY).0 }
+/// And the places that are farther off than `limit`, as boxes that reach to what they should have met.
+pub(crate) fn over(a: &Mesh, to: &Tree<'_>, limit: f64) -> (Off, Vec<Aabb3>) {
     // about as many places as there are corners in the finer one, but never fewer than twenty thousand
     let cell = a.area() / (a.t.len().max(to.m.t.len()).max(20_000) as f64);
-    let corners: Vec<f64> = { let mut used = vec![false; a.p.len()]; for c in a.t.iter().flatten() { used[*c as usize] = true; } (0..a.p.len()).into_par_iter().filter(|i| used[*i]).map(|i| to.nearest(a.p[i], f64::INFINITY).map_or(0.0, |d| d.0)).collect() };
-    let inner: Vec<(f64, f64, f64)> = (0..a.t.len()).into_par_iter().map(|t| {
+    let used: Vec<usize> = { let mut used = vec![false; a.p.len()]; for c in a.t.iter().flatten() { used[*c as usize] = true; } (0..a.p.len()).filter(|i| used[*i]).collect() };
+    let corners: Vec<f64> = used.par_iter().map(|i| to.nearest(a.p[*i], f64::INFINITY).map_or(0.0, |d| d.0)).collect();
+    let far = |d: f64| d > limit * limit;
+    let mut bad: Vec<Aabb3> = corners.iter().zip(used).filter(|(d, _)| far(**d)).map(|(d, i)| Aabb3::from_points([a.p[i]]).inflate(d.sqrt() * 2.0)).collect();
+    let inner: Vec<(f64, f64, f64, Vec3)> = (0..a.t.len()).into_par_iter().map(|t| {
         let [x, y, z] = a.corners(t);
         let area = (y - x).cross(z - x).norm() / 2.0;
         let n = ((area / cell).sqrt().ceil() as usize).clamp(1, 60);
         let (mut most, mut sum, mut count, mut near) = (0.0f64, 0.0, 0.0, f64::INFINITY);
+        let mut worst = x;
         for i in 0..n { for j in 0..n - i { for up in [false, true] {
             if up && j + i + 1 >= n { continue; }
             let k = if up { 2.0 } else { 1.0 } / 3.0;
@@ -134,10 +153,11 @@ pub fn from(a: &Mesh, to: &Tree<'_>) -> Off {
             // the next place is only one step away from this one
             let d = to.nearest(p, near).or_else(|| to.nearest(p, f64::INFINITY)).map_or(0.0, |d| d.0);
             near = (d.sqrt() + (area * 2.0).sqrt() * 2.0).powi(2);
-            most = most.max(d); sum += d; count += 1.0;
+            if d > most { most = d; worst = p; } sum += d; count += 1.0;
         } } }
-        (most, if count > 0.0 { sum / count * area } else { 0.0 }, area)
+        (most, if count > 0.0 { sum / count * area } else { 0.0 }, area, worst)
     }).collect();
+    bad.extend(inner.iter().filter(|x| far(x.0)).map(|x| Aabb3::from_points([x.3]).inflate(x.0.sqrt() * 2.0)));
     let (most, s, area) = inner.iter().fold((0.0f64, 0.0, 0.0), |s, x| (s.0.max(x.0), s.1 + x.1, s.2 + x.2));
-    Off { most: corners.into_iter().fold(most, f64::max).sqrt(), mean: if area > 0.0 { (s / area).sqrt() } else { 0.0 } }
+    (Off { most: corners.into_iter().fold(most, f64::max).sqrt(), mean: if area > 0.0 { (s / area).sqrt() } else { 0.0 } }, bad)
 }
