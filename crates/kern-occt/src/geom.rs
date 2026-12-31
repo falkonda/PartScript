@@ -139,13 +139,13 @@ fn curve_breaks(c: &OCurve, a: f64, b: f64, out: &mut Vec<f64>) {
 const MANY: usize = 40;
 
 /// The way along a curve by its length: where its pieces begin, and how long it is up to there.
-struct Even { t: Vec<f64>, s: Vec<f64> }
+pub struct Even { t: Vec<f64>, s: Vec<f64> }
 impl Even {
-    fn all(&self) -> f64 { self.s[self.s.len() - 1] }
+    pub fn all(&self) -> f64 { self.s[self.s.len() - 1] }
     /// How long it is up to `t`.
-    fn to(&self, c: &Curve, t: f64) -> f64 { let i = self.t.partition_point(|k| *k <= t).clamp(1, self.t.len() - 1) - 1; self.s[i] + c.piece(self.t[i], t) }
+    pub fn to(&self, c: &Curve, t: f64) -> f64 { let i = self.t.partition_point(|k| *k <= t).clamp(1, self.t.len() - 1) - 1; self.s[i] + c.piece(self.t[i], t) }
     /// Where it is so long.
-    fn at(&self, c: &Curve, s: f64) -> f64 {
+    pub fn at(&self, c: &Curve, s: f64) -> f64 {
         let i = self.s.partition_point(|k| *k <= s).clamp(1, self.s.len() - 1) - 1;
         let (from, mut lo, mut hi, l) = (self.t[i], self.t[i], self.t[i + 1], self.s[i + 1] - self.s[i]);
         if s <= self.s[i] || l <= 0.0 { return from; }
@@ -209,7 +209,7 @@ impl Curve {
         }
     }
 
-    fn d2(&self, t: f64) -> Option<(Vec3, Vec3, Vec3)> {
+    pub fn d2(&self, t: f64) -> Option<(Vec3, Vec3, Vec3)> {
         let r = self.raw.d2(t).ok()?;
         Some((put(&r.p, &self.trsf), turn(&r.d1, &self.trsf), turn(&r.d2, &self.trsf)))
     }
@@ -321,7 +321,7 @@ impl Curve {
         gauss(12).iter().map(|(x, w)| w * h * self.d1(m + h * x).1.norm()).sum()
     }
 
-    fn even(&self) -> Even {
+    pub fn even(&self) -> Even {
         let t = self.breaks();
         let mut s = vec![0.0];
         for w in t.windows(2) { s.push(s[s.len() - 1] + self.piece(w[0], w[1])); }
@@ -484,6 +484,8 @@ impl Surf {
         let axes = Axes { o: put(&Pnt::new(foot.x, foot.y, foot.z), &self.trsf), x: place(x)?, y: place(y)?, z: place(z)? };
         Some((axes, major * scale, c.radius() * scale, cx.dot(z).atan2(cx.dot(x))))
     }
+
+    pub fn is_plane(&self) -> bool { matches!(self.kind, SurfKind::Plane) }
 
     /// A spline surface ready for many points.
     pub fn fast(&self) -> Option<&Fast> { self.fast.get_or_init(|| Fast::of(basis_surface(&self.raw), |p| put(p, &self.trsf)).map(Arc::new)).as_deref() }

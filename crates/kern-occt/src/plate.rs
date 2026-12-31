@@ -1,5 +1,5 @@
-//! The surface that bends least between places it has to go through, as a thin plate would. It is a spline over a flat
-//! piece of the plane. Where it has to lie against another surface only the direction square to that one is fixed; how
+//! The surface that bends least between places it has to go through, as a thin plate would, or the one whose bend changes least,
+//! where that is given at the rim too. It is a spline over a flat piece of the plane. Where it has to lie against another surface only the direction square to that one is fixed; how
 //! fast it leaves the edge is a wish, so that it stays round.
 use crate::geom::gauss;
 use crate::spline::{Axis, MOST};
@@ -13,11 +13,19 @@ const BEYOND: f64 = 1e-4;
 const HOLD: f64 = 1e12;
 const LEAN: f64 = 1e6;
 const WISH: f64 = 0.03;
+const BEND: f64 = 1e3;
 const ROUNDS: usize = 20;
 
 
 /// How it has to leave its place: in the direction `to` of the plane, square to `n`, best as `want`. `firm` and `wish` are between 0 and 1.
-pub struct Lean { pub to: Vec2, pub n: Vec3, pub want: Vec3, pub firm: f64, pub wish: f64 }
+/// `bend` holds two directions square to `n` and how far the other surface leaves its tangent plane towards `n` for the square of the first,
+/// for twice both, and for the square of the second.
+pub struct Lean { pub to: Vec2, pub n: Vec3, pub want: Vec3, pub firm: f64, pub wish: f64, pub bend: Option<([Vec3; 2], [f64; 3])> }
+
+impl Lean {
+    /// How far the second derivative has to go towards `n` for a first one of `x`.
+    fn bends(&self, x: Vec3) -> Option<f64> { self.bend.as_ref().map(|([a, b], [aa, ab, bb])| { let (p, q) = (x.dot(*a), x.dot(*b)); aa * p * p + 2.0 * ab * p * q + bb * q * q }) }
+}
 
 /// The place `at` in the plane has to be at `p`; it stands for `len` of the rim.
 pub struct Pin { pub at: Vec2, pub p: Vec3, pub len: f64, pub lean: Option<Lean> }
@@ -88,7 +96,8 @@ impl Plate {
         let (u, v) = (Axis::new(P as i32, &ku, &times(&ku), None), Axis::new(P as i32, &kv, &times(&kv), None));
         let (along, across) = (cells[0] + P, cells[1] + P);
         let (n, w) = (along * across, P * across + P);
-        // How much it bends, cell by cell.
+        let three = pins.iter().any(|p| p.lean.as_ref().is_some_and(|l| l.bend.is_some()));
+        // How much it bends, or how much its bend changes, cell by cell.
         let g = gauss(P);
         let bent: Vec<Vec<f64>> = crate::fail::shared(|| (0..cells[0] * cells[1]).into_par_iter().map(|c| {
             let (i, j) = (c / cells[1], c % cells[1]);
@@ -97,6 +106,18 @@ impl Plate {
             for ((x, wx), (y, wy)) in g.iter().flat_map(|a| g.iter().map(move |b| (a, b))) {
                 let q = o + Vec2::new(0.5 * hu * (1.0 + x), 0.5 * hv * (1.0 + y));
                 let weight = 0.25 * hu * hv * wx * wy * if inside(q) { 1.0 } else { BEYOND };
+                if three {
+                    let (a, b) = (u.at(q.x, Some(&mut [0.0; MOST])), v.at(q.y, Some(&mut [0.0; MOST])));
+                    let (mut add, mut bdd) = ([0.0; MOST], [0.0; MOST]);
+                    u.at(q.x, Some(&mut add));
+                    v.at(q.y, Some(&mut bdd));
+                    let (a3, b3) = (u.third(q.x), v.third(q.y));
+                    for (x, y, k) in [(&a3, &b.f, 1.0), (&add, &b.d, 3.0), (&a.d, &bdd, 3.0), (&a.f, &b3, 1.0)] {
+                        let r: [f64; 36] = std::array::from_fn(|i| x[i / 6] * y[i % 6]);
+                        for a in 0..36 { let x = weight * k * r[a]; for b in 0..=a { sum[a * 36 + b] += x * r[b]; } }
+                    }
+                    continue;
+                }
                 for (f, k) in [((|a, b| a[2] * b[0]) as fn([f64; 3], [f64; 3]) -> f64, 1.0), (|a, b| a[1] * b[1], 2.0), (|a, b| a[0] * b[2], 1.0)] {
                     let r = row(&u, &v, across, q, f).1;
                     for a in 0..36 { let x = weight * k * r[a]; for b in 0..=a { sum[a * 36 + b] += x * r[b]; } }
@@ -115,16 +136,21 @@ impl Plate {
         let to: Vec<_> = pins.iter().map(|p| p.lean.as_ref().filter(|l| l.firm.max(l.wish) > 0.0).map(|l| (l, row(&u, &v, across, p.at, |a, b| l.to.x * a[1] * b[0] + l.to.y * a[0] * b[1])))).collect();
         for (p, r) in pins.iter().zip(&at) { m.add(across, r.0, &r.1, HOLD * p.len); }
         for (p, r) in pins.iter().zip(&to) { if let Some((l, r)) = r { m.add(across, r.0, &r.1, LEAN * p.len * l.firm.max(l.wish)); } }
+        let on: Vec<_> = pins.iter().map(|p| p.lean.as_ref().filter(|l| l.firm > 0.0 && l.bend.is_some()).map(|l| (l, row(&u, &v, across, p.at, |a, b| l.to.x * l.to.x * a[2] * b[0] + 2.0 * l.to.x * l.to.y * a[1] * b[1] + l.to.y * l.to.y * a[0] * b[2])))).collect();
+        for (p, r) in pins.iter().zip(&on) { if let Some((l, r)) = r { m.add(across, r.0, &r.1, BEND * p.len * l.firm); } }
         m.root()?;
         // What is still missing is asked for once more on top, until it is there.
         let mut goal: Vec<(Vec3, Vec3)> = pins.iter().map(|p| (p.p, p.lean.as_ref().map_or(Vec3::ZERO, |l| l.want))).collect();
         let mut owed = vec![(Vec3::ZERO, Vec3::ZERO); pins.len()];
+        // The same for the bend; along the other surface nothing is asked.
+        let mut curve: Vec<(Vec3, Vec3)> = pins.iter().map(|p| (p.lean.as_ref().map_or(Vec3::ZERO, |l| l.n * l.bends(l.want).unwrap_or(0.0)), Vec3::ZERO)).collect();
         let mut poles = vec![];
         for k in 0..ROUNDS {
             let mut b = vec![Vec3::ZERO; n];
             for (i, p) in pins.iter().enumerate() {
                 spread(&mut b, across, &at[i], goal[i].0 * (HOLD * p.len));
                 if let Some((l, r)) = &to[i] { spread(&mut b, across, r, goal[i].1 * (LEAN * p.len * l.firm.max(l.wish))); }
+                if let Some((l, r)) = &on[i] { spread(&mut b, across, r, curve[i].0 * (BEND * p.len * l.firm)); }
             }
             m.solve(&mut b);
             poles = b;
@@ -141,6 +167,12 @@ impl Plate {
                 let z = free - l.n * (free.dot(l.n) * l.firm);
                 owed[i].1 = owed[i].1 + z - is;
                 goal[i].1 = z + owed[i].1;
+                let Some((_, r)) = &on[i] else { continue };
+                let is = blend(&poles, across, r);
+                let y = is - curve[i].1;
+                let z = y - l.n * (l.firm * (y.dot(l.n) - l.bends(z).unwrap_or(0.0)));
+                curve[i].1 = curve[i].1 + z - is;
+                curve[i].0 = z + curve[i].1;
             }
         }
         poles.iter().all(|p| p.is_finite()).then_some(Self { u, v, ku, kv, poles, across })
@@ -152,6 +184,31 @@ impl Plate {
     pub fn d1(&self, q: Vec2) -> [Vec3; 3] {
         let get = |f: fn([f64; 3], [f64; 3]) -> f64| blend(&self.poles, self.across, &row(&self.u, &self.v, self.across, q, f));
         [get(|a, b| a[0] * b[0]), get(|a, b| a[1] * b[0]), get(|a, b| a[0] * b[1])]
+    }
+}
+
+impl Plate {
+    /// The place, both directions, and the second derivatives by the first one, by both, and by the other.
+    pub fn d2(&self, q: Vec2) -> [Vec3; 6] {
+        let get = |f: fn([f64; 3], [f64; 3]) -> f64| blend(&self.poles, self.across, &row(&self.u, &self.v, self.across, q, f));
+        [get(|a, b| a[0] * b[0]), get(|a, b| a[1] * b[0]), get(|a, b| a[0] * b[1]), get(|a, b| a[2] * b[0]), get(|a, b| a[1] * b[1]), get(|a, b| a[0] * b[2])]
+    }
+
+    /// The place in the plane whose place in space is nearest to `x`, from one near it.
+    pub fn nearest(&self, x: Vec3, from: Vec2, lo: Vec2, hi: Vec2) -> Vec2 {
+        let mut q = from;
+        for _ in 0..30 {
+            let [p, u, v] = self.d1(q);
+            let (r, a, b, c) = (x - p, u.dot(u), u.dot(v), v.dot(v));
+            let det = a * c - b * b;
+            if !(det > 1e-12 * a * c) { break; }
+            let d = Vec2::new((r.dot(u) * c - r.dot(v) * b) / det, (r.dot(v) * a - r.dot(u) * b) / det);
+            let next = (q + d).max(lo).min(hi);
+            let step = next.dist(q);
+            q = next;
+            if step < 1e-13 { break; }
+        }
+        q
     }
 }
 
@@ -168,7 +225,7 @@ mod tests {
         let pins: Vec<Pin> = (0..n).map(|i| {
             let (s, c) = (TAU * i as f64 / n as f64).sin_cos();
             let o = Vec3::new(c, s, 0.0);
-            Pin { at: Vec2::new(c, s), p: o + Vec3::Z * z(TAU * i as f64 / n as f64), len: TAU / n as f64, lean: lean(o).map(|(n, want)| Lean { to: Vec2::new(-c, -s), n, want, firm: 1.0, wish: 1.0 }) }
+            Pin { at: Vec2::new(c, s), p: o + Vec3::Z * z(TAU * i as f64 / n as f64), len: TAU / n as f64, lean: lean(o).map(|(n, want)| Lean { to: Vec2::new(-c, -s), n, want, firm: 1.0, wish: 1.0, bend: None }) }
         }).collect();
         let k: Vec<f64> = (0..=cells).map(|i| -1.05 + 2.1 * i as f64 / cells as f64).collect();
         Plate::new(&pins, &|q| q.dot(q) < 1.0, k.clone(), k).unwrap()
