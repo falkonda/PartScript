@@ -70,6 +70,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-gprop",
+ "occt-inttools",
  "occt-io",
  "occt-mesh",
  "occt-offset",

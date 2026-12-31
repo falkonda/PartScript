@@ -20,6 +20,7 @@ occt-brepbuilder.workspace = true
 occt-brepbuilder2.workspace = true
 occt-prim.workspace = true
 occt-bop.workspace = true
+occt-inttools.workspace = true
 occt-fillet.workspace = true
 occt-offset.workspace = true
 occt-parallel.workspace = true
