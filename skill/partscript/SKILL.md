@@ -146,7 +146,7 @@ selected alone, such as for `.offset(2,area=[70,80])`.
 match that many); a body: what came from it; `"name"`: made by the step with `name="name"`;
 `new`: made by the last step. `b.edges(sel)` on a line shows what matches.
 
-**Questions** `b` (all in one line, also for 2D) `b.volume` `b.area` `b.center` `b.box` `b.size` `b.valid`
+**Questions** `b` (all in one line, also for 2D) `b.volume` `b.area` `b.center` `b.inertia` ([x,y,z], bodies: volume × distance², about the centre) `b.box` `b.size` `b.valid`
 `b.solids` `b.inside(x,y,z)` `dist(a,b)` `overlap(a,b)` `b.faces(sel).count`.
 
 ```kern

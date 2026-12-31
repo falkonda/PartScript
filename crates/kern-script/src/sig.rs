@@ -232,6 +232,7 @@ pick.count() num
 body.volume() num
 body|shape.area() num
 body.center() list
+body.inertia() list
 body|shape.box() list
 body|shape.size() list
 body.solids() num

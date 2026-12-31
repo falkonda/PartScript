@@ -1560,6 +1560,7 @@ impl<K: Kernel> Eval<'_, K> {
             "volume" => get(self, Op::Mass, Field::Volume, Ty::NUM),
             "area" => get(self, Op::Mass, Field::Area, Ty::NUM),
             "center" => get(self, Op::Mass, Field::Center, Ty::LIST),
+            "inertia" => Ok(Value::Lazy(self.push(line, Op::Inertia, vec![n])?, Ty::LIST)),
             "size" => get(self, Op::Bounds, Field::Size, Ty::LIST),
             "valid" => get(self, Op::Check, Field::Valid, Ty::BOOL),
             "box" => Ok(Value::Lazy(self.push(line, Op::Bounds, vec![n])?, Ty::LIST)),
