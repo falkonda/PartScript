@@ -171,7 +171,7 @@ const CASES: &[(&str, &[&str])] = &[
     ("for i in range(5):\n b=box(1,1,1)\n b.fillet(3)", &["3: fillet: radius 3 is too large for an edge 1 long | use r of at most 0.5"]),
     // Forms say which face, edge or point is meant.
     ("f=form(box(20,20,20))\nf.pull(5)", &["2: pull needs to know which faces | f.pull(10,top)"]),
-    ("f=form(box(20,20,20))\nf.pull(5,X)", &["2: `X, Y or Z` does not choose faces of a form | use top, bottom, left, right, front, back, facing(dir), near(x,y,z), new, area=, x=, y= or z="]),
+    ("f=form(box(20,20,20))\nf.pull(5,X)", &["2: the edge between the points 0 and 1 has faces on both sides | only the open border of a surface can be pulled on by its edges. Pull a face instead"]),
     ("f=form(box(20,20,20))\nf.delete(top)\nb=f.solid()", &["3: the form is open around [0,0,21.9118] | close it with f.fill(), or take f.surface() and thicken it"]),
     ("f=form(box(20,20,20))\nf.fillet(2)", &["2: a form has no `.fillet` | make the form a body first: f.solid()"]),
     ("f=form(box(20,20,20))\nv=f.volume", &["2: a form has no `.volume` | make the form a body first: f.solid()"]),
