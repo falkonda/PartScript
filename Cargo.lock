@@ -76,6 +76,7 @@ version = "0.4.0"
 name = "kern-occt"
 version = "0.4.0"
 dependencies = [
+ "kern-form",
  "kern-math",
  "kern-script",
  "occt-approx",

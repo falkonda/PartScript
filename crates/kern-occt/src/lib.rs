@@ -11,6 +11,7 @@ mod cleave;
 mod fail;
 pub mod file;
 mod geom;
+mod form;
 mod fit;
 mod grow;
 mod heal;
@@ -39,6 +40,7 @@ mod worked;
 
 pub use ask::inside;
 pub use body::Body;
+pub use form::form;
 pub use meet::meet;
 pub use profile::through;
 pub use swell::{Course, Stand, courses};

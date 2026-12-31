@@ -74,7 +74,7 @@ fn measure(name: &str, (p, f): &Cage, sharp: &[(u32, u32, f64)]) -> Seen {
     }
     // Against the endless surface: every limit point of a much finer mesh to the nearest place of the patches.
     let (mut m, mut r) = (n.clone(), p.clone());
-    for _ in 0..4 { let (a, w) = m.finer(); r = w.apply(&r); m = a; }
+    for _ in 0..6 { let (a, w) = m.finer(); r = w.apply(&r); m = a; }
     let r = m.limit().apply(&r);
     let mut net = vec![];
     for (i, c) in s.patches.iter().enumerate() { let (a, b) = (c.ku[c.ku.len() - 1], c.kv[c.kv.len() - 1]); let (na, nb) = ((a * 24.0) as usize, (b * 24.0) as usize); for x in 0..=na { for y in 0..=nb { let (u, v) = (a * x as f64 / na as f64, b * y as f64 / nb as f64); net.push((s.at(&q, i, u, v)[0], i, u, v)); } } }
