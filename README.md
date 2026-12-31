@@ -29,7 +29,7 @@ exported plate.png
 
 ![A planetary gearbox, open: an orange gear in the middle drives five brass gears inside a black ring](docs/pictures/gears.webp)
 
-This gearbox takes [95 lines](examples/gearbox.kern), and prints in one piece of work, already assembled.
+This gearbox takes [95 lines](examples/gearbox.kern).
 
 Both pictures were made in [Falkonda](https://github.com/falkonda/falkonda), our free program for 3D parts and circuit boards, which knows
 the same language. `kern` alone draws simple pictures like this one, for people and AIs to check a part:
