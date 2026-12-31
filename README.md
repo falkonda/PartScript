@@ -4,7 +4,9 @@ PartScript is a small scripting language for 3D parts. An AI can write it in few
 still read it. The program `kern` turns a script into exact solids and writes STEP, STL, 3MF,
 GLB for Blender, and pictures. It runs on your own computer and has no window.
 
-![A planetary gearbox from a script of 95 lines, seen from four sides](docs/pictures/gearbox.png)
+![A radial engine with seven finned cylinders, two of them cut open so that their pistons show, orange covers and a copper exhaust ring](docs/pictures/radial-engine.webp)
+
+This engine is a [script of 123 lines](examples/radial-engine.kern). It has 85 parts, and `kern` makes them in about 5 seconds.
 
 ```kern
 b=box(80,60,10)
@@ -25,7 +27,14 @@ exported plate.step
 exported plate.png
 ```
 
-The script for the gearbox in the picture is [examples/gearbox.kern](examples/gearbox.kern).
+![A planetary gearbox, open: an orange gear in the middle drives five brass gears inside a black ring](docs/pictures/gears.webp)
+
+This gearbox takes [95 lines](examples/gearbox.kern), and prints in one piece of work, already assembled.
+
+Both pictures were made in [Falkonda](https://github.com/falkonda/falkonda), our free program for 3D parts and circuit boards, which knows
+the same language. `kern` alone draws simple pictures like this one, for people and AIs to check a part:
+
+![The gearbox as kern draws it by itself, from four sides](docs/pictures/gearbox.png)
 
 ## Install
 
