@@ -47,3 +47,30 @@ fn joins_known_by_formula() {
     let bad = bad.into_inner().unwrap();
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// The bending of the body at every corner of its triangles, against what is known by formula.
+#[test]
+fn bows_known_by_formula() {
+    use kern_occt::show::{Fine, bows, show};
+    let fine = Fine { chord: 0.02, turn: 0.1, small: 0.0 };
+    for (src, want) in [
+        ("b=sphere(10)", vec![[0.1, 0.1]]),
+        ("b=cylinder(10,30)", vec![[0.1, 0.0], [0.0, 0.0]]),
+        ("b=box(40,40,20)-cylinder(10,60)", vec![[0.0, 0.0], [0.0, -0.1]]),
+        ("b=box(10,10,10).rotate(X,30).at(3,2,1)", vec![[0.0, 0.0]]),
+    ] {
+        let b = &crate::common::bodies(src, "b")[0];
+        let (s, k) = (show(b, fine).unwrap(), bows(b, fine).unwrap());
+        assert_eq!(s.at.len(), k.len(), "{src}");
+        for (p, k) in s.at.iter().zip(&k) { assert!(want.iter().any(|w| (w[0] - k[0]).abs() < 1e-7 && (w[1] - k[1]).abs() < 1e-7), "{src} at {p:?}: {k:?}"); }
+        for w in want { assert!(k.iter().any(|k| (w[0] - k[0]).abs() < 1e-7 && (w[1] - k[1]).abs() < 1e-7), "{src}: no {w:?}"); }
+    }
+    // a ring of 30 with a section of 10: 1/10 one way, cos / (30 + 10 cos) the other
+    let b = &crate::common::bodies("b=circle(10).at(30,0).revolve()", "b")[0];
+    let (s, k) = (show(b, fine).unwrap(), bows(b, fine).unwrap());
+    for (p, k) in s.at.iter().zip(&k) {
+        let r = p.x.hypot(p.y);
+        let w = (r - 30.0) / 10.0 / r;
+        assert!((k[0] - 0.1).abs() < 1e-7 && (k[1] - w).abs() < 1e-7, "{p:?}: {k:?}, want {w}");
+    }
+}

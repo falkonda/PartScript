@@ -23,6 +23,18 @@ pub fn bends(d: &[Vec3; 6], n: Vec3, x: Vec3) -> Option<f64> {
     Some(n.dot(*uu * (s * s) + *uv * (2.0 * s * t) + *vv * (t * t))).filter(|k| k.is_finite())
 }
 
+/// The most and the least that a surface bends at a place, in any direction: 1 / radius, positive towards `n`.
+pub fn most(d: &[Vec3; 6], n: Vec3) -> Option<[f64; 2]> {
+    let [_, a, b, uu, uv, vv] = d;
+    let (e, f, g) = (a.dot(*a), a.dot(*b), b.dot(*b));
+    let (l, m, k) = (n.dot(*uu), n.dot(*uv), n.dot(*vv));
+    let det = e * g - f * f;
+    if !(det > 1e-18 * e * g) { return None; }
+    let (mean, all) = ((e * k - 2.0 * f * m + g * l) / (2.0 * det), (l * k - m * m) / det);
+    let r = (mean * mean - all).max(0.0).sqrt();
+    Some([mean + r, mean - r]).filter(|v| v[0].is_finite() && v[1].is_finite())
+}
+
 /// One face at a place of its edge.
 struct Look { p: Vec3, /** Along the edge. */ t: Vec3, /** Away from the face, square to the edge. */ out: Vec3, uv: Vec2 }
 
