@@ -79,8 +79,8 @@ pub fn repair(m: &Mesh, ways: &Ways, stop: Stop<'_>) -> Res<Mended> {
         if tidy.is_empty() { return Err(No::why("it is only a skin without an inside, such as a sheet or a cloth. Give it a thickness instead")); }
         tidy = outward(tidy);
         now = tidy;
-        let grade = |m: &Mesh| -> Res<[usize; 3]> { let r = check(m, stop)?; Ok([r.crossing, r.crowded + r.doubled + usize::from(!cut::strict(m)), r.empty]) };
-        let (mut top, mut score) = (now.clone(), grade(&now)?);
+        let grade = |m: &Mesh, r: &Report| [r.crossing, r.crowded + r.doubled + usize::from(!cut::strict(m)), r.empty];
+        let (mut top, mut score) = (now.clone(), grade(&now, &check(&now, stop)?));
         for round in 0..8 {
             if score == [0; 3] { break; }
             let mut x = without_slivers(&now, 1e-7 * size);
@@ -93,10 +93,10 @@ pub fn repair(m: &Mesh, ways: &Ways, stop: Stop<'_>) -> Res<Mended> {
 
             x = without_slivers(&x, 1e-9 * size * 4.0f64.powi(round as i32));
             // bodies that touch each other in a line only come apart a little
-            let r = check(&x, stop)?;
-            if r.crossing == 0 && r.crowded + r.doubled > 0 { x = cooked(meshrepair::repair(&raw(&x), &meshrepair::Options { fill_holes: false, weld_tolerance: -1.0, ..meshrepair::Options::print_ready() }).0); }
+            let mut r = check(&x, stop)?;
+            if r.crossing == 0 && r.crowded + r.doubled > 0 { x = cooked(meshrepair::repair(&raw(&x), &meshrepair::Options { fill_holes: false, weld_tolerance: -1.0, ..meshrepair::Options::print_ready() }).0); r = check(&x, stop)?; }
             if x.is_empty() || !x.is_closed() { break; }
-            let s = grade(&x)?;
+            let s = grade(&x, &r);
             if s < score { (top, score) = (x.clone(), s); }
             now = x;
         }
