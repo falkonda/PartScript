@@ -141,7 +141,7 @@ wall = 2
 | `sphere(r)` or `sphere(d=)` | centred at the origin |
 | `torus(r1,r2)` | ring radius, tube radius; centred at the origin, around z or `axis=` |
 | `loft(shape,shape,...)` | skin through 2D shapes, each where it lies, as in `s.at(0,0,30)`; `ruled=True` for straight sides |
-| `load("name.step")` | the bodies of a file that the host offers. `.dxf` and `.svg` give [2D shapes](#flat-drawings) |
+| `load("name.step")` | the bodies of a file that the host offers. `.stl`, `.obj`, `.ply` and `.3mf` give a [mesh](#meshes), `.dxf` and `.svg` give [2D shapes](#flat-drawings) |
 
 Combining: `a+b` joins, `a-b` cuts, `a&b` keeps the common part. The right side may be a list
 of bodies, `b-=[c,d]`. `union(a,b,...)`, `union(list)` and `sum(list)` join many. The methods
@@ -716,6 +716,31 @@ f.area
 low,high=c.split(Z,5)
 low.hole(2,at=[8,8],depth=3)
 ```
+
+## Meshes
+
+A mesh is a body that is only triangles: a scan, or a file for a printer. `load("scan.stl")` reads one, also from
+`.obj`, `.ply` and `.3mf`, and leaves it as it is; each object that the file names is a body. It stands among the solids like any other body: it moves, turns,
+gets another size, joins and cuts with solids and meshes, splits at a plane, gives a `.section`, and goes into
+`.stl`, `.3mf`, `.glb` and `.png`.
+
+| | |
+|---|---|
+| `.mesh(off=)` | makes a mesh of a solid; its triangles lie at most `off` away from it |
+| `.repair(holes=,loose=)` | closes holes, turns what faces the wrong way, joins what runs through itself, and leaves out doubled triangles and loose crumbs. `holes=5` closes only holes up to 5 mm wide, `holes=0` none; `loose=True` keeps the crumbs |
+| `.reduce(n)` or `.reduce(off=)` | fewer triangles: so many, or as few as stay within `off` mm of the present ones |
+| `.smooth(much,keep=,most=)` | takes noise out, `much` from 0 to 1 (0.3). Edges that turn by more than `keep` degrees (40) stay, no place moves by more than `most` mm |
+
+```kern
+knob=(cylinder(30,20)-cylinder(8,50)).mesh(off=0.02)
+knob=knob.repair().reduce(off=0.05).smooth(0.2,most=0.05)
+b=knob-box(4,40,6).at(z=10)
+export(b,"knob.stl")
+```
+
+A mesh with holes has no inside: `.repair()` it before it is joined or cut. What cannot be repaired is said in a
+warning. A mesh has no faces and edges to choose, so `.fillet`, `.shell` and the like do not work on it, and it
+cannot become a `.step` file or a drawing.
 
 ## Questions
 

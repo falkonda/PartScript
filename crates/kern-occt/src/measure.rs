@@ -562,6 +562,7 @@ fn flat_squares(c: &Curve, s: &Side, o: Vec3, ex: Vec3, ey: Vec3, sum: &mut [f64
 /// How the volume of a body lies around its centre: the products of two coordinates measured from there, xx, yy, zz, yz, zx and xy,
 /// integrated over it. For a sheet, such as a section, its area takes the place of the volume.
 pub fn squares(body: &Body) -> Res<[f64; 6]> {
+    if let Some(m) = body.mesh() { return Ok(m.squares(m.center(body.sheet), body.sheet)); }
     let c = body.mass()?.center;
     let Ready { curves, skins, of_face, .. } = &Ready::new(body)?;
     let one = |i: usize| -> [f64; 6] {
@@ -651,6 +652,7 @@ const MANY: usize = 48;
 
 /// Volume, area and centre of a body, and of every face its area and which of its loops are holes.
 pub struct Weight { pub mass: Mass, faces: Vec<(f64, Vec<usize>)> }
+impl Weight { pub fn only(mass: Mass) -> Self { Self { mass, faces: vec![] } } }
 
 /// Volume, area and centre alone. Boxes, curvatures and how faces meet take about as long again.
 pub fn weigh(body: &Body) -> Res<Weight> { Ok(Ready::new(body)?.weigh(body)) }

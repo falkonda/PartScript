@@ -5,7 +5,7 @@
 //! in the script, so a cached body carries the same ids as a freshly built one.
 use crate::ast::Name;
 use crate::hash::Hasher;
-use crate::kernel::{BoolOp, Join, Law, Path, Profile, Seg2, Seg3};
+use crate::kernel::{BoolOp, Join, Law, MeshOp, Path, Profile, Seg2, Seg3};
 use crate::select::{Ids, Sel, What};
 use crate::value::{Feat, NodeId};
 use kern_math::{Frame, Transform, Vec2, Vec3};
@@ -84,6 +84,8 @@ pub enum Op {
     /// Straight lines out of edges, or out of all open ones, at an angle to the face beside them or to a direction. Inputs: body, its topology.
     Ruled { sel: Option<Sel<Ids>>, d: f64, angle: f64, along: Option<Vec3>, other: bool },
     Section(Frame),
+    /// Input: body. Works on one that is only triangles, or makes one of a solid.
+    Mesh(MeshOp),
     /// What lies on one side of the plane: `above` is the side its normal points to.
     Half { plane: Frame, above: bool },
     /// The same for these faces of another body, which follows with its topology.
@@ -227,6 +229,16 @@ impl Op {
             Op::Move(t) => { h.u64(12).f64(t.scale()); for v in [Vec3::X, Vec3::Y, Vec3::Z] { feed3(h, t.direction(v)); } feed3(h, t.point(Vec3::ZERO)); }
             Op::Offset(d) => { h.u64(13).f64(*d); }
             Op::Scale { at, k } => { h.u64(133); feed3(h, *at); feed3(h, *k); }
+            Op::Mesh(m) => {
+                let some = |h: &mut Hasher, v: Option<f64>| { h.u64(u64::from(v.is_some())).f64(v.unwrap_or(0.0)); };
+                h.u64(135);
+                match m {
+                    MeshOp::Make { off } => { h.u64(0); some(h, *off); }
+                    MeshOp::Repair { holes, loose } => { h.u64(1).u64(u64::from(*loose)); some(h, *holes); }
+                    MeshOp::Reduce { count, off } => { h.u64(2).u64(count.map_or(0, |n| n as u64)); some(h, *off); }
+                    MeshOp::Calm { much, keep, most } => { h.u64(3).f64(*much).f64(*keep); some(h, *most); }
+                }
+            }
             Op::Section(f) => { h.u64(14); feed_frame(h, f); }
             Op::Half { plane, above } => { h.u64(114).u64(u64::from(*above)); feed_frame(h, plane); }
             Op::Place { on, by, gap } => { h.u64(15).f64(*gap).u64(u64::from(by.is_some())); on.feed(h); by.iter().for_each(|s| s.feed(h)); }
@@ -304,6 +316,10 @@ impl Op {
             Op::Offset(_) => "offset",
             Op::Scale { .. } => "scale",
             Op::Section(_) => "section",
+            Op::Mesh(MeshOp::Make { .. }) => "mesh",
+            Op::Mesh(MeshOp::Repair { .. }) => "repair",
+            Op::Mesh(MeshOp::Reduce { .. }) => "reduce",
+            Op::Mesh(MeshOp::Calm { .. }) => "smooth",
             Op::Half { .. } | Op::Side { .. } => "split",
             Op::Extend { .. } => "extend",
             Op::Place { .. } => "on",
@@ -339,7 +355,7 @@ impl Op {
 
     /// The first input is a body whose features live on in the result.
     fn keeps_first(&self) -> bool {
-        matches!(self, Op::Offset(_) | Op::Score { .. } | Op::Scale { .. } | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fit { .. } | Op::Untrim(_) | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
+        matches!(self, Op::Offset(_) | Op::Mesh(_) | Op::Score { .. } | Op::Scale { .. } | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fit { .. } | Op::Untrim(_) | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
     }
 }
 

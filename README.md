@@ -179,6 +179,7 @@ cargo install --locked --path crates/kern-cli
 | `crates/kern-script` | the language: reads, checks and runs scripts, computes only what changed. Knows nothing about the kernel: it asks for solids through one trait |
 | `crates/kern-occt` | connects the language to the kernel |
 | `crates/kern-cli` | the program `kern` and its MCP server |
+| `crates/kern-mesh` | meshes: reads, checks, repairs, thins, smooths, cuts and joins triangles. Of use without the rest |
 | `crates/kern-math` | vectors, frames and boxes |
 | `kernel/` | [our changes to the kernel](kernel/README.md) and the script that applies them |
 | `skill/` | the skill for Claude Code |

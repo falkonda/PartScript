@@ -47,6 +47,7 @@ pub fn transform(b: &Body, t: &Transform, relabel: &[(u32, u32)]) -> Res<Body> {
     };
     let (f, e) = (b.face_tags.iter().map(new).collect::<Res<Vec<_>>>()?, b.edge_tags.iter().map(new).collect::<Res<Vec<_>>>()?);
     let s = occt_brepbuilder2::modifier::Transform::new(&b.shape, &trsf(t)?, true).because(what)?.shape().because(what)?.clone();
+    if let Some(n) = &b.net { return Ok(crate::tri::with(s, n.moved(t), f.into_iter().next().unwrap_or_default())); }
     // The copy has its parts in the same order.
     let parts = crate::body::Parts::of(&s);
     if parts.faces.len() != f.len() || parts.edges.len() != e.len() { return Err(KernelError::failed(what)); }

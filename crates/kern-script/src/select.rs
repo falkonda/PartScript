@@ -333,6 +333,7 @@ pub fn pick(sel: &Sel<Ids>, topo: &Topo, what: What) -> Result<Vec<usize>, SelEr
     match p.eval(sel, all.clone(), false) {
         Ok(v) if !v.is_empty() => Ok(v),
         Ok(_) => {
+            if all.is_empty() { return Err(SelError { message: format!("no {many} match {{sel}}: the body has none"), fix: "a mesh has none that can be chosen; cut it, join it or make it as a solid".into() }); }
             let feats = scope(sel);
             let pool: Vec<usize> = all.iter().copied().filter(|i| feats.iter().all(|f| f.iter().any(|f| p.of_feature(*i, f)))).collect();
             if !feats.is_empty() && pool.is_empty() { return Err(SelError { message: format!("no {many} match {{sel}}: nothing of that feature is left on the body"), fix: format!("the body has {}", list(topo, what, &all)) }); }
