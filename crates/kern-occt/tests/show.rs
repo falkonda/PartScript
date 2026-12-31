@@ -181,3 +181,16 @@ fn equal_parts_are_shown_once_and_moved() {
     }
     assert!(apart(&a, &Occt.cylinder(&cx(1), &frame(Vec3::ZERO, Vec3::Z), 4.0, 9.0).unwrap()).is_none(), "made anew, so nothing is known");
 }
+
+/// So many points on the rims of one flat face take a way of their own to triangles.
+#[test]
+fn a_plate_full_of_holes_has_no_gaps() {
+    let b = Occt.cuboid(&cx(1), &frame(Vec3::ZERO, Vec3::Z), Vec3::new(130.0, 120.0, 4.0)).unwrap();
+    let holes: Vec<Body> = (0..132).map(|i| {
+        let at = Vec3::new((i % 12) as f64 * 10.0 + 10.0, (i / 12) as f64 * 10.0 + 10.0, -1.0);
+        if i % 5 == 0 { Occt.cuboid(&cx(2), &frame(at, Vec3::new(0.0, 0.0, 1.0)), Vec3::new(3.0, 2.0, 9.0)).unwrap() } else { Occt.cylinder(&cx(2), &frame(at, Vec3::Z), 1.0 + (i % 7) as f64 * 0.5, 9.0).unwrap() }
+    }).collect();
+    let b = Occt.boolean(&cx(3), BoolOp::Difference, &[&b], &holes.iter().collect::<Vec<_>>()).unwrap().remove(0);
+    let s = check("plate", &b);
+    assert!(s.tri.len() > 10_000, "{}", s.tri.len());
+}
