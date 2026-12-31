@@ -301,6 +301,7 @@ pub fn overruns(b: &Body, edges: &[(usize, Cut)]) -> bool {
     let one = |r: &Run| -> Res<bool> {
         let (p, s) = sides(b, r)?;
         let (tips, ..) = wedge(p, &s, r.cut, r.concave, [None; 2])?;
+        if widens(b, r, p, tips)? { return Ok(true); }
         for k in 0..2 {
             let skins: Vec<Skin> = r.faces[k].iter().map(|f| Skin::of(b.face(*f)?)).collect::<Res<_>>()?;
             for t in [0.01, 0.25, 0.5, 0.75, 0.99] {
@@ -314,6 +315,37 @@ pub fn overruns(b: &Body, edges: &[(usize, Cut)]) -> bool {
     match runs(b, edges) { Ok(r) => r.iter().any(|r| one(r).unwrap_or_else(|e| { note("overruns", &e.message); false })), Err(e) => { note("overruns", &e.message); false } }
 }
 
+/// Whether a face beside the edge gets wider behind the end of the edge, before the strip ends. The strip gets wider with it.
+fn widens(b: &Body, r: &Run, p: Vec2, tips: [Vec2; 2]) -> Res<bool> {
+    let info = b.edges()?;
+    let (bend, other) = if r.concave { (Bend::Concave, Bend::Convex) } else { (Bend::Convex, Bend::Concave) };
+    let ours = |f: usize| r.faces.iter().any(|v| v.contains(&f));
+    let between = |x: usize, y: usize| info.iter().enumerate().filter(move |(_, e)| e.faces == [x, y] || e.faces == [y, x]);
+    for (v, stop) in r.ends.iter().zip(r.stops) {
+        if stop { continue; }
+        for k in 0..2 { for floor in &r.faces[k] {
+            // the face that ends it there
+            for (i, e) in info.iter().enumerate() {
+                if e.bend != other || !e.faces.contains(floor) || !ends(b, i)?.iter().any(|w| is(v, w)) { continue; }
+                let f = if e.faces[0] == *floor { e.faces[1] } else { e.faces[0] };
+                if ours(f) { continue; }
+                for (j, h) in info.iter().enumerate() {
+                    if h.bend != bend || !h.faces.contains(&f) { continue; }
+                    let g = if h.faces[0] == f { h.faces[1] } else { h.faces[0] };
+                    if ours(g) || !between(g, *floor).any(|(_, e)| e.bend == other) { continue; }
+                    for w in ends(b, j)? {
+                        let q = at(&bt::pnt(&w));
+                        let Some(c) = r.line.frame(r.line.along(q)) else { continue };
+                        let l = c.to_local(q);
+                        let l = Vec2::new(l.x, l.y);
+                        if (l - p).dot(tips[k] - p) > 0.0 && l.dist(p) < tips[k].dist(p) - 1e-6 && far(&Body::made(b.face(*floor)?.as_shape().clone(), 0), q)? < 1e-6 { return Ok(true); }
+                    }
+                }
+            }
+        } }
+    }
+    Ok(false)
+}
 /// Whether a body `n` that has these strips lacks a part of one. The port may let a strip end at a notch beside the edge.
 pub fn strays(b: &Body, n: &Body, edges: &[(usize, Cut)], feature: u32) -> bool {
     let one = |r: &Run, new: &[Skin]| -> Res<bool> {
@@ -434,7 +466,19 @@ fn tagged(cx: &Ctx, x: &Body, strips: &[&Surf]) -> Body {
 }
 
 /// What has to be added at a run of edges, or taken away there, with the whole wedge that it was cut from and its strip.
+const OPEN: &str = "nothing stops the strip";
+
+/// A little longer than the edge first, and as long as the body where nothing stops it before.
 fn tool(cx: &Ctx, b: &Body, r: &Run) -> Res<(Vec<Body>, Body, Surf)> {
+    let first = tool_of(cx, b, r, None);
+    match first {
+        Err(e) if e.message == OPEN && matches!(r.line, Way::Line { .. }) => { let l = b.bounds()?.size().norm(); note("over", &"as long as the body"); tool_of(cx, b, r, Some(l)).map_err(|_| KernelError::failed(WHAT)) }
+        Err(e) if e.message == OPEN => no(OPEN),
+        r => r,
+    }
+}
+
+fn tool_of(cx: &Ctx, b: &Body, r: &Run, long: Option<f64>) -> Res<(Vec<Body>, Body, Surf)> {
     let (p, mut s) = sides(b, r)?;
     let mut r = r.clone();
     let info = b.edges()?;
@@ -485,7 +529,7 @@ fn tool(cx: &Ctx, b: &Body, r: &Run) -> Res<(Vec<Body>, Body, Surf)> {
     let size = tips[0].dist(p).max(tips[1].dist(p));
     // as long as the edge, and longer where it may run on
     let ring = if let Way::Ring { r, .. } = r.line { Some(r) } else { None };
-    let more = 4.0 * size / ring.unwrap_or(1.0);
+    let more = long.unwrap_or(4.0 * size / ring.unwrap_or(1.0));
     let (mut from, mut to) = (if r.stops[0] { r.from } else { r.from - more }, if r.stops[1] { r.to } else { r.to + more });
     let full = ring.is_some() && to - from >= TAU - 1e-3;
     if full { if r.stops.contains(&true) { if r.stops[0] { to = r.from + TAU - 1e-2; } else { from = r.to - TAU + 1e-2; } } else { (from, to) = (r.from, r.from + TAU); } }
@@ -506,7 +550,7 @@ fn tool(cx: &Ctx, b: &Body, r: &Run) -> Res<(Vec<Body>, Body, Surf)> {
         best.because(WHAT)?.1
     };
     // faces behind those beside the edge, where these end before the wedge does
-    let room = size / ring.unwrap_or(1.0);
+    let room = long.unwrap_or(size / ring.unwrap_or(1.0));
     let ours = |f: usize| r.faces.iter().any(|v| v.contains(&f));
     let mut behind: Vec<usize> = vec![];
     for (i, e) in info.iter().enumerate() {
@@ -589,7 +633,7 @@ fn tool(cx: &Ctx, b: &Body, r: &Run) -> Res<(Vec<Body>, Body, Surf)> {
             let q = at(&bt::pnt(&Vertex::from_shape_unchecked(v)));
             let t = r.line.along(q);
             let near = |x: f64| if ring.is_some() { ((t - x + 0.5 * TAU).rem_euclid(TAU) - 0.5 * TAU).abs() < 1e-6 } else { (t - x).abs() < 1e-6 };
-            if !r.stops[0] && near(from) || !r.stops[1] && near(to) { return no("nothing stops the strip"); }
+            if !r.stops[0] && near(from) || !r.stops[1] && near(to) { return Err(KernelError::failed(OPEN)); }
         } }
         left.push(tagged(cx, &x, &[&strip]));
     }
