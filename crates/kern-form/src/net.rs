@@ -50,6 +50,8 @@ pub enum Flaw {
 pub struct Weights { pub start: Vec<u32>, pub of: Vec<u32>, pub w: Vec<f64> }
 
 impl Weights {
+    /// The rows of another one behind these.
+    pub fn append(&mut self, o: Self) { let k = self.of.len() as u32; self.start.extend(o.start.iter().skip(1).map(|s| s + k)); self.of.extend(o.of); self.w.extend(o.w); }
     fn with(rows: usize, n: usize) -> Self { let mut s = Self { start: Vec::with_capacity(rows + 1), of: Vec::with_capacity(n), w: Vec::with_capacity(n) }; s.start.push(0); s }
     fn put(&mut self, i: u32, w: f64) { self.of.push(i); self.w.push(w); }
     fn done(&mut self) { self.start.push(self.of.len() as u32); }

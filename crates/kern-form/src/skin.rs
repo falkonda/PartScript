@@ -35,7 +35,6 @@ pub struct Skin { pub patches: Vec<Patch>, pub borders: Vec<Border>, pub poles: 
 #[derive(Default)]
 struct Rows { w: Weights }
 impl Rows {
-    fn len(&self) -> usize { self.w.len() }
     fn keep(&mut self, r: impl Iterator<Item = (u32, f64)>) -> u32 { if self.w.start.is_empty() { self.w.start.push(0); } for (i, x) in r { self.w.of.push(i); self.w.w.push(x); } self.w.start.push(self.w.of.len() as u32); self.w.len() as u32 - 1 }
 }
 /// Adds rows up without a list of all points for each.
@@ -47,9 +46,10 @@ impl Sum {
 }
 
 /// A piece of the surface that is one polynomial, in a square of a face of the first mesh with only four-sided faces.
-struct Leaf { level: u32, x: u32, y: u32, /// The square corner where its own grid begins, counted around.
-    turn: u8, /// `(degree + 1)^2` Bernstein points.
-    degree: usize, points: Vec<u32> }
+pub(crate) struct Leaf { pub level: u32, pub x: u32, pub y: u32, /// The square corner where its own grid begins, counted around.
+    pub turn: u8, pub body: Body }
+/// Out of which it is made: the sixteen points of a spline, or those of a star at that level.
+pub(crate) enum Body { Spline(Vec<u32>), Cap(Arc<Cap>, usize, Vec<u32>) }
 
 /// A place around a point: the face, and which of its corners the point is.
 type Spot = (usize, usize);
@@ -112,7 +112,10 @@ impl Net {
 /// What to do at a corner of a face.
 enum At { Plain, Cap(Kind, Vec<Spot>, usize), Finer }
 
-struct Maker<'a> { points: usize, rows: Rows, sum: Sum, /// How much finer the mesh gets before a soft point gets its cap, by the number of that point in the first mesh.
+/// The pieces, and what they are sums of: rows for splines, and the points of each level for stars.
+pub(crate) struct Pieces { pub leaves: Vec<Vec<Leaf>>, pub rows: Weights, pub levels: Vec<Weights> }
+
+struct Maker<'a> { points: usize, rows: Rows, sum: Sum, levels: Vec<Weights>, /// How much finer the mesh gets before a soft point gets its cap, by the number of that point in the first mesh.
     depth: &'a dyn Fn(u32) -> usize, /// Whether a sector at a corner points inward.
     inward: &'a dyn Fn(&Net, &[Spot], &Weights) -> bool }
 
@@ -160,17 +163,8 @@ impl Maker<'_> {
         for (i, (out, near, far)) in [(3, (0, 1, 2)), (1, (3, 2, 1))] { if sides[i].is_none() { for y in 0..4 { if g[out][y] == NONE { g[out][y] = mirror(self, g[near][y], g[far][y]); } } } }
         g
     }
-    /// Bernstein points out of those of the spline.
-    fn bernstein(&mut self, g: &[[u32; 4]; 4]) -> Vec<u32> {
-        const B: [[f64; 4]; 4] = [[1.0, 4.0, 1.0, 0.0], [0.0, 4.0, 2.0, 0.0], [0.0, 2.0, 4.0, 0.0], [0.0, 1.0, 4.0, 1.0]];
-        let mut out = vec![];
-        for a in B { for b in B { for (i, x) in a.iter().enumerate() { for (j, y) in b.iter().enumerate() { self.sum.add(&self.rows.w, g[i][j], x * y / 36.0); } } let r = self.sum.take(); out.push(self.rows.keep(r.into_iter())); } }
-        out
-    }
     /// The points of the star around a point, in the order `Star` counts them.
-    fn star(n: &Net, kind: Kind, mine: &[Spot]) -> Option<Vec<u32>> {
-        let k = mine.len();
-        let s = crate::star::Star::new(kind, k);
+    fn star(n: &Net, s: &crate::star::Star, mine: &[Spot]) -> Option<Vec<u32>> {
         let mut out = vec![NONE; s.points()];
         for (i, (f, c)) in mine.iter().enumerate() {
             let q = n.face(*f);
@@ -190,9 +184,21 @@ impl Maker<'_> {
         }
         out.iter().all(|p| *p != NONE).then_some(out)
     }
-    fn capped(&mut self, w: &Weights, star: &[u32], c: &Cap, i: usize) -> Vec<u32> {
-        let d = (DEGREE + 1) * (DEGREE + 1);
-        (0..d).map(|q| { for (p, x) in star.iter().zip(c.weights.row(i * d + q)) { self.sum.add(w, *p, *x); } let r = self.sum.take(); self.rows.keep(r.into_iter()) }).collect()
+}
+
+impl Leaf {
+    pub(crate) fn degree(&self) -> usize { match self.body { Body::Spline(_) => 3, Body::Cap(..) => DEGREE } }
+}
+impl Pieces {
+    /// Its `(degree + 1)^2` Bernstein points.
+    fn expand(&self, l: &Leaf, sum: &mut Sum, out: &mut Rows) -> Vec<u32> {
+        const B: [[f64; 4]; 4] = [[1.0, 4.0, 1.0, 0.0], [0.0, 4.0, 2.0, 0.0], [0.0, 2.0, 4.0, 0.0], [0.0, 1.0, 4.0, 1.0]];
+        let mut to = vec![];
+        match &l.body {
+            Body::Spline(g) => for a in B { for b in B { for (i, x) in a.iter().enumerate() { for (j, y) in b.iter().enumerate() { sum.add(&self.rows, g[i * 4 + j], x * y / 36.0); } } to.push(out.keep(sum.take().into_iter())); } },
+            Body::Cap(c, i, star) => { let d = (DEGREE + 1) * (DEGREE + 1); for q in 0..d { for (p, x) in star.iter().zip(c.weights.row(i * d + q)) { sum.add(&self.levels[l.level as usize], *p, *x); } to.push(out.keep(sum.take().into_iter())); } }
+        }
+        to
     }
 }
 
@@ -219,6 +225,10 @@ pub(crate) fn base(cage: &Net) -> (Net, Weights) {
 /// `points` is where the points of the cage are now. It only decides which corners point inward and how fine the caps have to be: the skin stays right for others.
 pub fn skin(cage: &Net, points: &[Vec3], within: f64) -> Result<Skin, Stuck> {
     let (n0, w0) = base(cage);
+    let p = pieces(&n0, &w0, points, within)?;
+    Ok(join(&p, &n0, &w0, cage))
+}
+pub(crate) fn pieces(n0: &Net, w0: &Weights, points: &[Vec3], within: f64) -> Result<Pieces, Stuck> {
     let here: Vec<Vec3> = w0.apply(points);
     let inward = |n: &Net, s: &[Spot], w: &Weights| {
         let at = |p: u32| w.row(p as usize).fold(Vec3::ZERO, |a, (i, x)| a + points[i as usize] * x);
@@ -235,17 +245,18 @@ pub fn skin(cage: &Net, points: &[Vec3], within: f64) -> Result<Skin, Stuck> {
             if kind.plain(s.len()) { continue; }
             if s.len() > CROWD { return Err(Stuck::Crowded(p)); }
             if !kind.closed() { continue; }
-            let (Some(star), cap) = (Maker::star(&n0, kind, &s), cap::cap(kind, s.len())) else { continue };
-            let star: Vec<f64> = star.iter().flat_map(|p| { let p = here[*p as usize]; [p.x, p.y, p.z] }).collect();
-            let levels = crate::star::Star::new(kind, s.len()).levels(&star, 3, DEEPEST);
-            let k = levels.iter().position(|l| cap.off(&l.chunks_exact(3).map(|c| Vec3::new(c[0], c[1], c[2])).collect::<Vec<_>>()) < within).unwrap_or(DEEPEST);
+            let cap = cap::cap(kind, s.len());
+            let Some(star) = Maker::star(n0, &cap.star, &s) else { continue };
+            let mut star: Vec<Vec3> = star.iter().map(|p| here[*p as usize]).collect();
+            let mut k = 0;
+            while k < DEEPEST && cap.off(&star) >= within { star = cap.star.inward(&star); k += 1; }
             deep.insert(p, k);
         }
     } }
     let depth = |p: u32| deep.get(&p).copied().unwrap_or(0);
-    let mut m = Maker { points: cage.points, rows: Rows::default(), sum: Sum::new(cage.points), depth: &depth, inward: &inward };
-    let leaves = m.leaves(&n0, &w0)?;
-    Ok(m.join(&n0, &w0, leaves, cage))
+    let mut m = Maker { points: points.len(), rows: Rows::default(), sum: Sum::new(points.len()), levels: vec![], depth: &depth, inward: &inward };
+    let leaves = m.leaves(n0, w0)?;
+    Ok(Pieces { leaves, rows: m.rows.w, levels: m.levels })
 }
 
 impl Maker<'_> {
@@ -267,21 +278,20 @@ impl Maker<'_> {
                 fine |= net.face(f).iter().any(|p| Self::semi(&net, *p));
                 if fine { open.push(f); continue; }
                 let (face, x, y, turn) = own[f];
-                let at = |degree, points, turn| Leaf { level: level as u32, x, y, turn, degree, points };
+                let at = |body, turn| Leaf { level: level as u32, x, y, turn, body };
                 let leaf = match capped {
-                    None => { let g = self.spline(&net, &w, f); let b = self.bernstein(&g); at(3, b, turn) }
+                    None => { let g = self.spline(&net, &w, f); at(Body::Spline(g.concat()), turn) }
                     Some((kind, mine, s, i)) => {
                         let k = mine.len();
                         if k > CROWD { return Err(Stuck::Crowded(net.face(f)[i])); }
-                        let star = Self::star(&net, kind, &mine).ok_or(Stuck::Deep(face))?;
                         let c: Arc<Cap> = cap::cap(kind, k);
-                        let b = self.capped(&w, &star, &c, s);
-                        at(DEGREE, b, (turn + i as u8) % 4)
+                        let star = Self::star(&net, &c.star, &mine).ok_or(Stuck::Deep(face))?;
+                        at(Body::Cap(c, s, star), (turn + i as u8) % 4)
                     }
                 };
                 out[face as usize].push(leaf);
             }
-            if open.is_empty() { return Ok(out); }
+            if open.is_empty() { self.levels.push(w); return Ok(out); }
             level += 1;
             if level > 24 { return Err(Stuck::Deep(own[open[0]].0)); }
             // Only these and what touches them goes on.
@@ -293,7 +303,7 @@ impl Maker<'_> {
             let mut some = Rows::default();
             for p in &old { some.keep(w.row(*p as usize)); }
             let (next, step) = part.finer();
-            w = step.after(&some.w, self.points);
+            self.levels.push(std::mem::replace(&mut w, step.after(&some.w, self.points)));
             names = old.iter().map(|p| names[*p as usize]).chain(std::iter::repeat(NONE)).take(next.points).collect();
             let mut now = Vec::with_capacity(next.faces());
             want = vec![];
@@ -392,69 +402,87 @@ fn blossom(t: &[f64]) -> Vec<f64> {
     b
 }
 
-impl Maker<'_> {
-    fn join(mut self, n: &Net, w: &Weights, mut leaves: Vec<Vec<Leaf>>, cage: &Net) -> Skin {
-        let (line, blocks) = blocks(n);
-        let mut skin = Skin::default();
-        let mut poles = Rows::default();
-        // From a side of a face to where it lies on a patch.
-        let mut lies: HashMap<(u32, u8), (u32, u8, usize)> = HashMap::new();
-        for (me, b) in blocks.iter().enumerate() {
-            let deg = if b.cells.iter().any(|c| leaves[c.0 as usize].iter().any(|l| l.degree > 3)) { DEGREE } else { 3 };
-            // Pieces in the place and direction they have on the patch, with corner and size.
-            let mut pieces: Vec<(f64, f64, f64, Vec<u32>)> = vec![];
-            let (mut us, mut vs): (Vec<f64>, Vec<f64>) = ((0..=b.nx).map(|i| i as f64).collect(), (0..=b.ny).map(|i| i as f64).collect());
-            for (c, (f, t)) in b.cells.iter().enumerate() {
-                let (cx, cy) = ((c % b.nx) as f64, (c / b.nx) as f64);
-                for side in 0..4u8 { lies.insert((*f, side), (me as u32, (side + t) % 4, match (side + t) % 4 { 0 | 2 => c % b.nx, _ => c / b.nx })); }
-                for l in std::mem::take(&mut leaves[*f as usize]) {
-                    let s = 0.5f64.powi(l.level as i32);
-                    let (x, y) = (l.x as f64 * s, l.y as f64 * s);
-                    let (x, y) = match t { 0 => (x, y), 1 => (1.0 - y - s, x), 2 => (1.0 - x - s, 1.0 - y - s), _ => (y, 1.0 - x - s) };
-                    let turn = (l.turn + t) % 4;
-                    let points = self.turned(&l, turn, deg);
-                    us.extend([cx + x, cx + x + s]);
-                    vs.extend([cy + y, cy + y + s]);
-                    pieces.push((cx + x, cy + y, s, points));
-                }
-            }
-            for k in [&mut us, &mut vs] { k.sort_by(f64::total_cmp); k.dedup(); }
-            let knots = |b: &[f64]| { let mut k = vec![b[0]; deg + 1]; for t in &b[1..b.len() - 1] { k.extend(std::iter::repeat_n(*t, deg - 2)); } k.extend(std::iter::repeat_n(b[b.len() - 1], deg + 1)); k };
-            let (ku, kv) = (knots(&us), knots(&vs));
-            let (nu, nv) = (ku.len() - deg - 1, kv.len() - deg - 1);
-            // For each pole the widest span it has a say in: from there its blossom is worked out.
-            let spans = |k: &[f64], n: usize| -> Vec<(f64, f64)> { (0..n).map(|i| (i..=i + deg).map(|j| (k[j], k[j + 1])).max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).unwrap_or((0.0, 1.0))).collect() };
-            let (su, sv) = (spans(&ku, nu), spans(&kv, nv));
-            let first = poles.len();
-            let mut face_of: HashMap<u32, usize> = HashMap::new();
-            for (f, _) in &b.cells { *face_of.entry(cage_face(cage, *f)).or_default() += 1; }
-            for i in 0..nu { for j in 0..nv {
-                let (mu, mv) = (0.5 * (su[i].0 + su[i].1), 0.5 * (sv[j].0 + sv[j].1));
-                let Some((x, y, s, p)) = pieces.iter().find(|p| mu > p.0 && mu < p.0 + p.2 && mv > p.1 && mv < p.1 + p.2) else { continue };
-                let local = |k: &[f64], i: usize, o: f64| blossom(&k[i + 1..=i + deg].iter().map(|t| (t - o) / s).collect::<Vec<_>>());
-                let (bu, bv) = (local(&ku, i, *x), local(&kv, j, *y));
-                for (a, wu) in bu.iter().enumerate() { for (b, wv) in bv.iter().enumerate() { self.sum.add(&self.rows.w, p[a * (deg + 1) + b], wu * wv); } }
-                let r = self.sum.take();
-                poles.keep(r.into_iter());
-            } }
-            let face = face_of.into_iter().max_by_key(|(f, n)| (*n, std::cmp::Reverse(*f))).map_or(0, |x| x.0);
-            skin.patches.push(Patch { degree: deg, ku, kv, nu, nv, first, face });
+/// How many threads to work with.
+pub(crate) fn cores() -> usize { std::thread::available_parallelism().map_or(1, usize::from).min(8) }
+
+fn join(pieces: &Pieces, n: &Net, w: &Weights, cage: &Net) -> Skin {
+    let (line, blocks) = blocks(n);
+    // From a side of a face to where it lies on a patch.
+    let mut lies: HashMap<(u32, u8), (u32, u8, usize)> = HashMap::new();
+    for (me, b) in blocks.iter().enumerate() { for (c, (f, t)) in b.cells.iter().enumerate() { for side in 0..4u8 { lies.insert((*f, side), (me as u32, (side + t) % 4, match (side + t) % 4 { 0 | 2 => c % b.nx, _ => c / b.nx })); } } }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let (mut sum, mut out) = (Sum::new(cage.points), vec![]);
+        loop { let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed); let Some(b) = blocks.get(i) else { return out }; out.push((i, patch(pieces, b, cage, &mut sum))); }
+    };
+    let mut made: Vec<(usize, (Patch, Weights))> = if blocks.len() < 4 { work() } else { std::thread::scope(|s| { let h: Vec<_> = (0..cores()).map(|_| s.spawn(work)).collect(); h.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect() }) };
+    made.sort_unstable_by_key(|m| m.0);
+    let mut skin = Skin::default();
+    skin.poles.start.push(0);
+    for (_, (mut p, w)) in made { p.first = skin.poles.len(); skin.poles.append(w); skin.patches.push(p); }
+    Ends { sum: Sum::new(cage.points) }.borders(n, w, &line, &lies, cage, &blocks, &mut skin);
+    skin
+}
+
+/// One block as a patch, with its poles.
+fn patch(all: &Pieces, b: &Block, cage: &Net, sum: &mut Sum) -> (Patch, Weights) {
+    let deg = if b.cells.iter().any(|c| all.leaves[c.0 as usize].iter().any(|l| l.degree() > 3)) { DEGREE } else { 3 };
+    let mut rows = Rows::default();
+    // Pieces in the place and direction they have on the patch, with corner and size.
+    let mut pieces: Vec<(f64, f64, f64, Vec<u32>)> = vec![];
+    let (mut us, mut vs): (Vec<f64>, Vec<f64>) = ((0..=b.nx).map(|i| i as f64).collect(), (0..=b.ny).map(|i| i as f64).collect());
+    for (c, (f, t)) in b.cells.iter().enumerate() {
+        let (cx, cy) = ((c % b.nx) as f64, (c / b.nx) as f64);
+        for l in &all.leaves[*f as usize] {
+            let s = 0.5f64.powi(l.level as i32);
+            let (x, y) = (l.x as f64 * s, l.y as f64 * s);
+            let (x, y) = match t { 0 => (x, y), 1 => (1.0 - y - s, x), 2 => (1.0 - x - s, 1.0 - y - s), _ => (y, 1.0 - x - s) };
+            let turn = (l.turn + t) % 4;
+            let points = all.turned(l, turn, deg, sum, &mut rows);
+            us.extend([cx + x, cx + x + s]);
+            vs.extend([cy + y, cy + y + s]);
+            pieces.push((cx + x, cy + y, s, points));
         }
-        skin.poles = poles.w;
-        self.borders(n, w, &line, &lies, cage, &blocks, &mut skin);
-        skin
     }
+    for k in [&mut us, &mut vs] { k.sort_by(f64::total_cmp); k.dedup(); }
+    let knots = |b: &[f64]| { let mut k = vec![b[0]; deg + 1]; for t in &b[1..b.len() - 1] { k.extend(std::iter::repeat_n(*t, deg - 2)); } k.extend(std::iter::repeat_n(b[b.len() - 1], deg + 1)); k };
+    let (ku, kv) = (knots(&us), knots(&vs));
+    let (nu, nv) = (ku.len() - deg - 1, kv.len() - deg - 1);
+    // For each pole the widest span it has a say in: from there its blossom is worked out.
+    let spans = |k: &[f64], n: usize| -> Vec<(f64, f64)> { (0..n).map(|i| (i..=i + deg).map(|j| (k[j], k[j + 1])).max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).unwrap_or((0.0, 1.0))).collect() };
+    let (su, sv) = (spans(&ku, nu), spans(&kv, nv));
+    let mut face_of: HashMap<u32, usize> = HashMap::new();
+    for (f, _) in &b.cells { *face_of.entry(cage_face(cage, *f)).or_default() += 1; }
+    let mut poles = Rows::default();
+    for i in 0..nu { for j in 0..nv {
+        let (mu, mv) = (0.5 * (su[i].0 + su[i].1), 0.5 * (sv[j].0 + sv[j].1));
+        let Some((x, y, s, p)) = pieces.iter().find(|p| mu > p.0 && mu < p.0 + p.2 && mv > p.1 && mv < p.1 + p.2) else { continue };
+        let local = |k: &[f64], i: usize, o: f64| blossom(&k[i + 1..=i + deg].iter().map(|t| (t - o) / s).collect::<Vec<_>>());
+        let (bu, bv) = (local(&ku, i, *x), local(&kv, j, *y));
+        for (a, wu) in bu.iter().enumerate() { for (b, wv) in bv.iter().enumerate() { sum.add(&rows.w, p[a * (deg + 1) + b], wu * wv); } }
+        poles.keep(sum.take().into_iter());
+    } }
+    let face = face_of.into_iter().max_by_key(|(f, n)| (*n, std::cmp::Reverse(*f))).map_or(0, |x| x.0);
+    (Patch { degree: deg, ku, kv, nu, nv, first: 0, face }, poles.w)
+}
+
+impl Pieces {
     /// The Bernstein points of a piece as they lie on the patch, of the degree of the patch.
-    fn turned(&mut self, l: &Leaf, turn: u8, deg: usize) -> Vec<u32> {
-        let d = l.degree;
-        let get = |i: usize, j: usize| { let (a, b) = match turn { 0 => (i, j), 1 => (j, d - i), 2 => (d - i, d - j), _ => (d - j, i) }; l.points[a * (d + 1) + b] };
+    fn turned(&self, l: &Leaf, turn: u8, deg: usize, sum: &mut Sum, rows: &mut Rows) -> Vec<u32> {
+        let d = l.degree();
+        let points = self.expand(l, sum, rows);
+        let get = |i: usize, j: usize| { let (a, b) = match turn { 0 => (i, j), 1 => (j, d - i), 2 => (d - i, d - j), _ => (d - j, i) }; points[a * (d + 1) + b] };
         if d == deg { return (0..=d).flat_map(|i| (0..=d).map(move |j| (i, j))).map(|(i, j)| get(i, j)).collect(); }
         let one = |i: usize| -> Vec<f64> { (0..=d).map(|j| f64::from(i == j)).collect() };
         let up = raise(&(0..=d).map(one).collect::<Vec<_>>(), deg);
         let mut out = vec![];
-        for a in &up { for b in &up { for (i, x) in a.iter().enumerate() { for (j, y) in b.iter().enumerate() { self.sum.add(&self.rows.w, get(i, j), x * y); } } let r = self.sum.take(); out.push(self.rows.keep(r.into_iter())); } }
+        for a in &up { for b in &up { for (i, x) in a.iter().enumerate() { for (j, y) in b.iter().enumerate() { sum.add(&rows.w, get(i, j), x * y); } } let r = sum.take(); out.push(rows.keep(r.into_iter())); } }
         out
     }
+}
+
+struct Ends { sum: Sum }
+impl Ends {
     #[allow(clippy::too_many_arguments)]
     fn borders(&mut self, n: &Net, w: &Weights, line: &[bool], lies: &HashMap<(u32, u8), (u32, u8, usize)>, cage: &Net, blocks: &[Block], skin: &mut Skin) {
         let side_of = |e: u32, f: u32| -> Option<(u32, u8, usize)> { let i = n.around(f as usize).iter().position(|x| *x == e)? as u8; lies.get(&(f, i)).copied() };
@@ -525,7 +553,7 @@ impl Maker<'_> {
 }
 
 /// The face of the cage that a face of the first mesh is cut from.
-fn cage_face(cage: &Net, f: u32) -> u32 {
+pub(crate) fn cage_face(cage: &Net, f: u32) -> u32 {
     let f = if cage.quads() { f } else { f / 4 };
     cage.start.partition_point(|s| *s <= f) as u32 - 1
 }

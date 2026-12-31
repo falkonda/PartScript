@@ -35,7 +35,7 @@ impl Kind {
     pub fn plain(self, k: usize) -> bool { match self { Self::Soft => k == 4, Self::Dart => false, Self::Crease => k == 2, Self::Corner => k == 1, Self::Inner => false } }
 }
 
-pub struct Star { pub kind: Kind, pub k: usize, net: Net, next: Vec<Vec<u32>> }
+pub struct Star { pub kind: Kind, pub k: usize, net: Net, finer: crate::net::Weights, next: Vec<Vec<u32>> }
 
 /// Values at the points of a star and of the ever smaller ones inside it.
 pub struct Deep { pub n: usize, own: Vec<f64>, fine: Vec<Vec<f64>> }
@@ -50,7 +50,7 @@ pub fn cubic(t: f64) -> [[f64; 4]; 3] {
 
 impl Star {
     pub fn new(kind: Kind, k: usize) -> Self {
-        let mut s = Self { kind, k, net: Net::default(), next: vec![] };
+        let mut s = Self { kind, k, net: Net::default(), finer: Default::default(), next: vec![] };
         let mut faces = vec![];
         for i in 0..k { for (a, b) in [(0, 0), (1, 0), (1, 1), (0, 1)] { faces.push(vec![s.id(i, a, b), s.id(i, a + 1, b), s.id(i, a + 1, b + 1), s.id(i, a, b + 1)]); } }
         let sharp = if kind == Kind::Dart { vec![(0, s.id(0, 1, 0), 99.0), (s.id(0, 1, 0), s.id(0, 2, 0), 99.0)] } else { vec![] };
@@ -58,6 +58,7 @@ impl Star {
         s.net = Net::new(s.points(), &faces, &sharp, &pin).unwrap_or_default();
         if kind == Kind::Crease { s.net.pinned[0] = 0.0; }
         for e in 0..s.net.edges.len() { if s.net.sharp[e] == 0.0 { for c in 0..2 { if s.net.edges[e][c] == 0 { s.net.pull[e][c] = kind.pull(k); } } } }
+        s.finer = s.net.finer().1;
         // Where the points of the next finer grid stand, up to three of its steps out.
         let (np, ne) = (s.net.points as u32, s.net.edges.len() as u32);
         s.next = (0..k).map(|i| (0..16).map(|c| {
@@ -84,7 +85,7 @@ impl Star {
 
     /// `own` holds `n` numbers for each point.
     pub fn deep(&self, own: &[f64], n: usize, levels: usize) -> Deep {
-        let (_, w) = self.net.finer();
+        let w = &self.finer;
         let mut fine = vec![];
         let mut at = own.to_vec();
         for _ in 0..levels {
@@ -94,12 +95,12 @@ impl Star {
         }
         Deep { n, own: own.to_vec(), fine }
     }
-    /// Its points, those of the star half as large inside, and so on.
-    pub fn levels(&self, own: &[f64], n: usize, most: usize) -> Vec<Vec<f64>> {
-        let (_, w) = self.net.finer();
-        let mut out = vec![own.to_vec()];
-        for i in 0..most { let next = self.inner(&w.apply_wide(&out[i], n), n); out.push(next); }
-        out
+    /// The points of the star half as large inside.
+    pub fn inward(&self, own: &[kern_math::Vec3]) -> Vec<kern_math::Vec3> {
+        let f = self.finer.apply(own);
+        let mut at = own.to_vec();
+        for i in 0..self.k { for a in 0..3 { for b in 0..3 { at[self.id(i, a, b) as usize] = f[self.next[i][a * 4 + b] as usize]; } } }
+        at
     }
     /// The star of the next level out of its points.
     fn inner(&self, f: &[f64], n: usize) -> Vec<f64> {
@@ -169,7 +170,7 @@ impl Star {
             p[at] = a * c + b * c2;
             p[at + 1] = a * s + b * s2;
         } } }
-        let (_, w) = self.net.finer();
+        let w = &self.finer;
         for _ in 0..600 {
             p = self.inner(&w.apply_wide(&p, 2), 2);
             for i in 0..self.k { for a in 0..3 { for b in 0..3 {

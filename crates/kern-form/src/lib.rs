@@ -7,5 +7,6 @@ pub mod net;
 pub mod skin;
 pub mod star;
 pub mod start;
+pub mod view;
 pub use cage::Cage;
 pub use net::{Flaw, Net, Weights};

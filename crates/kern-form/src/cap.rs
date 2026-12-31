@@ -17,7 +17,7 @@ pub const DEGREE: usize = 8;
 const D1: usize = DEGREE + 1;
 
 /// For each sector the `D1 * D1` Bernstein points, along the first spoke by along the next, as weights on the points of the star.
-pub struct Cap { pub kind: Kind, pub k: usize, pub weights: Mat, /// How far some of its places are off the soft surface.
+pub struct Cap { pub star: Star, pub weights: Mat, /// How far some of its places are off the soft surface.
     off: Mat, /// How far the conditions contradict each other. Only rounding if all is well.
     pub miss: f64 }
 
@@ -184,7 +184,7 @@ fn make(kind: Kind, k: usize) -> Cap {
     for p in 0..k { for i in 0..D1 { for j in 0..D1 { let (q, r) = (at(p, i, j), at(k - 1 - p, j, i)); if q <= r { for (c, o) in other.iter().enumerate() { let x = 0.5 * (weights.a[q * n + c] + weights.a[r * n + o]); weights.a[q * n + c] = x; weights.a[r * n + o] = x; } } } } }
     let mut off = Mat::new(0, n);
     for p in 0..look { for u in (1..S).step_by(SOME) { for v in (1..S).step_by(SOME) { let q = (p * S + u) * S + v; let r = Mat { m: 1, n: size, a: a.row(q).to_vec() }.times(&weights); let r: Vec<f64> = r.a.iter().zip(b.row(q)).map(|(x, y)| x - y).collect(); for t in 0..if alike { k } else { 1 } { let mut o = vec![0.0; n]; for (c, x) in r.iter().enumerate() { o[if alike { turned(k, c, t) } else { c }] = *x; } off.push(&o); } } } }
-    Cap { kind, k, weights, off, miss }
+    Cap { star: s, weights, off, miss }
 }
 
 impl Cap {
