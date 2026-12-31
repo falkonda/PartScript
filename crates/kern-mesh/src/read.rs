@@ -122,10 +122,30 @@ fn obj(b: &[u8]) -> Result<Read, String> {
     Ok(Read { things: rejoined(things), unit: None })
 }
 /// Groups that only belong together are one thing: many programs start a new group for each face or colour, and none of them is closed alone.
+/// They are known by an open edge where another one goes on.
 fn rejoined(l: Vec<Thing>) -> Vec<Thing> {
     let l: Vec<Thing> = l.into_iter().filter(|t| !t.mesh.is_empty()).collect();
-    if l.len() < 2 || l.iter().all(|t| t.mesh.joined().is_closed()) { return l; }
-    vec![Thing { name: l[0].name.clone(), color: None, mesh: Mesh::together(l.iter().map(|t| &t.mesh)) }]
+    if l.len() < 2 { return l; }
+    let mut of: Vec<usize> = (0..l.len()).collect();
+    fn top(of: &mut [usize], mut i: usize) -> usize { while of[i] != i { of[i] = of[of[i]]; i = of[i]; } i }
+    let mut met: HashMap<[u64; 3], usize> = HashMap::new();
+    for (i, t) in l.iter().enumerate() {
+        let m = t.mesh.joined();
+        let mut sides: HashMap<(u32, u32), u32> = HashMap::new();
+        for [a, b, c] in &m.t { for (a, b) in [(*a, *b), (*b, *c), (*c, *a)] { *sides.entry((a.min(b), a.max(b))).or_default() += 1; } }
+        for ((a, b), n) in sides {
+            if n % 2 == 0 { continue; }
+            for c in [a, b] {
+                let p = m.p[c as usize];
+                let k = *met.entry([p.x, p.y, p.z].map(|v| (v + 0.0).to_bits())).or_insert(i);
+                let (x, y) = (top(&mut of, i), top(&mut of, k));
+                of[x.max(y)] = x.min(y);
+            }
+        }
+    }
+    let (mut out, mut at): (Vec<Vec<Thing>>, HashMap<usize, usize>) = (vec![], HashMap::new());
+    for (i, t) in l.into_iter().enumerate() { let k = *at.entry(top(&mut of, i)).or_insert_with(|| { out.push(vec![]); out.len() - 1 }); out[k].push(t); }
+    out.into_iter().map(|mut l| if l.len() == 1 { l.remove(0) } else { Thing { name: l[0].name.clone(), color: None, mesh: Mesh::together(l.iter().map(|t| &t.mesh)) } }).collect()
 }
 
 fn ply(b: &[u8]) -> Result<Read, String> {

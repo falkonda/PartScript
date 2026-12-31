@@ -219,3 +219,18 @@ fn near(a: f64, b: f64, by: f64) { assert!((a - b).abs() <= by * a.abs().max(b.a
     assert_eq!(smooth(&m, 1.0, 0.7, 1.0, &stop).unwrap_err(), No::Stopped);
     assert_eq!(slice(&m, Vec3::ZERO, Vec3::Z, &stop).unwrap_err(), No::Stopped);
 }
+
+/// Many programs write a group for each side of a thing. Two things that both have holes are still two.
+#[test]
+fn groups_that_belong_together() {
+    let (a, b) = (block(9.0, 9.0, 9.0), block(5.0, 5.0, 5.0).moved(&Transform::translation(Vec3::new(20.0, 0.0, 0.0))));
+    let each: Vec<Mesh> = a.t.iter().chain(&[]).map(|t| Mesh { p: a.p.clone(), t: vec![*t] }).collect();
+    let mut l: Vec<(&str, &Mesh)> = each.iter().map(|m| ("side", m)).collect();
+    let r = read(Kind::Obj, &obj(&l)).unwrap();
+    assert!(r.things.len() == 1 && r.things[0].mesh.joined().is_closed());
+    let (mut x, mut y) = (a.clone(), b.clone());
+    x.t.pop();
+    y.t.pop();
+    l = vec![("x", &x), ("y", &y)];
+    assert_eq!(read(Kind::Obj, &obj(&l)).unwrap().things.iter().map(|t| t.mesh.t.len()).collect::<Vec<_>>(), [x.t.len(), y.t.len()]);
+}
