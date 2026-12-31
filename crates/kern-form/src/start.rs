@@ -45,13 +45,22 @@ impl Cage {
         for p in &mut self.points { let d = *p - o; *p = Vec3::new(d.x * k.x, d.y * k.y, d.z * k.z); }
         Ok(())
     }
-    /// Moves the points until the soft surface runs through `to`, one place for each point.
-    pub fn through(&mut self, to: &[Vec3]) -> Done<()> {
-        for _ in 0..60 {
-            let at = self.landed()?;
+    /// Moves the points until the soft surface lies on a shape as well as it can. `on` gives the nearest place on that shape.
+    pub fn hug(&mut self, on: &dyn Fn(Vec3) -> Vec3) -> Done<()> {
+        // Seen at the points, and in the middle of the edges and the faces.
+        let (a, w) = self.net()?.finer();
+        let (b, v) = a.finer();
+        let many = a.points;
+        let w = b.limit().after(&v, many).after(&w, self.points.len());
+        let mut sum = vec![0.0; self.points.len()];
+        for j in 0..many { for (i, k) in w.row(j) { sum[i as usize] += k; } }
+        for _ in 0..if self.points.len() > 1000 { 40 } else { 300 } {
+            let at = w.apply(&self.points);
+            let mut go = vec![Vec3::ZERO; self.points.len()];
             let mut off: f64 = 0.0;
-            for ((p, a), t) in self.points.iter_mut().zip(&at).zip(to) { off = off.max(a.dist(*t)); *p += *t - *a; }
-            if off < 1e-10 { break; }
+            for (j, p) in at.iter().take(many).enumerate() { let d = on(*p) - *p; off = off.max(d.norm()); for (i, k) in w.row(j) { go[i as usize] += d * k; } }
+            for ((p, g), s) in self.points.iter_mut().zip(go).zip(&sum) { if *s > 1e-9 { *p += g * (1.6 / s); } }
+            if off < 1e-9 { break; }
         }
         Ok(())
     }
@@ -70,9 +79,9 @@ impl Cage {
         let mut c = lattice([n; 3]);
         // Spread evenly instead of crowded at the corners of the cube.
         let e = |x: f64| (x * PI / 4.0).tan();
-        let to: Vec<Vec3> = c.points.iter().map(|p| Vec3::new(e(p.x), e(p.y), e(p.z)).normalized().unwrap_or(Vec3::Z) * (0.5 * d)).collect();
-        c.points.clone_from(&to);
-        c.through(&to)?;
+        let on = |p: Vec3| p.normalized().unwrap_or(Vec3::Z) * (0.5 * d);
+        for p in &mut c.points { *p = on(Vec3::new(e(p.x), e(p.y), e(p.z))); }
+        c.hug(&on)?;
         Ok(c)
     }
     /// Upright, with `n` faces around, in fours, and `m` along it. Both ends are closed.
@@ -99,16 +108,14 @@ impl Cage {
         count("the number of faces around it", n, 3)?;
         count("the number of faces around the tube", m, 3)?;
         let mut c = Self::default();
-        let mut to = vec![];
         for i in 0..n { for j in 0..m {
             let ((s, k), (v, u)) = ((TAU * i as f64 / n as f64).sin_cos(), (TAU * (j as f64 + 0.5) / m as f64).sin_cos());
             let r = 0.5 * d + 0.5 * t * u;
-            to.push(Vec3::new(r * k, r * s, 0.5 * t * v));
+            c.points.push(Vec3::new(r * k, r * s, 0.5 * t * v));
             let at = |i: usize, j: usize| ((i % n) * m + j % m) as u32;
             c.faces.push(vec![at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
         } }
-        c.points.clone_from(&to);
-        c.through(&to)?;
+        c.hug(&|p| { let m = Vec3::new(p.x, p.y, 0.0).normalized().unwrap_or(Vec3::X) * (0.5 * d); m + (p - m).normalized().unwrap_or(Vec3::Z) * (0.5 * t) })?;
         Ok(c)
     }
     /// A flat piece, open all around.

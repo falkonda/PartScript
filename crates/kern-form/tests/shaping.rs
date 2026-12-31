@@ -102,9 +102,14 @@ impl Dice { fn to(&mut self, n: usize) -> usize { self.0 ^= self.0 << 13; self.0
 /// A refused step changes nothing, and after every other one the form is a mesh whose skin has no gaps and no kinks.
 #[test]
 fn random_hands() {
+    let from: u64 = std::env::var("FROM").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    std::thread::scope(|s| { for t in 0..4 { s.spawn(move || random(from + t)); } });
+}
+fn random(first: u64) {
     let rounds: u64 = std::env::var("ROUNDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
     let (mut did, mut not) = (std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
-    for seed in 1..=rounds {
+    let one: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
+    for seed in one.map_or((first..=first - 1 + rounds).step_by(4), |s| (s..=s).step_by(1)) {
         let mut d = Dice(seed * 7919 + 13);
         let mut c = match d.to(5) { 0 => Cage::block(Vec3::new(60.0, 40.0, 30.0), [1 + d.to(3), 1 + d.to(3), 1 + d.to(2)]), 1 => Cage::ball(50.0, 1 + d.to(3)), 2 => Cage::tube(30.0, 60.0, 4 + 4 * d.to(2), 1 + d.to(3)), 3 => Cage::ring(60.0, 20.0, 5 + d.to(4), 4), _ => Cage::sheet(60.0, 40.0, [2, 2]) }.unwrap();
         if d.to(3) == 0 { c.symmetric(Vec3::ZERO, [Vec3::X, Vec3::Y][d.to(2)]).unwrap(); }
@@ -138,7 +143,7 @@ fn random_hands() {
                 Err(t) => { assert!(!t.why.is_empty() && !t.hint.is_empty()); assert_eq!(c, before, "seed {seed} step {step}: {name} was refused and still changed something"); *not.entry(name).or_insert(0) += 1; }
             }
             if let Err(t) = c.check() { panic!("seed {seed} step {step} {name}: {t:?}"); }
-            if c.mirror.is_some() { assert!(c.across().is_some(), "seed {seed} step {step}: {name} made both sides differ"); }
+            if c.mirror.is_some() { assert!(c.across().is_some(), "seed {seed} step {step}: {name} made both sides differ\n{g:?} {before:?}\n{c:?}"); }
         }
         let n = c.check().unwrap();
         let s = match skin(&n, &c.points, 0.01) { Ok(s) => s, Err(e) => panic!("seed {seed}: {e:?}") };
@@ -148,10 +153,10 @@ fn random_hands() {
             let at: Vec<[Vec3; 6]> = b.sides.iter().flatten().map(|d| { let p = &s.patches[d.patch as usize]; let x = d.from + (d.to - d.from) * t; let (u, v) = match d.side { 0 => (x, 0.0), 1 => (p.ku[p.ku.len() - 1], x), 2 => (x, p.kv[p.kv.len() - 1]), _ => (0.0, x) }; s.at(&q, d.patch as usize, u, v) }).collect();
             if i == 0 { assert!(at[0][0].dist(ends[b.ends[0] as usize]) < 1e-8, "seed {seed}: an end is off"); }
             if let [x, y] = &at[..] {
-                assert!(x[0].dist(y[0]) < 1e-8, "seed {seed}: gap {}", x[0].dist(y[0]));
+                if x[0].dist(y[0]) > 1e-8 { let l = |d: &kern_form::skin::Side| { let p = &s.patches[d.patch as usize]; format!("{d:?} degree {} {}x{} ku {:?} kv {:?}", p.degree, p.nu, p.nv, p.ku, p.kv) }; panic!("seed {seed}: gap {} at {t} hard {} {:?} {:?}\n{}\n{}\n{c:?}", x[0].dist(y[0]), b.hard, b.ends, b.edge, l(b.sides[0].as_ref().unwrap()), l(b.sides[1].as_ref().unwrap())); }
                 let (m, k) = (x[1].cross(x[2]), y[1].cross(y[2]));
                 let small = |v: &[Vec3; 6]| v[1].cross(v[2]).norm() < 1e-3 * (v[1].norm2() + v[2].norm2());
-                if !b.hard && !small(x) && !small(y) { assert!(m.angle(k).to_degrees() < 1e-3, "seed {seed}: turn {}", m.angle(k).to_degrees()); }
+                if !b.hard && !small(x) && !small(y) { assert!(m.angle(k).to_degrees() < 1e-3, "seed {seed}: turn {} at {t} of {b:?}\n{x:?}\n{y:?}\n{c:?}", m.angle(k).to_degrees()); }
             }
         } }
     }

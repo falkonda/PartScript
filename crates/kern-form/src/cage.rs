@@ -60,6 +60,8 @@ impl Cage {
         if let Some(i) = self.points.iter().position(|p| !p.is_finite()) { return no(format!("point {i} is not a number"), "give it three numbers"); }
         if self.faces.is_empty() { return no("the form has no face", "begin with a box, a ball or a sheet"); }
         let n = self.net()?;
+        let mut sets: HashMap<Vec<u32>, usize> = HashMap::new();
+        for (i, f) in self.faces.iter().enumerate() { let mut k = f.clone(); k.sort_unstable(); if let Some(j) = sets.insert(k, i) { return no(format!("the faces {j} and {i} have the same corners, so nothing is left between them"), "delete one of them, or choose something else"); } }
         let mut used = vec![0usize; self.points.len()];
         for p in &n.corners { used[*p as usize] += 1; }
         let mut seen = vec![false; self.points.len()];
@@ -103,6 +105,7 @@ impl Cage {
         let mut c = self.clone();
         let r = f(&mut c)?;
         c.check()?;
+        if self.across().is_some() && c.across().is_none() { return no("both sides would no longer be alike", "do it somewhere else, or switch the symmetry off first"); }
         *self = c;
         Ok(r)
     }
@@ -129,11 +132,32 @@ impl Cage {
         let key = |p: Vec3| { let k = |x: f64| (x / (4.0 * tol)).round() as i64; (k(p.x), k(p.y), k(p.z)) };
         let mut at: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
         for (i, p) in self.points.iter().enumerate() { at.entry(key(*p)).or_default().push(i as u32); }
-        self.points.iter().map(|p| {
+        let mut all: Vec<Vec<u32>> = self.points.iter().map(|p| {
             let q = m.of(*p);
             let k = key(q);
-            (-1..=1).flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| (k.0 + x, k.1 + y, k.2 + z)))).filter_map(|k| at.get(&k)).flatten().copied().map(|i| (self.points[i as usize].dist(q), i)).filter(|x| x.0 <= tol).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
-        }).collect()
+            (-1..=1).flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| (k.0 + x, k.1 + y, k.2 + z)))).filter_map(|k| at.get(&k)).flatten().copied().filter(|i| self.points[*i as usize].dist(q) <= tol).collect()
+        }).collect();
+        // Where points lie on each other their neighbours tell them apart.
+        if all.iter().any(|a| a.len() > 1) {
+            let mut near: Vec<Vec<u32>> = vec![vec![]; all.len()];
+            for (a, b) in self.edges() { near[a as usize].push(b); near[b as usize].push(a); }
+            let mut todo: Vec<u32> = (0..all.len() as u32).filter(|p| all[*p as usize].len() == 1).collect();
+            loop {
+                while let Some(p) = todo.pop() {
+                    let q = all[p as usize][0];
+                    // They belong to each other, and to nobody else.
+                    if all[q as usize].len() > 1 { all[q as usize] = vec![p]; todo.push(q); }
+                    for i in 0..all.len() as u32 { let l = &mut all[i as usize]; if l.len() > 1 { l.retain(|x| *x != q && *x != p); if l.len() == 1 { todo.push(i); } } }
+                    for n in &near[p as usize] { let l = &mut all[*n as usize]; if l.len() > 1 { let k: Vec<u32> = l.iter().copied().filter(|x| near[q as usize].contains(x)).collect(); if !k.is_empty() && k.len() < l.len() { *l = k; if l.len() == 1 { todo.push(*n); } } } }
+                }
+                let Some(p) = (0..all.len()).find(|p| all[*p].len() > 1) else { break };
+                let q = all[p].iter().copied().find(|q| *q == p as u32).unwrap_or(all[p][0]);
+                all[p] = vec![q];
+                todo.push(p as u32);
+            }
+        }
+        let one: Vec<u32> = all.into_iter().map(|a| a.first().copied()).collect::<Option<_>>()?;
+        one.iter().enumerate().all(|(i, j)| one[*j as usize] == i as u32).then_some(one)
     }
     fn face_across(&self, a: &[u32], f: usize) -> Option<usize> {
         let want: BTreeSet<u32> = self.faces[f].iter().map(|p| a[*p as usize]).collect();
@@ -183,8 +207,9 @@ impl Cage {
         })
     }
     /// Takes out what rounding has made uneven.
-    fn even(&mut self) {
-        let (Some(m), Some(a)) = (self.mirror, self.across()) else { return };
+    fn even(&mut self) { if let Some(a) = self.across() { self.even_by(&a); } }
+    fn even_by(&mut self, a: &[u32]) {
+        let Some(m) = self.mirror else { return };
         for i in 0..self.points.len() { let j = a[i] as usize; if j == i { let d = (self.points[i] - m.at).dot(m.normal); self.points[i] -= m.normal * d; } else if i < j { let p = (self.points[i] + m.of(self.points[j])) * 0.5; self.points[i] = p; self.points[j] = m.of(p); } }
         let s: Vec<(Edge, f64)> = self.sharp.iter().map(|(e, s)| (edge(a[e.0 as usize], a[e.1 as usize]), *s)).collect();
         for (e, s) in s { let x = self.sharp.entry(e).or_insert(s); *x = x.max(s); }
@@ -200,21 +225,23 @@ impl Cage {
         let across = self.across();
         let chosen: BTreeSet<u32> = points.iter().copied().collect();
         // With a mirror each side listens to what is chosen on it; what is chosen on both follows the hand on the side of the first point.
-        let side = |p: u32| self.mirror.map_or(0.0, |m| (self.points[p as usize] - m.at).dot(m.normal));
+        let side = |p: u32| self.mirror.map_or(0.0, |m| { let d = (self.points[p as usize] - m.at).dot(m.normal); match &across { Some(a) if d.abs() <= 1e-9 && a[p as usize] != p => if p < a[p as usize] { 1e-6 } else { -1e-6 }, _ => d } });
         let lead = points.iter().map(|p| side(*p)).find(|s| s.abs() > 1e-9).unwrap_or(1.0).signum();
         let own: Vec<u32> = match &across { None => chosen.iter().copied().collect(), Some(a) => chosen.iter().copied().filter(|p| side(*p) * lead >= -1e-9 || !chosen.contains(&a[*p as usize])).collect() };
-        let part = |p: Vec3| if own.iter().any(|q| self.points[*q as usize].dist(p) < 1e-12) { 1.0 } else if reach > 0.0 { let d = own.iter().map(|q| self.points[*q as usize].dist(p)).fold(f64::MAX, f64::min) / reach; if d < 1.0 { let x = 1.0 - d * d; x * x } else { 0.0 } } else { 0.0 };
+        // Points that lie on each other are still not the same: only those chosen go all the way.
+        let set: BTreeSet<u32> = own.iter().copied().collect();
+        let part = |i: u32, p: Vec3| if set.contains(&i) { 1.0 } else if reach > 0.0 { let d = own.iter().map(|q| self.points[*q as usize].dist(p)).fold(f64::MAX, f64::min) / reach; if d < 1.0 { let x = 1.0 - d * d; x * x } else { 0.0 } } else { 0.0 };
         for (i, p) in self.points.iter().enumerate() {
-            let w = part(*p);
+            let w = part(i as u32, *p);
             let mine = if w > 0.0 { (to(*p) - *p) * w } else { Vec3::ZERO };
             let Some((a, m)) = across.as_ref().zip(self.mirror) else { c.points[i] = *p + mine; continue };
             // What the other side does, seen in the mirror.
             let q = self.points[a[i] as usize];
-            let v = part(q);
+            let v = part(a[i], q);
             let theirs = if v > 0.0 { m.turn((to(q) - q) * v) } else { Vec3::ZERO };
             c.points[i] = *p + if a[i] as usize == i { let d = if w > 0.0 { mine } else { theirs }; d - m.normal * d.dot(m.normal) } else if side(i as u32) * lead >= 0.0 { if w >= v { mine } else { theirs } } else if v >= w { theirs } else { mine };
         }
-        c.even();
+        if let Some(a) = &across { c.even_by(a); }
         if c.points.iter().any(|p| !p.is_finite()) { return no("a point would end up nowhere", "use a smaller number"); }
         *self = c;
         Ok(())
@@ -283,11 +310,11 @@ impl Cage {
         let mut inside = vec![false; self.faces.len()];
         for f in faces { inside[*f] = true; }
         let (of, groups) = self.groups(&n, &inside, faces);
-        let new: Vec<u32> = groups.iter().map(|(p, rim)| if *rim { self.points.push(self.points[*p as usize]); self.points.len() as u32 - 1 } else { *p }).collect();
-        let sharp = |a: u32, b: u32| n.edge(a, b).map_or(0.0, |_| self.sharp.get(&edge(a, b)).copied().unwrap_or(0.0));
-        let (mut walls, mut had) = (vec![], self.sharp.clone());
         // An open surface that is lifted as a whole leaves its back behind, so that it becomes closed.
         let whole = faces.len() == self.faces.len() && !n.closed();
+        let new: Vec<u32> = groups.iter().map(|(p, rim)| if *rim || whole { self.points.push(self.points[*p as usize]); self.points.len() as u32 - 1 } else { *p }).collect();
+        let sharp = |a: u32, b: u32| n.edge(a, b).map_or(0.0, |_| self.sharp.get(&edge(a, b)).copied().unwrap_or(0.0));
+        let (mut walls, mut had) = (vec![], self.sharp.clone());
         let back: Vec<Vec<u32>> = if whole { self.faces.iter().map(|f| f.iter().rev().copied().collect()).collect() } else { vec![] };
         let mut upright: HashMap<Edge, f64> = HashMap::new();
         for f in faces { let c = &self.faces[*f]; for i in 0..c.len() {
@@ -340,8 +367,11 @@ impl Cage {
                 // What stands across the plane and is one piece stays there.
                 let by = match (c.mirror, &across) { (Some(m), Some(a)) if part.iter().all(|f| c.face_across(a, *f).is_some_and(|g| part.contains(&g))) => by - m.normal * by.dot(m.normal), _ => by };
                 if by.norm() < 1e-9 { return no("the faces would stay where they are", "give a distance other than 0"); }
+                let under = part.len() == c.faces.len() && look.is_some_and(|n| n.dot(by) < 0.0);
                 let pts: BTreeSet<u32> = c.lift(&part)?.into_iter().collect();
                 for p in pts { c.points[p as usize] += by; }
+                // A sheet that is pulled down would be inside out.
+                if under && c.net()?.closed() { c.flip(); }
             }
             c.even();
             Ok(all.clone())
@@ -617,16 +647,30 @@ impl Cage {
     fn drop_idle(&mut self, points: &BTreeSet<u32>) {
         let mut near: HashMap<u32, BTreeSet<u32>> = HashMap::new();
         for e in self.edges() { near.entry(e.0).or_default().insert(e.1); near.entry(e.1).or_default().insert(e.0); }
+        let across = self.across();
+        let mut done = BTreeSet::new();
         for p in points {
-            let Some(l) = near.get(p).filter(|l| l.len() == 2) else { continue };
-            if self.faces.iter().any(|f| f.len() <= 3 && f.contains(p)) { continue; }
+            if !done.insert(*p) { continue; }
+            // Both sides lose theirs, or none does.
+            let twin = across.as_ref().map(|a| a[*p as usize]).filter(|q| q != p);
+            let before = twin.map(|_| (self.faces.clone(), self.sharp.clone(), near.clone()));
+            let first = self.drop_one(*p, &mut near);
+            if let Some(q) = twin { done.insert(q); if first != self.drop_one(q, &mut near) && let Some((f, s, n)) = before { self.faces = f; self.sharp = s; near = n; } }
+        }
+    }
+    fn drop_one(&mut self, p: u32, near: &mut HashMap<u32, BTreeSet<u32>>) -> bool {
+        let p = &p;
+        {
+            let Some(l) = near.get(p).filter(|l| l.len() == 2) else { return false };
+            if self.faces.iter().any(|f| f.len() <= 3 && f.contains(p)) { return false; }
             let l: Vec<u32> = l.iter().copied().collect();
-            if near.get(&l[0]).is_some_and(|x| x.contains(&l[1])) { continue; }
+            if near.get(&l[0]).is_some_and(|x| x.contains(&l[1])) { return false; }
             let s = l.iter().map(|q| self.sharp.get(&edge(*p, *q)).copied().unwrap_or(0.0)).fold(1.0, f64::min);
             for f in &mut self.faces { f.retain(|q| q != p); }
             if s > 0.0 { self.sharp.insert(edge(l[0], l[1]), s); }
             for (a, b) in [(l[0], l[1]), (l[1], l[0])] { if let Some(x) = near.get_mut(&a) { x.remove(p); x.insert(b); } }
         }
+        true
     }
     /// Takes points away; the faces around each become one.
     pub fn delete_points(&mut self, points: &[u32]) -> Done<()> {
