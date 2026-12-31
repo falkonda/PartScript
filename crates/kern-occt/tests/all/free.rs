@@ -204,6 +204,14 @@ fn thick_along_a_coil() {
     let frame = Frame::new(places[0], way, way.cross(Vec3::X)).unwrap();
     let b = Occt.sweep(&cx(1), &Profile { frame, outer: vec![Seg2::Circle { center: Vec2::ZERO, r: 3.0, ccw: true }], holes: vec![] }, &Path { segs: vec![Seg3::Through(places)] }).unwrap();
     volume(&b, 9.0 * PI * long, 1e-5);
+    // With a frame that is hardly worked out, the surface had three times as many pieces as it needs.
+    let pieces: usize = b.parts.faces.iter().filter_map(|f| if let occt_geom::Surface::BSpline(s) = &*occt_topo::brep::tool::surface(f).0? { Some(s.v_knots().len()) } else { None }).sum();
+    assert!(pieces < 7 * n, "{pieces}");
+    let block = Occt.cuboid(&cx(2), &Frame::WORLD, Vec3::new(50.0, 6.0, 4.0)).unwrap();
+    let whole = Occt.boolean(&cx(3), BoolOp::Union, &[&b], &[&block]).unwrap();
+    let both = Occt.boolean(&cx(3), BoolOp::Intersection, &[&b], &[&block]).unwrap();
+    let sum = |l: &[Body]| l.iter().map(|b| { sound(b); Occt.mass(b).unwrap().volume }).sum::<f64>();
+    near(sum(&whole) + sum(&both), Occt.mass(&b).unwrap().volume + 1200.0, 1e-6, "with a block");
 }
 
 /// A wire around a ring, as a closed curve that goes on without a kink where it meets itself.

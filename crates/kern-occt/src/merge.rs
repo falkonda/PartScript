@@ -9,6 +9,7 @@ use crate::fail::{Explain, Res, guard, note};
 use crate::geom::{Curve, CurveKind, Surf, SurfKind, dir, pnt};
 use crate::profile;
 use crate::score::KEPT;
+use occt_bop::ShapeKey;
 use kern_math::{Aabb3, Frame, Vec2, Vec3};
 use kern_script::kernel::KernelError;
 use occt_brepbuilder2::modifier::Copy;
@@ -17,7 +18,7 @@ use occt_geom::{ConicalSurface, CylindricalSurface, HSurface, SphericalSurface, 
 use occt_gp::{Ax3, Dir2d, Pnt2d, Trsf2d};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Builder, Edge, Face, IndexedMapOfShape, Location, Orientation, Shape, ShapeEnum, Vertex, top_exp};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -28,7 +29,13 @@ fn give_up<T>(why: &str) -> Res<T> { Err(KernelError::failed(why)) }
 type Turned = (usize, bool);
 
 struct E { edge: Edge, /// Not a seam and not a point.
-    real: bool, tags: Tags }
+    real: bool, tags: Tags,
+    /// Also belongs to bodies made before, so it must not be changed.
+    old: bool,
+    /// A face beside it that takes no part.
+    far: Option<usize> }
+
+impl E { fn new(edge: Edge, real: bool, tags: Tags) -> Self { Self { edge, real, tags, old: false, far: None } } }
 
 struct F {
     face: Face,
@@ -43,12 +50,17 @@ struct F {
     dirty: bool,
 }
 
-struct Model { faces: Vec<Option<F>>, edges: Vec<E>, shells: usize, sheet: bool }
+struct Model { faces: Vec<Option<F>>, edges: Vec<E>, shells: usize, sheet: bool,
+    /// Only some faces of a body, see [`merge_near`]: those of the others that are needed as well.
+    want: Option<Vec<usize>>,
+    /// Corners where an edge has to end.
+    fixed: HashSet<ShapeKey> }
 
 impl Model {
-    fn new(b: &Body) -> Res<Self> {
+    /// `far`: only some faces of a body, with the faces beside them that take no part.
+    fn new(b: &Body, far: Option<&HashMap<ShapeKey, usize>>) -> Res<Self> {
         // Edges get new pcurves below, so work on a copy; curves and surfaces stay shared.
-        let shape = Copy::new(&b.shape, false).because(WHAT)?.shape().because(WHAT)?.clone();
+        let shape = if far.is_some() { b.shape.clone() } else { Copy::new(&b.shape, false).because(WHAT)?.shape().because(WHAT)?.clone() };
         let parts = Parts::of(&shape);
         if parts.faces.len() != b.parts.faces.len() || parts.edges.len() != b.parts.edges.len() { return give_up("the copy has other parts"); }
         let known = parts.edge_index();
@@ -56,7 +68,7 @@ impl Model {
         let mut edges: Vec<E> = vec![];
         let shells = all(&shape, ShapeEnum::Shell);
         let mut home = HashMap::new();
-        for (i, s) in shells.iter().enumerate() { for f in all(s, ShapeEnum::Face) { home.insert(occt_bop::ShapeKey(f), i); } }
+        for (i, s) in shells.iter().enumerate() { for f in all(s, ShapeEnum::Face) { home.insert(ShapeKey(f), i); } }
         let mut faces = vec![];
         for (i, f) in parts.faces.iter().enumerate() {
             let mut wires = vec![];
@@ -69,16 +81,30 @@ impl Model {
                     let k = map.add(&e) - 1;
                     if k == n {
                         let real = known.get(&e);
-                        edges.push(E { edge: Edge::from_shape_unchecked(e).oriented(Orientation::Forward), real: real.is_some(), tags: real.map(|r| b.edge_tags[r].clone()).unwrap_or_default() });
+                        let beside = far.and_then(|f| f.get(&ShapeKey(e.clone())).copied());
+                        edges.push(E { edge: Edge::from_shape_unchecked(e).oriented(Orientation::Forward), real: real.is_some(), tags: real.map(|r| b.edge_tags[r].clone()).unwrap_or_default(), old: far.is_some(), far: beside });
                     }
                     run.push((k, turned));
                 }
                 wires.push(run);
             }
-            let shell = home.get(&occt_bop::ShapeKey(f.as_shape().clone())).copied().unwrap_or(0);
+            let shell = home.get(&ShapeKey(f.as_shape().clone())).copied().unwrap_or(0);
             faces.push(Some(F { surf: Surf::of(f)?, face: f.oriented(Orientation::Forward), wires, turned: f.as_shape().orientation() == Orientation::Reversed, shell, tags: b.face_tags[i].clone(), fresh: None, dirty: false }));
         }
-        Ok(Self { faces, edges, shells: shells.len(), sheet: b.sheet })
+        Ok(Self { faces, edges, shells: shells.len(), sheet: b.sheet, want: far.map(|_| vec![]), fixed: HashSet::new() })
+    }
+
+    /// Makes sure that an edge may be changed.
+    fn own(&mut self, e: usize) -> Res<()> {
+        if !self.edges[e].old { return Ok(()); }
+        if let (Some(f), Some(want)) = (self.edges[e].far, &mut self.want) { want.push(f); return give_up("a face beside it takes no part"); }
+        let old = self.edges[e].edge.as_shape();
+        let new = old.empty_copied();
+        for v in children(old) { Builder.add(&new, &v).because(WHAT)?; }
+        self.edges[e].edge = Edge::from_shape_unchecked(new);
+        self.edges[e].old = false;
+        for f in self.faces.iter_mut().flatten() { if f.wires.iter().flatten().any(|(k, _)| *k == e) { f.dirty = true; } }
+        Ok(())
     }
 
     /// Faces and directions in which every edge is used.
@@ -92,6 +118,8 @@ impl Model {
         let (a, b) = top_exp::vertices(&self.edges[e].edge, false);
         if t { (b, a) } else { (a, b) }
     }
+
+    fn along(&self, e: usize, turned: bool) -> Edge { self.edges[e].edge.oriented(if turned { Orientation::Reversed } else { Orientation::Forward }) }
 
     fn face(&self, i: usize) -> Res<&F> { self.faces[i].as_ref().because("internal error: the face is gone") }
 }
@@ -291,6 +319,8 @@ impl Model {
     fn to_torus(&mut self, i: usize) -> Res<bool> {
         let f = self.face(i)?;
         let Some((at, major, minor, further)) = f.surf.ring() else { return Ok(false) };
+        for (e, _) in f.wires.iter().flatten().copied().collect::<Vec<_>>() { self.own(e)?; }
+        let f = self.face(i)?;
         let s = crate::grow::elementary(SurfKind::Torus { major, minor }, &at)?;
         let mut on: Vec<(usize, Vec<HCurve2d>, f64, f64)> = vec![];
         for (e, _) in f.wires.iter().flatten() {
@@ -329,10 +359,10 @@ impl Model {
         let mut half = self.poles(g, &shifts)?;
         for (e, t, i) in self.boundary(g, uses) {
             if bt::degenerated(&self.edges[e].edge) { continue; }
+            let f = self.face(i)?;
+            let (c, a, b, _) = bt::curve_on_surface(&self.along(e, t != f.turned), &f.face);
             // Seen from outside the material is on the left; a hollow face is seen from behind.
             let t = t != turned;
-            let f = self.face(i)?;
-            let (c, a, b, _) = bt::curve_on_surface(&self.edges[e].edge, &f.face);
             let c = shifts[&i].curve(&c.because("an edge has no place on its face")?)?;
             let n = if crate::geom::straight(&c) { 1 } else { 32 };
             let mut q: Vec<f64> = (0..=n).map(|k| a + (b - a) * k as f64 / n as f64).collect();
@@ -389,6 +419,7 @@ impl Model {
             wires.push(l);
         }
         wires.insert(0, std::mem::take(&mut order));
+        for h in wires.iter().flatten() { if h.curve.is_some() { self.own(h.e)?; } }
         // The parameters start at the outline's first point, or at the seam.
         let own = Common::of(&first_surf(self, g)?, start);
         let s = own.surface()?;
@@ -424,7 +455,7 @@ impl Model {
         let v = profile::vertex(common.o + common.x * (major + minor));
         let k = self.edges.len();
         for c in [profile::circle(common.o, common.z, common.x, major + minor)?, common.meridian(0.0, 0.0, TAU)?.1] {
-            self.edges.push(E { edge: profile::edge(c, &v, &v, 0.0, TAU)?, real: false, tags: vec![] });
+            self.edges.push(E::new(profile::edge(c, &v, &v, 0.0, TAU)?, false, vec![]));
         }
         let half = |e: usize, turned: bool, a: Vec2, b: Vec2| Half { e, turned, from: v.clone(), to: v.clone(), leaves: Vec2::ZERO, arrives: Vec2::ZERO, trail: vec![a * TAU, b * TAU], curve: None };
         let p = |x: f64, y: f64| Vec2::new(x, y);
@@ -459,7 +490,7 @@ impl Model {
             let back = turn < 0.0;
             let ends = [Vec2::new(0.0, y), Vec2::new(TAU, y)];
             let e = self.edges.len();
-            self.edges.push(E { edge, real: false, tags: vec![] });
+            self.edges.push(E::new(edge, false, vec![]));
             out.push(Half { e, turned: back, from: v.clone(), to: v, leaves: Vec2::ZERO, arrives: Vec2::ZERO, trail: if back { vec![ends[1], ends[0]] } else { ends.to_vec() }, curve: Some((c, 0.0, TAU)) });
         }
         Ok(out)
@@ -511,7 +542,7 @@ impl Model {
                     let (up, m) = common.meridian(u, v0, v1)?;
                     if up(0.0).dist(p) > 1e-6 || up((v1 - v0).abs()).dist(q) > 1e-6 { return give_up("the seam misses its ends"); }
                     let e = self.edges.len();
-                    self.edges.push(E { edge: profile::edge(m, &a, &b, 0.0, (v1 - v0).abs())?, real: false, tags: vec![] });
+                    self.edges.push(E::new(profile::edge(m, &a, &b, 0.0, (v1 - v0).abs())?, false, vec![]));
                     let half = |turned: bool| { let (from, to) = if turned { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) }; Half { e, turned, from, to, leaves: Vec2::ZERO, arrives: Vec2::ZERO, trail: if turned { vec![Vec2::new(u, v1), Vec2::new(u, v0)] } else { vec![Vec2::new(u + TAU, v0), Vec2::new(u + TAU, v1)] }, curve: None } };
                     let mut order = low;
                     order.push(half(false));
@@ -558,7 +589,8 @@ impl Model {
                 at[k - 1].push((i, t));
             }
         }
-        let sides = |i: usize| { let mut f: Vec<usize> = uses[i].iter().map(|u| u.0).collect(); f.sort(); f };
+        let mut want = vec![];
+        let sides = |i: usize| { let mut f: Vec<usize> = uses[i].iter().map(|u| u.0).chain(self.edges[i].far.map(|f| self.faces.len() + f)).collect(); f.sort(); f };
         let goes_on = |i: usize, j: usize| match (&kinds[i], &kinds[j]) {
             (Some(a), Some(b)) => match (a.kind, b.kind) {
                 (CurveKind::Line { d, .. }, CurveKind::Line { d: e, .. }) => d.cross(e).norm() < 1e-9,
@@ -573,17 +605,20 @@ impl Model {
             let [a, b] = v[..] else { continue };
             if a.0 == b.0 || !self.edges[a.0].real || !self.edges[b.0].real { continue; }
             let s = sides(a.0);
-            let two = if self.sheet { s.len() <= 2 } else { s.len() == 2 && s[0] != s[1] };
+            let two = if self.sheet && self.want.is_none() { s.len() <= 2 } else { s.len() == 2 && s[0] != s[1] };
             if !two || s != sides(b.0) || !goes_on(a.0, b.0) { continue; }
+            if !self.fixed.is_empty() && self.fixed.contains(&ShapeKey(self.ends(a).0.as_shape().clone())) { continue; }
             // Two lines may also turn back on each other.
             if let (Some(c), Some(d)) = (&kinds[a.0], &kinds[b.0]) && let (CurveKind::Line { d: u, .. }, CurveKind::Line { d: w, .. }) = (c.kind, d.kind) {
                 let (u, w) = (if a.1 { -u } else { u }, if b.1 { -w } else { w });
                 if u.dot(w) > 0.0 { continue; }
             }
+            if let Some(f) = self.edges[a.0].far { want.push(f); continue; }
             // Leaving along `a` backwards leads into `b`.
             next.insert((a.0, !a.1), b);
             next.insert((b.0, !b.1), a);
         }
+        if let Some(w) = &mut self.want { w.append(&mut want); }
         let mut done = vec![false; self.edges.len()];
         let mut changed = false;
         for i in 0..uses.len() {
@@ -622,7 +657,9 @@ impl Model {
             if matches!(face.surf.kind, SurfKind::Plane) { continue; }
             let (mut start, mut sum) = (None, Vec2::ZERO);
             for (e, t) in run {
-                let (c, x, y, _) = match &face.fresh { Some((s, _)) => bt::curve_on_surface_sl(&self.edges[*e].edge, Some(s), &Location::default()), None => bt::curve_on_surface(&self.edges[*e].edge, &face.face) };
+                // What was a seam once has two places on the face, one for each direction.
+                let edge = self.along(*e, uses[*e].iter().any(|u| *u == (f, true)));
+                let (c, x, y, _) = match &face.fresh { Some((s, _)) => bt::curve_on_surface_sl(&edge, Some(s), &Location::default()), None => bt::curve_on_surface(&edge, &face.face) };
                 let c = c.because("an edge has no place on its face")?;
                 let (p, q) = (at2(&c.d0(x).because(WHAT)?), at2(&c.d0(y).because(WHAT)?));
                 if !crate::geom::straight(&c) { return give_up("an edge is not straight on its face"); }
@@ -645,7 +682,7 @@ impl Model {
         }
         let k = self.edges.len();
         let tags = joined(run.iter().map(|r| &self.edges[r.0].tags));
-        self.edges.push(E { edge, real: true, tags });
+        self.edges.push(E::new(edge, true, tags));
         let along: HashMap<usize, bool> = run.iter().copied().collect();
         for f in uses[run[0].0].iter().map(|u| u.0) {
             let Some(f) = &mut self.faces[f] else { continue };
@@ -697,7 +734,7 @@ impl Model {
 }
 
 /// Whether touching faces lie in one surface, two edges continue each other, or a torus has another form.
-fn wanted(b: &Body) -> bool {
+pub fn wanted(b: &Body) -> bool {
     let Ok(surf) = b.parts.faces.iter().map(Surf::of).collect::<Res<Vec<_>>>() else { return false };
     if surf.iter().any(|s| s.ring().is_some()) { return true; }
     if b.parts.edges.iter().any(|e| matches!(&e.sides[..], [x, y] if x.face != y.face && surf[x.face].same(&surf[y.face]))) { return true; }
@@ -716,9 +753,9 @@ fn wanted(b: &Body) -> bool {
 
 /// Keeps the body as it is where merging is not possible or would change its shape.
 pub fn merge(b: Body) -> Body {
-    if !wanted(&b) { return b; }
+    if b.tidy() { return b; }
     let done = guard(WHAT, || {
-        let mut m = Model::new(&b)?;
+        let mut m = Model::new(&b, None)?;
         let mut changed = false;
         for i in 0..m.faces.len() { match m.to_torus(i) { Ok(c) => changed |= c, Err(e) => note("a round stays as it is", &e.message) } }
         let uses = m.uses();
@@ -735,4 +772,32 @@ pub fn merge(b: Body) -> Body {
         Ok(Some(n))
     });
     match done { Ok(Some(n)) => n, Ok(None) => b, Err(e) => { note("merge", &e.message); b } }
+}
+
+/// The same for some faces of a body. `far` are the edges where they meet others that take no part, and which faces those are.
+/// They must have been merged before. If some of them are needed after all, it tells which.
+/// An edge may not go on past the corners `fixed`.
+pub fn merge_near(b: &Body, far: &HashMap<ShapeKey, usize>, fixed: HashSet<ShapeKey>) -> Res<Result<Body, Vec<usize>>> {
+    let mut m = Model { fixed, ..Model::new(b, Some(far))? };
+    let mut changed = false;
+    for i in 0..m.faces.len() { match m.to_torus(i) { Ok(c) => changed |= c, Err(e) => note("a round stays as it is", &e.message) } }
+    let uses = m.uses();
+    for g in m.groups() {
+        let flat = matches!(m.face(g[0])?.surf.kind, SurfKind::Plane);
+        match if flat { m.merge_flat(&g, &uses) } else { m.merge_round(&g, &uses) } { Ok(()) => changed = true, Err(e) => note("faces stay apart", &e.message) }
+    }
+    changed |= m.merge_edges()?;
+    match m.want.take() { Some(w) if !w.is_empty() => return Ok(Err(w)), _ => {} }
+    if !changed { return Ok(Ok(b.clone())); }
+    let n = m.build()?;
+    let (x, y) = (b.mass()?, n.mass()?);
+    let size = b.bounds()?.size().norm();
+    if (x.area - y.area).abs() > 1e-9 * x.area || x.center.dist(y.center) > 1e-7 * size { note(WHAT, &(x, y)); return give_up("merging changed the shape"); }
+    // What the port keeps about edges between faces that go over into each other smoothly.
+    let old: HashSet<ShapeKey> = m.edges.iter().filter(|e| e.old).map(|e| ShapeKey(e.edge.as_shape().clone())).collect();
+    for e in &n.parts.edges {
+        let [x, y] = &e.sides[..] else { continue };
+        if !old.contains(&ShapeKey(e.edge.as_shape().clone())) { occt_brepbuilder2::brep_lib::encode_regularity_edge(&e.edge, &n.parts.faces[x.face], &n.parts.faces[y.face], 1e-6).because(WHAT)?; }
+    }
+    Ok(Ok(n))
 }
