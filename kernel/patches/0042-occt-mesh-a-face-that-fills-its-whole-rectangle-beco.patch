@@ -1,4 +1,4 @@
-From 66a6adb04de2fb5906b9ba390020ca800ef3d7ce Mon Sep 17 00:00:00 2001
+From 6b94f77379a9b9403b4c6555a0e1475653561c85 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 31 Dec 2026 20:22:48 +0000
 Subject: [PATCH] occt-mesh: a face that fills its whole rectangle becomes a
@@ -7,10 +7,11 @@ Subject: [PATCH] occt-mesh: a face that fills its whole rectangle becomes a
 Sweeps, springs, pipes and lofts. Long thin triangles were halved again and again: 327,000 of them in 2.5 s for a spring
 with a wire of 1 mm, and a minute for one of 0.01 mm. The bounds of distance and angle are the same.
 ---
- crates/occt-mesh/src/face_discret.rs |  33 +++
- crates/occt-mesh/src/grid.rs         | 402 +++++++++++++++++++++++++++
- crates/occt-mesh/src/lib.rs          |   1 +
- 3 files changed, 436 insertions(+)
+ crates/occt-mesh/src/face_discret.rs   |  33 ++
+ crates/occt-mesh/src/grid.rs           | 402 +++++++++++++++++++++++++
+ crates/occt-mesh/src/lib.rs            |   1 +
+ crates/occt-mesh/src/range_splitter.rs |  30 +-
+ 4 files changed, 464 insertions(+), 2 deletions(-)
  create mode 100644 crates/occt-mesh/src/grid.rs
 
 diff --git a/crates/occt-mesh/src/face_discret.rs b/crates/occt-mesh/src/face_discret.rs
@@ -484,6 +485,54 @@ index 4d9e82d..f77285d 100644
  pub mod incremental_mesh;
  pub mod mesh_tool;
  pub mod model_builder;
+diff --git a/crates/occt-mesh/src/range_splitter.rs b/crates/occt-mesh/src/range_splitter.rs
+index cff2cb3..0826272 100644
+--- a/crates/occt-mesh/src/range_splitter.rs
++++ b/crates/occt-mesh/src/range_splitter.rs
+@@ -163,8 +163,8 @@ impl RangeSplitter {
+             self.is_valid = false;
+             return;
+         }
+-        let len_u = self.compute_length_u();
+-        let len_v = self.compute_length_v();
++        let len_u = self.compute_length_u().max(self.winding(true));
++        let len_v = self.compute_length_v().max(self.winding(false));
+         self.is_valid = len_u > precision::p_confusion() && len_v > precision::p_confusion();
+         if self.is_valid {
+             self.compute_tolerance();
+@@ -225,6 +225,32 @@ impl RangeSplitter {
+         self.delta.1 = diff_v / if len_v < self.tolerance.1 { 1.0 } else { len_v };
+     }
+ 
++    /// How long a surface is that winds around more than once, such as the flank of a thread. The 20 steps of
++    /// `compute_length_u` and `compute_length_v` jump from turn to turn there, and the triangles then join one turn to another.
++    /// 0 for all others.
++    fn winding(&self, along_u: bool) -> f64 {
++        if self.kind != SplitterKind::Nurbs {
++            return 0.0;
++        }
++        let parts = if along_u { self.surface.u_intervals(GeomAbsShape::CN) } else { self.surface.v_intervals(GeomAbsShape::CN) };
++        let ((from, to), (a, b)) = if along_u { (self.range_u, self.range_v) } else { (self.range_v, self.range_u) };
++        let steps = 4 * parts.map_or(0, |l| l.iter().filter(|k| **k > from && **k < to).count()).min(5000);
++        if steps <= 20 {
++            return 0.0;
++        }
++        let across = (a + b) / 2.0;
++        let way = |n: usize| {
++            let at = |i: usize| {
++                let x = from + (to - from) * i as f64 / n as f64;
++                if along_u { self.surface.d0(x, across) } else { self.surface.d0(across, x) }
++            };
++            let l: Vec<Pnt> = (0..=n).filter_map(|i| at(i).ok()).collect();
++            l.windows(2).map(|w| w[0].distance(&w[1])).sum::<f64>()
++        };
++        let long = way(steps);
++        if long > 1.5 * way(20) { long } else { 0.0 }
++    }
++
+     fn compute_length_u(&self) -> f64 {
+         let mut longu = 0.0;
+         let du = 0.05 * (self.range_u.1 - self.range_u.0);
 -- 
 2.43.0
 
