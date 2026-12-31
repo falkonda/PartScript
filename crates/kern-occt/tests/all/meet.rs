@@ -1,0 +1,85 @@
+//! Lines where faces meet others.
+use crate::common::bodies;
+use kern_math::{Frame, Vec3};
+use kern_occt::{Body, Occt, meet};
+use kern_script::Kernel;
+use kern_script::kernel::{By, Path, Seg3};
+
+fn body(src: &str) -> Body { bodies(&format!("b={src}"), "b").remove(0) }
+/// Those of its faces whose middle passes.
+fn faces(b: &Body, f: impl Fn(&kern_script::kernel::FaceInfo) -> bool) -> Vec<usize> { Occt.faces(b).unwrap().iter().enumerate().filter(|x| f(x.1)).map(|x| x.0).collect() }
+fn every(b: &Body) -> Vec<usize> { faces(b, |_| true) }
+fn round(b: &Body) -> Vec<usize> { faces(b, |f| !matches!(f.kind, kern_script::kernel::FaceKind::Flat { .. })) }
+fn places(p: &Path) -> Vec<Vec3> {
+    p.segs.iter().flat_map(|s| match s { Seg3::Line { a, b } => vec![*a, *b], Seg3::Arc { a, mid, b } => vec![*a, *mid, *b], Seg3::Nurbs(c) => { assert_eq!(c.wrong(), None); c.points(20) } _ => panic!("{s:?}") }).collect()
+}
+fn closed(p: &Path) -> bool { let l = places(p); l[0].dist(l[l.len() - 1]) < 1e-9 }
+/// Each piece begins where the one before ends.
+#[track_caller]
+fn whole(p: &Path) { for w in p.segs.windows(2) { let (a, b) = (places(&Path { segs: vec![w[0].clone()] }), places(&Path { segs: vec![w[1].clone()] })); assert!(a[a.len() - 1].dist(b[0]) < 1e-9, "{w:?}"); } }
+#[track_caller]
+fn lies(l: &[Path], off: impl Fn(Vec3) -> f64) { for p in l { whole(p); for q in places(p) { let d = off(q); assert!(d.abs() < 2e-7, "{d} at {q:?}"); } } }
+
+#[test]
+fn round_pipes_go_through_each_other() {
+    let (a, b) = (body("cylinder(10,60,center=True)"), body("cylinder(7,60,center=True).rotate(X,90)"));
+    let l = meet(&[By::Faces(&a, &round(&a))], &[By::Faces(&b, &round(&b))]).unwrap();
+    assert_eq!(l.len(), 2);
+    lies(&l, |p| (p.x.hypot(p.y) - 10.0).abs().max((p.x.hypot(p.z) - 7.0).abs()));
+    assert!(l.iter().all(closed));
+    // few pieces with few poles, and not a great many short ones
+    for p in &l { let n: usize = p.segs.iter().map(|s| if let Seg3::Nurbs(c) = s { c.poles.len() } else { 0 }).sum(); assert!(p.segs.len() <= 4 && n < 200, "{} {n}", p.segs.len()); }
+}
+
+#[test]
+fn planes_cut_exact_lines_and_circles() {
+    let b = body("cylinder(10,40)");
+    let at = |z: f64, n: Vec3| By::Plane(Frame::from_z(Vec3::new(0.0, 0.0, z), n).unwrap());
+    let l = meet(&[By::Faces(&b, &round(&b))], &[at(15.0, Vec3::Z)]).unwrap();
+    assert!(l.len() == 1 && closed(&l[0]) && l[0].segs.iter().all(|s| matches!(s, Seg3::Arc { .. })), "{l:?}");
+    // leaning it is an ellipse, all around the box four lines with corners
+    let l = meet(&[By::Faces(&b, &round(&b))], &[at(20.0, Vec3::new(0.0, 1.0, 1.0))]).unwrap();
+    assert!(l.len() == 1 && closed(&l[0]));
+    lies(&l, |p| (p.x.hypot(p.y) - 10.0).abs().max((p.y + p.z - 20.0).abs()));
+    let b = body("box(40,30,10)");
+    let l = meet(&[By::Faces(&b, &every(&b))], &[at(5.0, Vec3::Z)]).unwrap();
+    assert!(l.len() == 1 && l[0].segs.len() == 4 && closed(&l[0]), "{l:?}");
+    // two faces of one body meet in the edge between them
+    let (top, front) = (faces(&b, |f| f.mid.z > 9.9), faces(&b, |f| f.mid.y < -14.9));
+    let l = meet(&[By::Faces(&b, &top)], &[By::Faces(&b, &front)]).unwrap();
+    assert!(matches!(&l[0].segs[..], [Seg3::Line { a, b }] if (a.dist(*b) - 40.0).abs() < 1e-9 && (a.y + 15.0).abs() < 1e-9 && (a.z - 10.0).abs() < 1e-9), "{l:?}");
+}
+
+#[test]
+fn balls_cones_rings_and_free_faces() {
+    let ball = body("sphere(12)");
+    let cone = body("cone(9,3,40,center=True).move(4,2,0)");
+    let l = meet(&[By::Faces(&ball, &round(&ball))], &[By::Faces(&cone, &round(&cone))]).unwrap();
+    assert_eq!(l.len(), 2);
+    let k = 40f64.hypot(6.0);
+    lies(&l, |p| (p.norm() - 12.0).abs().max((((p.x - 4.0).hypot(p.y - 2.0) - 6.0) * 40.0 / k + p.z * 6.0 / k).abs()));
+    let ring = body("torus(20,5)");
+    // where both only touch at one place the line runs through it like an eight
+    let pipe = body("cylinder(4,60,center=True).move(21,0,0)");
+    let l = meet(&[By::Faces(&ring, &round(&ring))], &[By::Faces(&pipe, &round(&pipe))]).unwrap();
+    assert!(l.len() == 1 && closed(&l[0]), "{}", l.len());
+    let pipe = body("cylinder(3,60,center=True).move(21,0,0)");
+    let l = meet(&[By::Faces(&ring, &round(&ring))], &[By::Faces(&pipe, &round(&pipe))]).unwrap();
+    assert!(l.len() == 2 && l.iter().all(closed));
+    lies(&l, |p| ((p.x.hypot(p.y) - 20.0).hypot(p.z) - 5.0).abs().max(((p.x - 21.0).hypot(p.y) - 3.0).abs()));
+    // two walls over free lines, square to each other: the curve whose views these are
+    let a = body("path([0,0],spline([10,8],[20,-3],[30,5])).extrude(40)");
+    let b = body("path([0,2],spline([12,15],[22,9],[30,30])).extrude(-40).rotate(X,90).move(0,-20,0)");
+    let l = meet(&[By::Faces(&a, &every(&a))], &[By::Faces(&b, &every(&b))]).unwrap();
+    assert_eq!(l.len(), 1);
+    whole(&l[0]);
+}
+
+#[test]
+fn what_does_not_meet_is_said() {
+    let (a, b) = (body("box(10,10,10)"), body("sphere(3).move(50,0,0)"));
+    let e = meet(&[By::Faces(&a, &every(&a))], &[By::Faces(&b, &every(&b))]).unwrap_err();
+    assert!(e.message.contains("do not meet"), "{e:?}");
+    let p = |z: f64| By::Plane(Frame::from_z(Vec3::new(0.0, 0.0, z), Vec3::Z).unwrap());
+    assert!(meet(&[p(0.0)], &[p(1.0)]).unwrap_err().message.contains("without an end"));
+}

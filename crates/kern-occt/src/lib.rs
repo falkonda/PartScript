@@ -16,6 +16,7 @@ mod heal;
 mod make;
 mod merge;
 mod measure;
+mod meet;
 mod miss;
 mod patch;
 mod plate;
@@ -34,6 +35,7 @@ mod tilt;
 
 pub use ask::inside;
 pub use body::Body;
+pub use meet::meet;
 pub use profile::through;
 pub use swell::{Course, Stand, courses};
 

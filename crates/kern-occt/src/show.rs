@@ -293,7 +293,9 @@ pub enum Way {
 }
 /// The exact form of an edge. What has none, like a line at a distance from a free curve, comes as a spline that stays within `tol`.
 pub fn way(b: &Body, edge: usize, tol: f64) -> Option<Way> {
-    let c = Curve::of(&b.parts.edges.get(edge)?.edge)?;
+    form(&Curve::of(&b.parts.edges.get(edge)?.edge)?, tol)
+}
+pub(crate) fn form(c: &Curve, tol: f64) -> Option<Way> {
     let round = |o: Vec3, p: Vec3, q: Vec3| { let (s, k) = c.a.sin_cos(); Way::Round { c: o, u: p * k + q * s, v: q * k - p * s, sweep: (c.b - c.a).min(std::f64::consts::TAU) } };
     Some(match c.kind {
         CurveKind::Line { .. } => Way::Straight { a: c.d0(c.a), b: c.d0(c.b) },
