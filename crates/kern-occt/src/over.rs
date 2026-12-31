@@ -361,7 +361,37 @@ fn joined(b: &Body, x: usize, y: usize, concave: bool) -> Res<bool> {
 }
 
 /// What of some bodies lies on the side of a face where the strip stays, and what lies beyond it, with the face as wide as it takes.
+/// All that lies outside of a rounded corner of the body, where the faces beside it go on smoothly. The cylinder as a whole
+/// would cut away far more than the corner does.
+fn corner(cx: &Ctx, b: &Body, face: usize, reach: &Aabb3) -> Res<Option<Body>> {
+    let skin = Skin::of(&b.face(face)?.oriented(Orientation::Forward))?;
+    let SurfKind::Cylinder { r } = skin.surf.kind else { return Ok(None) };
+    let [u0, u1, v0, v1] = skin.uv();
+    if u1 - u0 > 0.45 * TAU || !b.edges()?.iter().any(|e| e.bend == Bend::Smooth && e.faces.contains(&face)) { return Ok(None); }
+    let (p, q, m) = (skin.surf.d0(u0, v0), skin.surf.d0(u1, v0), skin.surf.d0(0.5 * (u0 + u1), v0));
+    let up = (skin.surf.d0(u0, v1) - p).normalized().because(WHAT)?;
+    let far = reach.size().norm() + 2.0 * r;
+    // the middle of the circle: the chord, and its height over the arc
+    let half = 0.5 * (u1 - u0);
+    let out = (m - (p + q) * 0.5).normalized().because(WHAT)?;
+    let c = m - out * r;
+    // the body has to be inside
+    let n = skin.surf.normal(0.5 * (u0 + u1), v0).because(WHAT)? * if b.face(face)?.as_shape().orientation() == Orientation::Reversed { -1.0 } else { 1.0 };
+    if n.dot(out) < 0.0 { return Ok(None); }
+    let f = Frame::new(c + up * ((reach.center() - c).dot(up) - far), up, out).because(WHAT)?;
+    let at = |a: f64, l: f64| Vec2::new(a.cos(), a.sin()) * l;
+    let (s, e, x) = (at(-half, r), at(half, r), (r + far) / half.cos());
+    let outer = vec![Seg2::Arc { a: s, b: e, center: Vec2::ZERO, ccw: true }, Seg2::Line { a: e, b: at(half, r + far) }, Seg2::Line { a: at(half, r + far), b: at(0.0, x) }, Seg2::Line { a: at(0.0, x), b: at(-half, r + far) }, Seg2::Line { a: at(-half, r + far), b: s }];
+    let outer = outer.into_iter().rev().map(|s| match s { Seg2::Arc { a, b, center, ccw } => Seg2::Arc { a: b, b: a, center, ccw: !ccw }, Seg2::Line { a, b } => Seg2::Line { a: b, b: a }, s => s }).collect();
+    make::extrude(cx, &Profile { frame: f, outer, holes: vec![] }, up * (2.0 * far)).map(Some)
+}
+
 fn parted(cx: &Ctx, b: &Body, face: usize, parts: &[Body], reach: &Aabb3, concave: bool) -> Res<(Vec<Body>, Vec<Body>)> {
+    if concave && !parts.is_empty() { if let Some(t) = corner(cx, b, face, reach)? {
+        let (mut keep, mut gone) = (vec![], vec![]);
+        for x in parts { keep.extend(boolean(cx, BoolOp::Difference, &[x], &[&t])?); gone.extend(boolean(cx, BoolOp::Intersection, &[x], &[&t])?); }
+        return Ok((keep, gone));
+    } }
     let f = b.face(face)?;
     let turned = f.as_shape().orientation() == Orientation::Reversed;
     let mut why = "it cannot go on".to_string();
@@ -525,6 +555,10 @@ fn tool(cx: &Ctx, b: &Body, r: &Run) -> Res<(Vec<Body>, Body, Surf)> {
             }
             j += 1;
         }
+        // where the face beside the edge goes on around the end of the other one, the strip ends flush with it
+        let mut around = false;
+        for (i, e) in info.iter().enumerate() { if e.faces.contains(&row[0][0]) && e.faces.iter().any(|f| ours(*f)) && e.bend == if r.concave { Bend::Concave } else { Bend::Convex } { let v = ends(b, i)?; around |= v.iter().any(|v| r.ends.iter().any(|w| is(v, w))); } }
+        if around { row.truncate(1); }
         rows.push(row);
     }
     let mut parts = vec![whole.clone()];
@@ -532,7 +566,10 @@ fn tool(cx: &Ctx, b: &Body, r: &Run) -> Res<(Vec<Body>, Body, Surf)> {
         let (mut kept, mut left) = (vec![], parts);
         for l in &g {
             let (mut now, mut gone) = (left, vec![]);
-            for i in l { let (keep, rest) = parted(cx, b, *i, &now, &reach, r.concave)?; note("over", &format!("face {i} of {g:?}: {} stay, {} go", say(&keep), say(&rest))); now = keep; gone.extend(rest); }
+            // rounded corners first, before the flat faces that touch them cut there
+            let (mut l, flat): (Vec<usize>, Vec<usize>) = l.iter().partition(|i| b.face(**i).and_then(|f| Surf::of(f)).is_ok_and(|s| matches!(s.kind, SurfKind::Cylinder { .. })));
+            l.extend(flat);
+            for i in &l { let (keep, rest) = parted(cx, b, *i, &now, &reach, r.concave)?; note("over", &format!("face {i} of {g:?}: {} stay, {} go", say(&keep), say(&rest))); now = keep; gone.extend(rest); }
             kept.extend(now);
             left = gone;
         }
