@@ -90,6 +90,25 @@ fn pieces_can_be_used() {
 }
 
 #[test]
+fn each_side_of_a_line_is_known() {
+    let l = bodies("b=box(40,30,10)\nb=b.score(circle(5).at(3,0),top)\nb=b.score(Z,front,pos=4)", "b");
+    let (b, all) = (&l[0], kern_occt::show::borders(&l[0]));
+    assert_eq!(all.len(), 2);
+    let f = Occt.faces(b).unwrap();
+    for q in &all {
+        for (i, d) in q.sides {
+            let round = q.at.z > 9.0;
+            let (to, into) = if round { (kern_math::Vec3::new(3.0, 0.0, 10.0), f[i].area < 100.0) } else { (f[i].mid, true) };
+            assert_eq!((to - q.at).dot(d) > 0.0, into, "{q:?}");
+            assert!(if round { d.z.abs() < 1e-9 } else { d.z.abs() > 0.999 }, "{q:?}");
+        }
+    }
+    let n = kern_occt::show::called(b, &[(all[0].sides[0].0, 77)]);
+    assert_eq!(kern_occt::show::lies(&n).unwrap()[all[0].sides[0].0].from[0], 77);
+    assert_eq!(kern_occt::show::borders(&n).len(), 2);
+}
+
+#[test]
 fn what_cannot_be() {
     bad("b=box(40,30,10)\nb=b.score(circle(5).at(100,0),top)", "does not go through");
     bad("b=box(40,30,10)\nb=b.score(Z,top,pos=5)", "does not go through");
