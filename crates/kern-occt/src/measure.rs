@@ -639,6 +639,22 @@ fn bend(e: &crate::body::RealEdge, c: &Curve, skins: &[Skin]) -> Bend {
     if most.abs() < limit { Bend::Smooth } else if most < 0.0 { Bend::Convex } else { Bend::Concave }
 }
 
+/// By how much the two faces of an edge turn there, from no corner at all (0) to a knife (pi), at nine places along it. An edge that sticks
+/// out and one that goes in count the same. Nothing for the rim of a surface.
+pub fn turns(body: &Body, edge: usize) -> Option<Vec<f64>> {
+    let e = body.parts.edges.get(edge)?;
+    let [s, r] = &e.sides[..] else { return None };
+    let (c, a, b) = (Curve::of(&e.edge)?, Skin::of(&body.parts.faces[s.face]).ok()?, Skin::of(&body.parts.faces[r.face]).ok()?);
+    let all: Vec<f64> = (0..9).filter_map(|i| {
+        // not at its ends, where a cone can have its tip
+        let t = c.a + (c.b - c.a) * (0.02 + 0.12 * i as f64);
+        let normal = |k: &Skin, s: &Side| { let q = k.uv_at(&e.edge, s.reversed, t)?; k.normal(q.x, q.y) };
+        let (n, m) = (normal(&a, s)?, normal(&b, r)?);
+        Some(n.cross(m).norm().atan2(n.dot(m)))
+    }).collect();
+    (!all.is_empty()).then_some(all)
+}
+
 /// Which edges are smooth, without measuring anything else.
 pub fn smooth(body: &Body) -> Res<Vec<bool>> {
     if let Some(i) = body.known() { return Ok(i.edges.iter().map(|e| e.bend == Bend::Smooth).collect()); }
