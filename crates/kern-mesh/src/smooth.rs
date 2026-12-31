@@ -10,8 +10,9 @@ pub struct Smoothed { pub mesh: Mesh, pub off: Off }
 
 /// `much` from 0 to 1. Edges that turn by more than `keep` (in radians) stay, and nothing moves farther than `most`.
 ///
-/// After Taubin, "A signal processing approach to fair surface design" (1995): a step inward and a slightly longer one outward, so that it does not
-/// get smaller each time. A neighbour counts as much as the triangles between are wide, so uneven triangles do not slide along the skin.
+/// After Taubin, "A signal processing approach to fair surface design" (1995): a step inward and one outward, so that it does not get smaller each
+/// time. Both are the same length here: with a longer one outward, as he has it, a round shape grows by more than its noise. A neighbour counts as
+/// much as the triangles between are wide, so uneven triangles do not slide along the skin.
 pub fn smooth(m: &Mesh, much: f64, keep: f64, most: f64, stop: Stop<'_>) -> Res<Smoothed> {
     let start = m.joined();
     if start.is_empty() { return Err(No::why("There are no triangles in it")); }
@@ -36,7 +37,7 @@ pub fn smooth(m: &Mesh, much: f64, keep: f64, most: f64, stop: Stop<'_>) -> Res<
     let around: Vec<Vec<u32>> = { let mut v = vec![vec![]; n]; for (t, f) in start.t.iter().enumerate() { for c in f { v[*c as usize].push(t as u32); } } v };
     for pass in 0..passes {
         go(stop)?;
-        for k in [0.5, -0.526] {
+        for k in [0.6, -0.6] {
             let now = Mesh { p, t: vec![] };
             p = (0..n).into_par_iter().map(|i| {
                 let o = now.p[i];
