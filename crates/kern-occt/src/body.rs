@@ -1,12 +1,13 @@
 //! A solid or flat sheet with the features its faces and edges came from.
 use crate::fail::{Explain, Res};
 use crate::measure::{Info, Weight, measure, weigh};
+use crate::worked::Worked;
 use kern_math::{Aabb3, Transform, Vec3};
 use kern_script::kernel::{EdgeInfo, FaceInfo, KernelError, Mass};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Builder, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
 
 /// Features that own a face or edge, the first one first; more than one where touching faces
 /// in one plane or cylinder became one.
@@ -127,10 +128,10 @@ pub struct Inner {
     id: u64,
     /// The same shape in another place, which knows its sizes already, and the way from there.
     kin: Option<(Body, Transform)>,
-    info: OnceLock<Res<Info>>,
-    weight: OnceLock<Res<Weight>>,
-    reach: OnceLock<Aabb3>,
-    pub lies: OnceLock<Res<Vec<crate::show::Lie>>>,
+    info: Worked<Res<Info>>,
+    weight: Worked<Res<Weight>>,
+    reach: Worked<Aabb3>,
+    pub lies: Worked<Res<Vec<crate::show::Lie>>>,
 }
 
 /// One connected solid or sheet.
@@ -147,7 +148,7 @@ impl Body {
         debug_assert!(parts.faces.len() == face_tags.len() && parts.edges.len() == edge_tags.len());
         let sheet = shape.shape_type() != ShapeEnum::Solid;
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self(Arc::new(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, face_tags, edge_tags, kin: None, info: OnceLock::new(), weight: OnceLock::new(), reach: OnceLock::new(), lies: OnceLock::new() }))
+        Self(Arc::new(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, face_tags, edge_tags, kin: None, info: Worked::new(), weight: Worked::new(), reach: Worked::new(), lies: Worked::new() }))
     }
 
     /// Everything in it belongs to one feature.
@@ -171,7 +172,7 @@ impl Body {
     pub fn id(&self) -> u64 { self.0.id }
 
     pub fn info(&self) -> Res<&Info> {
-        self.info.get_or_init(|| {
+        self.info.get_or(|| {
             // (a box that is turned some other way is no longer tight)
             if let Some((k, t)) = self.kin() && square(t) && let Ok(i) = k.info() { return Ok(i.moved(t, self)); }
             measure(self, &self.weight)
@@ -181,7 +182,7 @@ impl Body {
     pub fn known(&self) -> Option<&Info> { self.info.get()?.as_ref().ok() }
     /// A box about as large as the body, always the same one for it. It comes much sooner than [`Body::bounds`].
     pub fn reach(&self) -> Aabb3 {
-        match self.kin() { Some((k, t)) => moved_box(k.reach(), t), None => *self.reach.get_or_init(|| crate::measure::rough_box(self)) }
+        match self.kin() { Some((k, t)) => moved_box(k.reach(), t), None => *self.reach.get_or(|| crate::measure::rough_box(self)) }
     }
     pub fn faces(&self) -> Res<&[FaceInfo]> { Ok(&self.info()?.faces) }
     pub fn edges(&self) -> Res<&[EdgeInfo]> { Ok(&self.info()?.edges) }
@@ -189,7 +190,7 @@ impl Body {
     pub fn mass(&self) -> Res<Mass> {
         if let Some(i) = self.known() { return Ok(i.mass); }
         if let Some((k, t)) = self.kin() { let m = k.mass()?; return Ok(Mass { center: t.point(m.center), ..m }); }
-        self.weight.get_or_init(|| weigh(self)).as_ref().map(|w| w.mass).map_err(KernelError::clone)
+        self.weight.get_or(|| weigh(self)).as_ref().map(|w| w.mass).map_err(KernelError::clone)
     }
     /// Whether [`Body::mass`] answers at once. For free-form faces it may take seconds.
     pub fn is_weighed(&self) -> bool { self.info.get().is_some() || self.weight.get().is_some() || self.kin().is_some_and(|k| k.0.is_weighed()) }

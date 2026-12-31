@@ -101,7 +101,7 @@ pub struct Lie {
 
 /// In the order of [`Body::faces`]. Worked out once for each body.
 pub fn lies(b: &Body) -> Res<&[Lie]> {
-    b.lies.get_or_init(|| guard("the faces cannot be told apart", || {
+    b.lies.get_or(|| guard("the faces cannot be told apart", || {
         if let Some((k, t)) = b.kin() {
             return Ok(lies(k)?.iter().zip(&b.face_tags).map(|(l, from)| Lie { sits: l.sits.moved(t), hollow: l.hollow, rim: l.rim.iter().map(|p| t.point(*p)).collect(), from: from.clone() }).collect());
         }
