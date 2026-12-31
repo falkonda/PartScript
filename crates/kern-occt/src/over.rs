@@ -236,11 +236,11 @@ fn falls(b: &Body, edge: usize, from: usize, to: usize, inwards: bool) -> Res<bo
     let c = Curve::of(b.edge(edge)?).because(WHAT)?;
     let (p, way) = c.d1(0.5 * (c.a + c.b));
     let f = b.face(from)?;
-    let (s, o) = (Surf::of(f)?, Skin::of(b.face(to)?)?);
-    let normal = |p: Vec3| -> Option<(Vec3, Vec3)> { let q = place(&s, p, Vec2::ZERO); Some((s.d0(q.x, q.y), s.normal(q.x, q.y)? * if f.as_shape().orientation() == Orientation::Reversed { -1.0 } else { 1.0 })) };
+    let (s, o) = (Skin::of(f)?, Skin::of(b.face(to)?)?);
+    let normal = |p: Vec3| -> Option<(Vec3, Vec3)> { let q = s.foot(p); Some((s.surf.d0(q.x, q.y), s.normal(q.x, q.y)?)) };
     let aside = way.cross(normal(p).because(WHAT)?.1).normalized().because(WHAT)?;
     for h in [0.01, 0.001] { for d in [aside * h, aside * -h] {
-        let q = place(&o.surf, p + d, Vec2::ZERO);
+        let q = o.foot(p + d);
         if !o.holds(q) { continue; }
         let m = o.surf.d0(q.x, q.y);
         let (foot, n) = normal(m).because(WHAT)?;
@@ -255,7 +255,7 @@ struct Seat { skin: Skin, class: FaceClassifier }
 impl Seat {
     fn of(f: &Face) -> Res<Self> { Ok(Self { skin: Skin::of(f)?, class: FaceClassifier::new() }) }
     fn holds(&mut self, q: Vec3) -> bool {
-        let uv = place(&self.skin.surf, q, Vec2::ZERO);
+        let uv = self.skin.foot(q);
         self.skin.surf.d0(uv.x, uv.y).dist(q) < 1e-4 && self.skin.holds_by(uv, 1e-9, &mut self.class)
     }
 }
@@ -276,11 +276,10 @@ fn sides(b: &Body, r: &Run) -> Res<(Vec2, [Side; 2])> {
     let mut side = [None; 2];
     for k in 0..2 {
         let face = b.face(r.faces[k][0])?;
-        let s = Surf::of(face)?;
-        let q = place(&s, here, Vec2::ZERO);
-        let n = s.normal(q.x, q.y).because(WHAT)?;
-        let n = f.dir_to_local(if face.as_shape().orientation() == Orientation::Reversed { -n } else { n });
-        side[k] = Trace::of(&s, &r.line, &f, Vec2::new(n.x, n.y).normalized().because(WHAT)?);
+        let s = Skin::of(face)?;
+        let q = s.foot(here);
+        let n = f.dir_to_local(s.normal(q.x, q.y).because(WHAT)?);
+        side[k] = Trace::of(&s.surf, &r.line, &f, Vec2::new(n.x, n.y).normalized().because(WHAT)?);
     }
     let [Some(s0), Some(s1)] = side else { return no("the strip is no part of a cylinder or a ring") };
     let (s, sign) = ([s0, s1], if r.concave { 1.0 } else { -1.0 });

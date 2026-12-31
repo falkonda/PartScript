@@ -138,3 +138,20 @@ fn a_surface_splits() {
     is("box(20,20,20).split(box(40,40,40).at(0,0,8).faces(bottom))[1]", 400.0 * 8.0);
     assert!((area("circle(10).surface().split(path([0,-20],[0,20]).extrude(5,center=True))[0]") - 50.0 * PI).abs() < 1e-6);
 }
+
+/// A wall made of several free faces cuts: each of its faces has to be asked where it is met, or some seem to look the other way.
+#[test]
+fn a_closed_wall_of_free_curves_cuts() {
+    let ring = "path([58,0,-9],spline([44,26,-9],[8,30,-9],[-34,27,-9],[-54,0,-9]),spline([-34,-27,-9],[8,-30,-9],[44,-26,-9],[58,0,-9]))";
+    let ways = [("", 1.0), (".rotate(Z,77)", 1.0), (".rotate(Z,200).scale(0.3)", 0.09), (".mirror(X)", 1.0)];
+    let want = Occt.mass(&bodies(&format!("s={ring}.extrude([0,0,1])\nb=patch(s.edges(bottom))"), "b")[0]).unwrap().area;
+    for (turn, k) in ways {
+        for (what, plate) in [("flat", "rect(400,300).surface()"), ("curved", "path([-200,0,0],spline([-60,0,14],[60,0,2],[200,0,9])).extrude([0,300,0],center=True)")] {
+            let v = bodies(&format!("w={ring}.extrude([0,0,60]){turn}\nx,y={plate}.split(w)\nb=[x,y]"), "b");
+            let mut a: Vec<f64> = v.iter().map(|b| Occt.mass(b).unwrap().area).collect();
+            a.sort_by(f64::total_cmp);
+            assert_eq!(a.len(), 2, "{what} {turn}");
+            if what == "flat" { assert!((a[0] - want * k).abs() < 1e-6 * want * k && (a[0] + a[1] - 120000.0).abs() < 1e-3, "{turn}: {a:?} instead of {}", want * k); } else { assert!(a[0] > want * k && a[0] < 1.1 * want * k, "{turn}: {a:?}"); }
+        }
+    }
+}
