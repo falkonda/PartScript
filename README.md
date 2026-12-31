@@ -112,8 +112,7 @@ and what went wrong in the others.
 You start with boxes, cylinders, cones, balls and rings, or with 2D outlines of lines, arcs and splines
 that you extrude (also twisted), turn, sweep or loft. You need not work out the corners: draw an outline roughly in a
 [sketch](docs/LANGUAGE.md#sketches-that-solve-themselves), say what is level, what touches what and how long it is, and it
-solves itself. If something is still open or two rules contradict each other, it says so and names the lines. (Sketches are not in the
-download 0.2.0 yet. [Build it yourself](#build-it-yourself) to have them now.) You can join and cut them, add rounds, chamfers, shells and drafts,
+solves itself. If something is still open or two rules contradict each other, it says so and names the lines. You can join and cut them, add rounds, chamfers, shells and drafts,
 repeat them in patterns, and drill holes that fit a screw and its head. Threads, screws and nuts from
 M1.6 to M24 and gears, also with profile shift, are ready-made, and text comes in any TrueType font. You pick edges and faces by
 words such as `top`, `outer` or `concave`, cut a part in two with `split`, and put parts together by
