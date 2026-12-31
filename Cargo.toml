@@ -26,6 +26,7 @@ occt-fillet = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace7
 occt-geom = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace75842f5acea5ee09ae27833c7d2ebf47e5a0" }
 occt-gp = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace75842f5acea5ee09ae27833c7d2ebf47e5a0" }
 occt-gprop = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace75842f5acea5ee09ae27833c7d2ebf47e5a0" }
+occt-inttools = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace75842f5acea5ee09ae27833c7d2ebf47e5a0" }
 occt-io = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace75842f5acea5ee09ae27833c7d2ebf47e5a0" }
 occt-mesh = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace75842f5acea5ee09ae27833c7d2ebf47e5a0" }
 occt-offset = { git = "https://github.com/Thrivima-Labs/OCCT-Rust", rev = "bace75842f5acea5ee09ae27833c7d2ebf47e5a0" }
@@ -49,6 +50,7 @@ occt-fillet = { path = ".kernel/crates/occt-fillet" }
 occt-geom = { path = ".kernel/crates/occt-geom" }
 occt-gp = { path = ".kernel/crates/occt-gp" }
 occt-gprop = { path = ".kernel/crates/occt-gprop" }
+occt-inttools = { path = ".kernel/crates/occt-inttools" }
 occt-io = { path = ".kernel/crates/occt-io" }
 occt-mesh = { path = ".kernel/crates/occt-mesh" }
 occt-offset = { path = ".kernel/crates/occt-offset" }

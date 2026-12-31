@@ -19,6 +19,7 @@ mod join;
 mod make;
 mod merge;
 mod matched;
+mod near;
 mod net;
 mod measure;
 mod meet;
