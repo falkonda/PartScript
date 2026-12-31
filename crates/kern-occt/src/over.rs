@@ -502,19 +502,40 @@ fn tool(cx: &Ctx, b: &Body, r: &Run) -> Res<(Vec<Body>, Body, Surf)> {
     }
     note("over", &format!("{} edges, wedge {size:.4}, {} faces behind: {behind:?}", r.edges.len(), behind.len()));
     let reach = whole.bounds()?.inflate(0.1 * size + 1e-3);
-    // One of these faces after the other stops the wedge. Where two of them meet in a corner of the other kind, only what is beyond both is cut off.
-    let mut groups: Vec<Vec<usize>> = vec![];
-    for i in behind {
-        let mut near = vec![];
-        for (k, g) in groups.iter().enumerate() { for j in g { if joined(b, i, *j, r.concave)? { near.push(k); break; } } }
-        let mut all: Vec<usize> = near.into_iter().rev().flat_map(|k| groups.remove(k)).collect();
-        all.push(i);
-        groups.push(all);
+    // Rows of these faces stop the wedge, one row after the other. In a row, what lies within all faces between two corners of the
+    // other kind stays, beginning where the edge ends.
+    let mut rows: Vec<Vec<Vec<usize>>> = vec![];
+    let mut left = behind;
+    let first = |f: &usize| -> Res<bool> { for (i, e) in info.iter().enumerate() { if e.faces.contains(f) && !r.edges.contains(&i) && e.faces.iter().any(|f| ours(*f)) { let v = ends(b, i)?; if v.iter().any(|v| r.ends.iter().any(|w| is(v, w))) { return Ok(true); } } } Ok(false) };
+    while !left.is_empty() {
+        let mut start = 0;
+        for (k, f) in left.iter().enumerate() { if first(f)? { start = k; break; } }
+        let mut row = vec![vec![left.remove(start)]];
+        let (mut k, mut j) = (0, 0);
+        // faces next to the ones that are in it already
+        while k < row.len() {
+            if j == row[k].len() { (k, j) = (k + 1, 0); continue; }
+            let at = row[k][j];
+            let mut i = 0;
+            while i < left.len() {
+                let f = left[i];
+                if joined(b, at, f, r.concave)? { row.push(vec![left.remove(i)]); }
+                else if info.iter().any(|e| e.faces == [at, f] || e.faces == [f, at]) { row[k].push(left.remove(i)); }
+                else { i += 1; }
+            }
+            j += 1;
+        }
+        rows.push(row);
     }
     let mut parts = vec![whole.clone()];
-    for g in groups {
+    for g in rows {
         let (mut kept, mut left) = (vec![], parts);
-        for i in &g { let (keep, rest) = parted(cx, b, *i, &left, &reach, r.concave)?; note("over", &format!("face {i} of {g:?}: {} stay, {} go", say(&keep), say(&rest))); kept.extend(keep); left = rest; }
+        for l in &g {
+            let (mut now, mut gone) = (left, vec![]);
+            for i in l { let (keep, rest) = parted(cx, b, *i, &now, &reach, r.concave)?; note("over", &format!("face {i} of {g:?}: {} stay, {} go", say(&keep), say(&rest))); now = keep; gone.extend(rest); }
+            kept.extend(now);
+            left = gone;
+        }
         parts = if g.len() > 1 && kept.len() > 1 { boolean(cx, BoolOp::Union, &kept.iter().collect::<Vec<_>>(), &[])? } else { kept };
     }
     if parts.is_empty() { return no("nothing is left of the wedge"); }
