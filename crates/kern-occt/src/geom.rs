@@ -588,7 +588,9 @@ impl Surf {
             SurfKind::Cylinder { .. } => Some(e(u) * hand),
             // Beyond the tip the radius is negative and the normal turns over.
             SurfKind::Cone { r, sin, cos } => Some((e(u) * cos - self.at.z * sin) * if r + v * sin < 0.0 { -hand } else { hand }),
-            SurfKind::Sphere { .. } | SurfKind::Torus { .. } => { let (s, c) = v.sin_cos(); Some((e(u) * c + self.at.z * s) * hand) }
+            SurfKind::Sphere { .. } => { let (s, c) = v.sin_cos(); Some((e(u) * c + self.at.z * s) * hand) }
+            // So it does on the far side of the axis, where a tube is wider than its ring.
+            SurfKind::Torus { major, minor } => { let (s, c) = v.sin_cos(); Some((e(u) * c + self.at.z * s) * if major + minor * c < 0.0 { -hand } else { hand }) }
             SurfKind::Other => {
                 let n = |u, v| { let (_, a, b) = self.d1(u, v); a.cross(b).normalized().filter(|_| a.norm() > 1e-9 && b.norm() > 1e-9) };
                 n(u, v).or_else(|| { let (u0, u1, v0, v1) = self.raw.bounds(); let c = |a: f64, b: f64, x: f64| if a.is_finite() && b.is_finite() { x + (0.5 * (a + b) - x) * 1e-4 } else { x }; n(c(u0, u1, u), c(v0, v1, v)) })
