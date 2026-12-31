@@ -280,14 +280,24 @@ impl Skin {
     }
 
     /// Integral over the face, positions relative to `o`. For a surface the moment is that of its area.
-    fn sum(&self, o: Vec3, sheet: bool) -> Sum {
+    fn sum(&self, o: Vec3, sheet: bool) -> Sum { self.sum_of(o, sheet, false, |p| p) }
+
+    /// The six products of two coordinates, xx, yy, zz, yz, zx, xy, integrated in the same way.
+    fn squares(&self, o: Vec3, sheet: bool) -> [f64; 6] {
+        let (a, b) = (self.sum_of(o, sheet, true, |p| Vec3::new(p.x * p.x, p.y * p.y, p.z * p.z)).moment, self.sum_of(o, sheet, true, |p| Vec3::new(p.y * p.z, p.z * p.x, p.x * p.y)).moment);
+        [a.x, a.y, a.z, b.x, b.y, b.z]
+    }
+
+    /// `what` of the position is what the moment is made of. If it bends more than the position itself, `more` places are needed.
+    fn sum_of(&self, o: Vec3, sheet: bool, more: bool, what: impl Fn(Vec3) -> Vec3) -> Sum {
         let f = |(p, a, b): (Vec3, Vec3, Vec3)| {
             let (p, n) = (p - o, a.cross(b));
             let h = p.dot(n);
             let a = n.norm();
-            Sum { area: a, flux: h, moment: p * if sheet { a } else { h } }
+            Sum { area: a, flux: h, moment: what(p) * if sheet { a } else { h } }
         };
         let (nu, nv) = self.surf.points();
+        let (nu, nv) = if more { ((nu + nu.div_ceil(4)).min(24), (nv + nv.div_ceil(4)).min(24)) } else { (nu, nv) };
         // The area of a free form has a root in it.
         let fine = sheet && matches!(self.surf.kind, SurfKind::Other);
         let (nu, nv) = if fine { (24, 24) } else { (nu, nv) };
@@ -516,6 +526,54 @@ fn flat_pass(c: &Curve, s: &Side, o: Vec3, ex: Vec3, ey: Vec3, a: &mut f64, mx: 
             *my -= k * 0.5 * y * y * dx;
         }
     }
+}
+
+/// The squares of a flat face along its own two directions, xx, yy and xy.
+fn flat_squares(c: &Curve, s: &Side, o: Vec3, ex: Vec3, ey: Vec3, sum: &mut [f64; 3]) {
+    let n = match c.kind { CurveKind::Line { .. } => 2, CurveKind::Other => 16, _ => 12 };
+    let sign = if s.reversed { -1.0 } else { 1.0 };
+    for w in c.breaks().windows(2) {
+        let (m, h) = (0.5 * (w[0] + w[1]), 0.5 * (w[1] - w[0]));
+        for (x, g) in gauss(n) {
+            let (p, d) = c.d1(m + h * x);
+            let (x, y, dx, dy) = ((p - o).dot(ex), (p - o).dot(ey), d.dot(ex), d.dot(ey));
+            let k = sign * g * h;
+            sum[0] += k * x * x * x * dy / 3.0;
+            sum[1] -= k * y * y * y * dx / 3.0;
+            sum[2] += k * 0.5 * x * x * y * dy;
+        }
+    }
+}
+
+/// How the volume of a body lies around its centre: the products of two coordinates measured from there, xx, yy, zz, yz, zx and xy,
+/// integrated over it. For a sheet, such as a section, its area takes the place of the volume.
+pub fn squares(body: &Body) -> Res<[f64; 6]> {
+    let c = body.mass()?.center;
+    let Ready { curves, skins, of_face, .. } = &Ready::new(body)?;
+    let one = |i: usize| -> [f64; 6] {
+        let s = &skins[i];
+        let (SurfKind::Plane, Some(n)) = (s.surf.kind, s.normal(0.0, 0.0)) else { return s.squares(c, body.sheet) };
+        // from the foot of the centre, so that nothing large is taken away from something large
+        let on = of_face[i].first().and_then(|(e, _)| curves[*e].as_ref()).map_or(s.surf.at.o, |c| c.d0(c.a));
+        let (ex, h) = (s.surf.at.x, (on - c).dot(n));
+        let (o, ey) = (c + n * h, n.cross(ex));
+        let (mut a, mut mx, mut my, mut q) = (0.0, 0.0, 0.0, [0.0; 3]);
+        for (e, k) in &of_face[i] {
+            let Some(l) = &curves[*e] else { continue };
+            let side = &body.parts.edges[*e].sides[*k];
+            flat_pass(l, side, o, ex, ey, &mut a, &mut mx, &mut my);
+            flat_squares(l, side, o, ex, ey, &mut q);
+        }
+        let g = n * h;
+        let two = |i: usize, j: usize| {
+            let (g, x, y) = ((coord(g, i), coord(g, j)), (coord(ex, i), coord(ex, j)), (coord(ey, i), coord(ey, j)));
+            g.0 * g.1 * a + (g.0 * x.1 + g.1 * x.0) * mx + (g.0 * y.1 + g.1 * y.0) * my + x.0 * x.1 * q[0] + y.0 * y.1 * q[1] + (x.0 * y.1 + x.1 * y.0) * q[2]
+        };
+        [two(0, 0), two(1, 1), two(2, 2), two(1, 2), two(2, 0), two(0, 1)].map(|v| if body.sheet { v } else { v * h })
+    };
+    let all: Vec<[f64; 6]> = if skins.len() > MANY { crate::fail::shared(|| (0..skins.len()).into_par_iter().map(one).collect()) } else { (0..skins.len()).map(one).collect() };
+    let sum: [f64; 6] = std::array::from_fn(|k| all.iter().map(|s| s[k]).sum::<f64>() / if body.sheet { 1.0 } else { 5.0 });
+    if sum.iter().all(|v| v.is_finite()) { Ok(sum) } else { None.because("the body cannot be weighed") }
 }
 
 /// What a body needs to be measured.
