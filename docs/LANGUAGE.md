@@ -634,6 +634,7 @@ b.faces(all).count>5 = True
 | `.draft(deg,sel...,pull=,at=)` | tilts faces, without `sel` all flat and round ones that stand along `pull`, z by default; the size stays at the level `at`, z=0 by default, and gets smaller above |
 | `.remove(sel...)` | takes faces away, and those around them go on until the body is closed again: a hole, a pocket, a boss, rounds or chamfers are gone as if they had never been there. `b.remove("screw")` takes all faces of a named step |
 | `.replace(by,sel...)` | puts another surface in the place of faces, and those around them follow: `b.replace(c.faces(bottom),top)` lets the top end at the bottom of `c`, with its slope or curve. `by` is a face, a ball or other body with one fitting face, or a 2D shape for its whole plane |
+| `.score(by,sel...)` | divides faces along a line and leaves the body as it is: `b.score(circle(5),top)` draws a circle on the top. `by` is a 2D shape, whose outline goes straight through; a direction for a plane, with `pos=` as in `.split`; or faces of a surface or body; a list of them divides by all at once, and then a line may end on another one. The line stays when the body is changed later. Then a part of a face can be selected alone: `.offset(2,near(0,-15,15))` raises it, `.draft` tilts it from the line on |
 | `.offset(d,sel...)` | grows by `d`, shrinks if negative. With faces only those move, and the others follow: `b.offset(5,top)` makes a part higher, `b.offset(-1,round and r=4)` a hole of radius 4 larger by one. Rounds between a moved face and one that stays go along and keep their radius |
 | `.section(normal,pos)` | the flat cut at that position along the normal |
 | `.split(normal,pos)` | cuts the body in two there and gives both pieces, first the one below the plane: `low,high=b.split(Z,5)`. For parts that are printed in halves. A surface can cut as well: `b.split(s)` |
@@ -655,6 +656,8 @@ All of them take `name="..."` for later selection. `fillet`, `chamfer` and `offs
 - `offset` with faces measures along their normals, away from the material. The other faces stay on their own surfaces, so
   leaning walls go on leaning. A chamfer or step beside them that the move uses up is gone. If a face goes over
   smoothly into one that cannot follow, choose both.
+- `score` needs lines that go across the whole face or close; one that ends inside a face gives an error. A part of a flat face
+  that `offset` moves alone goes straight out or in, as if it were cut out there.
 - `shell` and `offset` keep sharp edges sharp. Rounds that they use up become sharp edges,
   and pins and ribs thinner than two walls stay solid. If the wall does not fit, the error
   says how thick it may be.
@@ -683,6 +686,9 @@ b.chamfer(0.5,"screw",front)
 plain=box(20,20,5)-cylinder(3,20,center=True)
 plain.remove(round)
 plain.replace(sphere(40).at(0,0,50),top)
+plate=box(40,30,10)
+plate.score(circle(5),top)
+plate.offset(2,area=[70,80])
 c=box(30,30,10)
 c.chamfer(1,top,d2=2,on=top)
 c.hole(4,depth=6,csink=[8,90])

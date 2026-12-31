@@ -3,6 +3,7 @@
 use crate::body::{Body, all};
 use crate::fail::{Explain, Res};
 use crate::geom::{Axes, Surf, SurfKind};
+use crate::score::KEPT;
 use crate::grow::{F, Moved, Net, elementary, say, stopped};
 use kern_math::Frame;
 use kern_script::kernel::{Bend, Ctx, KernelError};
@@ -14,11 +15,12 @@ const FIRST: &str = "draft first, then round the edges";
 /// Faces closer than this touch.
 const TOUCH: f64 = 1e-7;
 
-/// The chosen faces, and all that go over smoothly into them: they would come apart otherwise.
+/// The chosen faces, and all that go over smoothly into them: they would come apart otherwise. A face that was divided on
+/// purpose is tilted from that line on.
 fn together(b: &Body, faces: &[usize]) -> Res<Vec<bool>> {
     let mut on = vec![false; b.parts.faces.len()];
     for f in faces { *on.get_mut(*f).because("internal error: no such face")? = true; }
-    let smooth: Vec<[usize; 2]> = b.edges()?.iter().filter(|e| e.bend == Bend::Smooth).map(|e| e.faces).collect();
+    let smooth: Vec<[usize; 2]> = b.edges()?.iter().zip(&b.edge_tags).filter(|(e, t)| e.bend == Bend::Smooth && !t.contains(&KEPT)).map(|(e, _)| e.faces).collect();
     loop {
         let mut more = false;
         for [x, y] in &smooth { if on[*x] != on[*y] { (on[*x], on[*y], more) = (true, true, true); } }

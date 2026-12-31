@@ -346,6 +346,9 @@ pub trait Kernel: Send + Sync {
     fn thicken(&self, cx: &Ctx, body: &Self::Body, front: f64, back: f64) -> KResult<Self::Body>;
     /// Cuts a body in two with a surface: the parts behind it, and those on the side its faces look to. What it does not touch is on one of them.
     fn split(&self, cx: &Ctx, body: &Self::Body, by: &By<'_, Self::Body>) -> KResult<[Vec<Self::Body>; 2]>;
+    /// Divides faces along the lines where planes and surfaces meet them. A line may end on another one. The body stays as it is, in more pieces, and what is done to
+    /// it later does not make them one again.
+    fn score(&self, cx: &Ctx, body: &Self::Body, faces: &[usize], by: &[By<'_, Self::Body>]) -> KResult<Self::Body>;
     /// A surface that goes on by `d` beyond some of its open edges, or beyond all of them without `edges`; a negative `d` takes as much away.
     fn extend(&self, cx: &Ctx, body: &Self::Body, edges: &[usize], d: f64) -> KResult<Self::Body>;
 

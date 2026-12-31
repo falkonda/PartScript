@@ -317,7 +317,7 @@ fn sorted<'a>(tags: impl Iterator<Item = &'a crate::body::Tags>) -> Vec<u32> {
     v
 }
 /// All features that something on a body belongs to, the smallest number first.
-pub fn features(b: &Body) -> Vec<u32> { sorted(b.face_tags.iter().chain(&b.edge_tags)) }
+pub fn features(b: &Body) -> Vec<u32> { let mut v = sorted(b.face_tags.iter().chain(&b.edge_tags)); v.retain(|f| *f != crate::score::KEPT); v }
 /// Those that a face on it is called after.
 pub fn faced(b: &Body) -> Vec<u32> { let mut v: Vec<u32> = b.face_tags.iter().filter_map(|t| t.first().copied()).collect(); v.sort_unstable(); v.dedup(); v }
 

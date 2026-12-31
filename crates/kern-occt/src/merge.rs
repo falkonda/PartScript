@@ -8,6 +8,7 @@ use crate::boolean::joined;
 use crate::fail::{Explain, Res, guard, note};
 use crate::geom::{Curve, CurveKind, Surf, SurfKind, dir, pnt};
 use crate::profile;
+use crate::score::KEPT;
 use kern_math::{Aabb3, Frame, Vec2, Vec3};
 use kern_script::kernel::KernelError;
 use occt_brepbuilder2::modifier::Copy;
@@ -223,10 +224,17 @@ impl Model {
     fn groups(&self) -> Vec<Vec<usize>> {
         let mut root: Vec<usize> = (0..self.faces.len()).collect();
         fn top(r: &mut [usize], mut i: usize) -> usize { while r[i] != i { r[i] = r[r[i]]; i = r[i]; } i }
-        for u in self.uses() {
+        let uses = self.uses();
+        // these stay two faces, also where a third one lies beside both
+        let apart: Vec<(usize, usize)> = uses.iter().zip(&self.edges).filter(|(_, e)| e.tags.contains(&KEPT)).filter_map(|(u, _)| if let [(a, _), (b, _)] = u[..] && a != b { Some((a, b)) } else { None }).collect();
+        for u in uses {
             let [(a, _), (b, _)] = u[..] else { continue };
             let (Some(f), Some(g)) = (&self.faces[a], &self.faces[b]) else { continue };
-            if a != b && one_surface(f, g) { let (x, y) = (top(&mut root, a), top(&mut root, b)); root[x.max(y)] = x.min(y); }
+            if a != b && one_surface(f, g) {
+                let (x, y) = (top(&mut root, a), top(&mut root, b));
+                if x == y || apart.iter().any(|(p, q)| { let (p, q) = (top(&mut root, *p), top(&mut root, *q)); (p, q) == (x, y) || (p, q) == (y, x) }) { continue; }
+                root[x.max(y)] = x.min(y);
+            }
         }
         let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for i in 0..self.faces.len() { let r = top(&mut root, i); out.entry(r).or_default().push(i); }

@@ -292,6 +292,29 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             let v: Vec<Vec<K::Body>> = body()?.par_iter().enumerate().map(|(i, b)| if parts[i].is_empty() { Ok(vec![b.clone()]) } else { Ok(k.replace(cx, b, &parts[i], &by)?) }).collect::<Res<_>>()?;
             Val::Body(Arc::new(v.into_iter().flatten().collect()))
         }
+        Op::Score { sel, plane, lines, by } => {
+            let topo = topology(&input[1])?;
+            let parts = split(topo, &pick(sel, topo, What::Faces)?, What::Faces);
+            let mut on = vec![];
+            for (s, q) in by.iter().zip(input[2..].chunks(2)) {
+                let t = topology(&q[1])?;
+                on.extend(bodies(&q[0])?.iter().zip(split(t, &pick(s, t, What::Faces)?, What::Faces)).filter(|p| !p.1.is_empty()));
+            }
+            if plane.is_none() && lines.is_empty() && on.is_empty() { return Err(Fail::op("no face is given to divide by", "such as b.score(circle(5),top)")); }
+            let one = |b: &K::Body, faces: &[usize]| -> Res<K::Body> {
+                // the walls over the outlines, from before the body to behind it
+                let walls = lines.iter().map(|p| {
+                    let (z, r) = (p.frame.z(), k.bounds(b)?);
+                    let far = r.size().norm() + (r.center() - p.frame.origin()).norm() + 1.0;
+                    let wall = k.extrude(cx, &Profile { frame: p.frame.with_origin(p.frame.origin() - z * far), ..(**p).clone() }, z * (2.0 * far))?;
+                    let all: Vec<usize> = (0..k.faces(&wall)?.len()).collect();
+                    Ok((wall, all))
+                }).collect::<Res<Vec<_>>>()?;
+                let by: Vec<By<'_, K::Body>> = plane.iter().map(|f| By::Plane(*f)).chain(walls.iter().map(|(w, all)| By::Faces(w, all))).chain(on.iter().map(|(o, i)| By::Faces(*o, i))).collect();
+                Ok(k.score(cx, b, faces, &by)?)
+            };
+            Val::Body(Arc::new(body()?.par_iter().enumerate().map(|(i, b)| if parts[i].is_empty() { Ok(b.clone()) } else { one(b, &parts[i]) }).collect::<Res<_>>()?))
+        }
         Op::Hole(spec) => hole(k, cx, body()?, topology(&input[1])?, spec)?,
 
         Op::Topo => {
