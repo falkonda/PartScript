@@ -100,3 +100,13 @@ fn a_round_that_nobody_wants_ends() {
     assert_eq!(e.kind, ErrorKind::Cancelled);
     assert!(begun.elapsed().as_secs_f64() < 5.0, "{:?}", begun.elapsed());
 }
+
+#[test]
+fn a_ball_that_touches_nothing_is_refused() {
+    let b = "b=cylinder(d=20,h=8).at(0,0,10)+box(60,40,10)\nb.hole(6,at=[0,0],name=\"bore\")";
+    // It stands in the bore, and beside the boss on the other side.
+    near(-grown(b, "b.fillet(8,\"bore\",top)"), sum(0.0, 7.0, |t| std::f64::consts::TAU * (3.0 + t) * high(8.0, t)), 1e-4, "past the rim");
+    // This one would touch the wall below the part and the top far beside it.
+    let r = kern_script::Runner::new(kern_occt::Occt).run(&format!("{b}\nb.fillet(40,\"bore\",top)"), &Default::default());
+    assert!(r.errors.iter().any(|d| format!("{d:?}").contains("does not fit")), "{:?}", r.errors);
+}
