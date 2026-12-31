@@ -49,11 +49,15 @@ impl Cancel {
 pub struct Ctx {
     pub feature: u32,
     pub cancel: Cancel,
+    /// An error only says what failed. Otherwise the kernel looks for what would have worked, which takes a while.
+    pub brief: bool,
     remarks: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Ctx {
-    pub fn new(feature: u32, cancel: Cancel) -> Self { Self { feature, cancel, remarks: Arc::default() } }
+    pub fn new(feature: u32, cancel: Cancel) -> Self { Self { feature, cancel, brief: false, remarks: Arc::default() } }
+    /// The same with [`Ctx::brief`] set or not.
+    pub fn briefly(self, brief: bool) -> Self { Self { brief, ..self } }
     /// Becomes a warning about the operation if it succeeds, with a hint how to avoid it.
     pub fn remark(&self, text: impl Into<String>, hint: impl Into<String>) { if let Ok(mut r) = self.remarks.lock() { r.push((text.into(), hint.into())); } }
     /// All of them, in an order that does not depend on threads.

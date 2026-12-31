@@ -159,7 +159,7 @@ impl Spare {
     fn attempt(&self, cx: &Ctx, f: impl FnOnce() -> bool) -> Res<Option<bool>> {
         if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
         let start = Instant::now();
-        if start + self.each.get() > self.end { return Ok(None); }
+        if cx.brief || start + self.each.get() > self.end { return Ok(None); }
         let ok = f();
         self.each.set(start.elapsed());
         Ok(Some(ok))

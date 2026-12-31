@@ -54,7 +54,9 @@ struct Model { faces: Vec<Option<F>>, edges: Vec<E>, shells: usize, sheet: bool,
     /// Only some faces of a body, see [`merge_near`]: those of the others that are needed as well.
     want: Option<Vec<usize>>,
     /// Corners where an edge has to end.
-    fixed: HashSet<ShapeKey> }
+    fixed: HashSet<ShapeKey>,
+    /// Two corners, one above the other, between which a region that goes around can be opened, and their place around it.
+    open: Option<(Vertex, Vertex, f64)> }
 
 impl Model {
     /// `far`: only some faces of a body, with the faces beside them that take no part.
@@ -91,7 +93,76 @@ impl Model {
             let shell = home.get(&ShapeKey(f.as_shape().clone())).copied().unwrap_or(0);
             faces.push(Some(F { surf: Surf::of(f)?, face: f.oriented(Orientation::Forward), wires, turned: f.as_shape().orientation() == Orientation::Reversed, shell, tags: b.face_tags[i].clone(), fresh: None, dirty: false }));
         }
-        Ok(Self { faces, edges, shells: shells.len(), sheet: b.sheet, want: far.map(|_| vec![]), fixed: HashSet::new() })
+        Ok(Self { faces, edges, shells: shells.len(), sheet: b.sheet, want: far.map(|_| vec![]), fixed: HashSet::new(), open: None })
+    }
+
+    /// Puts one face in the place of a group. The uses are brought up to date where an edge had to be divided for that.
+    fn merge_group(&mut self, g: &[usize], uses: &mut Vec<Vec<(usize, bool)>>) -> Res<()> {
+        if matches!(self.face(g[0])?.surf.kind, SurfKind::Plane) { return self.merge_flat(g, uses); }
+        self.open = None;
+        let first = self.merge_round(g, uses);
+        if first.is_ok() || self.open.is_none() { return first; }
+        *uses = self.uses();
+        self.merge_round(g, uses)
+    }
+
+    /// Divides an edge, and gives the corner between the two parts.
+    fn divide(&mut self, e: usize, t: f64) -> Res<Vertex> {
+        if let (Some(f), Some(want)) = (self.edges[e].far, &mut self.want) { want.push(f); return give_up("a face beside it takes no part"); }
+        let old = self.edges[e].edge.clone();
+        let c = Curve::of(&old).because("an edge has no curve")?;
+        let (v, w) = self.ends((e, false));
+        let mid = profile::vertex(c.d0(t));
+        Builder.update_vertex_tol(&mid, bt::tolerance_edge(&old)).because(WHAT)?;
+        let n = self.edges.len();
+        for (from, to, a, b) in [(&v, &mid, c.a, t), (&mid, &w, t, c.b)] {
+            let part = Edge::from_shape_unchecked(old.as_shape().empty_copied());
+            Builder.add(part.as_shape(), from.oriented(Orientation::Forward).as_shape()).because(WHAT)?;
+            Builder.add(part.as_shape(), to.oriented(Orientation::Reversed).as_shape()).because(WHAT)?;
+            Builder.range(&part, a, b, false).because(WHAT)?;
+            let tags = self.edges[e].tags.clone();
+            self.edges.push(E::new(part, true, tags));
+        }
+        for f in self.faces.iter_mut().flatten() {
+            if !f.wires.iter().flatten().any(|(k, _)| *k == e) { continue; }
+            for w in &mut f.wires { *w = w.iter().flat_map(|(k, t)| if *k != e { vec![(*k, *t)] } else if *t { vec![(n + 1, true), (n, true)] } else { vec![(n, false), (n + 1, false)] }).collect(); }
+            f.dirty = true;
+        }
+        Ok(mid)
+    }
+
+    /// Looks for a line up a region that goes around, with nothing between its two ends, and makes corners at the ends where there are
+    /// none. Lines at a corner that is there already come first.
+    fn corners_above(&mut self, lo: &[Half], hi: &[Half], holes: &[Vec<Vec2>]) -> Res<bool> {
+        if lo.iter().chain(hi).any(|h| h.curve.is_none() || bt::degenerated(&self.edges[h.e].edge)) { return Ok(false); }
+        let off = |x: f64, u: f64| { let d = (x - u).rem_euclid(TAU); d.min(TAU - d) };
+        let ends: Vec<(f64, f64)> = holes.iter().map(|p| p.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |x, p| (x.0.min(p.x), x.1.max(p.x)))).collect();
+        // How far it is to the next hole.
+        let room = |u: f64| ends.iter().map(|(a, b)| if (u - a).rem_euclid(TAU) <= b - a { 0.0 } else { off(*a, u).min(off(*b, u)) }).fold(TAU, f64::min);
+        let once = |u: f64| [lo, hi].iter().all(|l| [-1e-5, 1e-5].iter().all(|d| passes(l, u + d).len() == 1));
+        let there = lo.iter().chain(hi).map(|h| h.trail[0].x).find(|u| room(*u) > 1e-6 && once(*u));
+        let Some(u) = there.or_else(|| (0..64).map(|k| k as f64 * TAU / 64.0 + 0.0137).filter(|u| room(*u) > 1e-3 && once(*u)).max_by(|a, b| room(*a).total_cmp(&room(*b)))) else { return Ok(false) };
+        let mut at = vec![];
+        for l in [lo, hi] {
+            // Where the border itself runs up the surface there, its end on the side of the other border.
+            let far = |h: &&Half| if at.is_empty() { h.trail[0].y } else { -h.trail[0].y };
+            if let Some(h) = l.iter().filter(|h| off(h.trail[0].x, u) < 1e-7).max_by(|a, b| far(a).total_cmp(&far(b))) { at.push(Ok(h.from.clone())); continue; }
+            let [(i, x, k)] = passes(l, u)[..] else { return Ok(false) };
+            let h = &l[i];
+            let Some((c, a, b)) = &h.curve else { return Ok(false) };
+            if [h.trail[0], h.trail[h.trail.len() - 1]].iter().any(|p| (p.x - x).abs() < 1e-5) { return Ok(false); }
+            let n = (h.trail.len() - 1) as f64;
+            let place = |k: usize| { let s = k as f64 / n; a + (b - a) * if h.turned { 1.0 - s } else { s } };
+            let (mut s, mut t) = (place(k), place(k + 1));
+            let side = |t: f64| c.d0(t).map(|p| p.x() - x).because(WHAT);
+            let below = side(s)? < 0.0;
+            for _ in 0..60 { let m = 0.5 * (s + t); if (side(m)? < 0.0) == below { s = m; } else { t = m; } }
+            at.push(Err((h.e, 0.5 * (s + t))));
+        }
+        let mut made = vec![];
+        for a in at { made.push(match a { Ok(v) => v, Err((e, t)) => self.divide(e, t)? }); }
+        self.open = made.pop().zip(made.pop()).map(|(b, a)| (a, b, u));
+        Ok(true)
     }
 
     /// Makes sure that an edge may be changed.
@@ -404,7 +475,8 @@ impl Model {
             }
             2 if up(&around[0]) != up(&around[1]) => {
                 let (hi, lo) = { let (a, b) = (around.pop().unwrap(), around.pop().unwrap()); if up(&a) { (b, a) } else { (a, b) } };
-                self.ring(g, uses, &shifts, &common, lo, hi)?
+                let holes: Vec<Vec<Vec2>> = flat.iter().map(|l| whole(l)).collect();
+                self.ring(g, uses, &shifts, &common, lo, hi, &holes)?
             }
             _ => return give_up("the region goes around the surface in an unusual way"),
         };
@@ -503,8 +575,8 @@ impl Model {
     }
 
     /// A region that goes all the way around: opens it along an old straight edge or seam.
-    #[allow(clippy::type_complexity)]
-    fn ring(&mut self, g: &[usize], uses: &[Vec<(usize, bool)>], shifts: &HashMap<usize, Shift>, common: &Common, lo: Vec<Half>, hi: Vec<Half>) -> Res<(f64, Vec<Half>, Vec<Vec2>, Option<(usize, f64, f64)>)> {
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    fn ring(&mut self, g: &[usize], uses: &[Vec<(usize, bool)>], shifts: &HashMap<usize, Shift>, common: &Common, lo: Vec<Half>, hi: Vec<Half>, holes: &[Vec<Vec2>]) -> Res<(f64, Vec<Half>, Vec<Vec2>, Option<(usize, f64, f64)>)> {
         // Straight lines up the surface that vanish inside the region.
         let (mut lines, mut seen): (Vec<(Vertex, Vertex, f64)>, _) = (vec![], std::collections::HashSet::new());
         for i in g {
@@ -521,6 +593,7 @@ impl Model {
         }
         let same = |a: &Vertex, b: &Vertex| a.as_shape().is_same(b.as_shape());
         let level = |u: f64, w: f64| { let d = (u - w).rem_euclid(TAU); d.min(TAU - d) < 1e-7 };
+        if let Some(l) = &self.open { lines.insert(0, l.clone()); }
         for (i, h) in lo.iter().enumerate() {
             // From a pole any line will do.
             let pole = bt::degenerated(&self.edges[h.e].edge);
@@ -557,8 +630,21 @@ impl Model {
             }
             }
         }
+        // The lines of its parts begin at other corners, as those of a hole do that came from two programs.
+        if self.open.is_none() && self.corners_above(&lo, &hi, holes)? { return give_up("an edge was divided for it"); }
         give_up("the region goes around and has no line to open it along")
     }
+}
+
+/// Where a loop passes a line up the surface: the edge, the place in its turn, and between which places along the edge.
+fn passes(l: &[Half], u: f64) -> Vec<(usize, f64, usize)> {
+    let mut out = vec![];
+    for (i, h) in l.iter().enumerate() { for (k, w) in h.trail.windows(2).enumerate() {
+        let (a, b) = (w[0].x.min(w[1].x), w[0].x.max(w[1].x));
+        let mut x = u + ((a - u) / TAU).ceil() * TAU;
+        while x < b { out.push((i, x, k)); x += TAU; }
+    } }
+    out
 }
 
 /// Slides a loop so that it starts at `u`, each edge after the one before it.
@@ -758,11 +844,8 @@ pub fn merge(b: Body) -> Body {
         let mut m = Model::new(&b, None)?;
         let mut changed = false;
         for i in 0..m.faces.len() { match m.to_torus(i) { Ok(c) => changed |= c, Err(e) => note("a round stays as it is", &e.message) } }
-        let uses = m.uses();
-        for g in m.groups() {
-            let flat = matches!(m.face(g[0])?.surf.kind, SurfKind::Plane);
-            match if flat { m.merge_flat(&g, &uses) } else { m.merge_round(&g, &uses) } { Ok(()) => changed = true, Err(e) => note("faces stay apart", &e.message) }
-        }
+        let mut uses = m.uses();
+        for g in m.groups() { match m.merge_group(&g, &mut uses) { Ok(()) => changed = true, Err(e) => note("faces stay apart", &e.message) } }
         changed |= m.merge_edges()?;
         if !changed { return Ok(None); }
         let n = m.build()?;
@@ -774,6 +857,49 @@ pub fn merge(b: Body) -> Body {
     match done { Ok(Some(n)) => n, Ok(None) => b, Err(e) => { note("merge", &e.message); b } }
 }
 
+/// Whether a round face is opened along a line that runs aslant around it.
+fn aslant(f: &F, edges: &[E]) -> bool {
+    if matches!(f.surf.kind, SurfKind::Plane) { return false; }
+    let mut seen = HashSet::new();
+    f.wires.iter().flatten().any(|(e, _)| !seen.insert(*e) && {
+        let (c, a, b, _) = bt::curve_on_surface(&edges[*e].edge, &f.face);
+        c.is_some_and(|c| matches!((c.d0(a), c.d0(b)), (Ok(p), Ok(q)) if (p.x() - q.x()).abs() > 1e-6 && (p.y() - q.y()).abs() > 1e-6))
+    })
+}
+
+/// Some files leave out where a round face is opened, and reading them takes a line between two corners for that, which may run
+/// aslant. A cut across such a line can lose parts of the face, so it gets one straight up the surface. The corner that only the
+/// old line had goes away.
+pub fn upright(b: Body) -> Body {
+    let done = guard(WHAT, || {
+        let twice = b.parts.edges.len() < b.parts.faces.iter().map(|f| all(f.as_shape(), ShapeEnum::Edge).len()).sum::<usize>();
+        if !twice || b.sheet { return Ok(None); }
+        let m = Model::new(&b, None)?;
+        let g: Vec<usize> = (0..m.faces.len()).filter(|i| m.faces[*i].as_ref().is_some_and(|f| aslant(f, &m.edges))).collect();
+        if g.is_empty() { return Ok(None); }
+        let mut m = m;
+        let mut corners: HashSet<ShapeKey> = (0..m.edges.len()).filter(|e| m.edges[*e].real).flat_map(|e| { let (v, w) = m.ends((e, false)); [v, w] }).map(|v| ShapeKey(v.as_shape().clone())).collect();
+        let mut uses = m.uses();
+        let mut changed = false;
+        for i in g {
+            let old: Vec<Vertex> = uses.iter().enumerate().filter(|(_, u)| u.len() == 2 && u.iter().all(|u| u.0 == i)).flat_map(|(e, _)| { let (v, w) = m.ends((e, false)); [v, w] }).collect();
+            match m.merge_group(&[i], &mut uses) {
+                Ok(()) => { changed = true; for v in old { corners.remove(&ShapeKey(v.as_shape().clone())); } }
+                Err(e) => note("a line stays aslant", &e.message),
+            }
+        }
+        if !changed { return Ok(None); }
+        m.fixed = corners;
+        m.merge_edges()?;
+        let n = m.build()?;
+        let (x, y) = (b.mass()?, n.mass()?);
+        let size = b.bounds()?.size().norm();
+        if n.parts.open_edges() > b.parts.open_edges() || (x.volume - y.volume).abs() > 1e-6 * x.area * size || (x.area - y.area).abs() > 1e-6 * x.area { note(WHAT, &(x, y, n.parts.open_edges())); return give_up("merging changed the shape"); }
+        Ok(Some(n))
+    });
+    match done { Ok(Some(n)) => n, Ok(None) => b, Err(e) => { note("upright", &e.message); b } }
+}
+
 /// The same for some faces of a body. `far` are the edges where they meet others that take no part, and which faces those are.
 /// They must have been merged before. If some of them are needed after all, it tells which.
 /// An edge may not go on past the corners `fixed`.
@@ -781,11 +907,8 @@ pub fn merge_near(b: &Body, far: &HashMap<ShapeKey, usize>, fixed: HashSet<Shape
     let mut m = Model { fixed, ..Model::new(b, Some(far))? };
     let mut changed = false;
     for i in 0..m.faces.len() { match m.to_torus(i) { Ok(c) => changed |= c, Err(e) => note("a round stays as it is", &e.message) } }
-    let uses = m.uses();
-    for g in m.groups() {
-        let flat = matches!(m.face(g[0])?.surf.kind, SurfKind::Plane);
-        match if flat { m.merge_flat(&g, &uses) } else { m.merge_round(&g, &uses) } { Ok(()) => changed = true, Err(e) => note("faces stay apart", &e.message) }
-    }
+    let mut uses = m.uses();
+    for g in m.groups() { match m.merge_group(&g, &mut uses) { Ok(()) => changed = true, Err(e) => note("faces stay apart", &e.message) } }
     changed |= m.merge_edges()?;
     match m.want.take() { Some(w) if !w.is_empty() => return Ok(Err(w)), _ => {} }
     if !changed { return Ok(Ok(b.clone())); }
