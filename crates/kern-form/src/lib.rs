@@ -11,4 +11,5 @@ pub mod start;
 pub mod text;
 pub mod view;
 pub use cage::Cage;
+pub use kern_math::{Frame, Transform, Vec3};
 pub use net::{Flaw, Net, Weights};

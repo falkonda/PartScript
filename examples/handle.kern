@@ -10,3 +10,4 @@ handle=f.solid()
 handle.hole(8,depth=60)
 handle
 export(handle,"handle.step")
+export(handle,"handle.png")

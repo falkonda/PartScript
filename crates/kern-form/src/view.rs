@@ -126,6 +126,8 @@ impl View {
         Ok(Self { at, du, dv, tris, faces, lines, says })
     }
     pub fn corners(&self) -> usize { self.at.len() }
+    /// Where one corner is, without the others.
+    pub fn spot(&self, points: &[Vec3], corner: u32) -> Vec3 { self.at.row(corner as usize).fold(Vec3::ZERO, |s, (p, x)| s + points[p as usize] * x) }
     pub fn show(&self, points: &[Vec3]) -> Shown {
         let mut s = Shown { at: vec![Vec3::ZERO; self.corners()], normal: vec![Vec3::Z; self.corners()] };
         let n = self.corners().div_ceil(if self.corners() > 10_000 { cores() } else { 1 }).max(1);

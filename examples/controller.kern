@@ -17,3 +17,4 @@ shell.shell(1.6)
 shell.hole(7,at=[[56+x,12+y] for x,y in ring(4,9)],depth=10)
 shell
 export(shell,"controller.step")
+export(shell,"controller.png")

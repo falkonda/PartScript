@@ -10,3 +10,4 @@ f
 helmet=f.surface().thicken(4)
 helmet
 export(helmet,"helmet.step")
+export(helmet,"helmet.png")

@@ -101,7 +101,9 @@ height, `.sweep(path)`, `loft(s,t.at(0,0,9),...,ruled=True)`. Paths: `path([x,y,
 closed path (with holes a list), `shape.surface()` flat. `.thicken(t)` makes a solid wall outwards, `-t` to the other side, `center=True` both;
 `sew(a,b,...,gap=0.01)` joins them at their edges, and what is closed is solid: `sew(s.outline().extrude(9),s.surface()).thicken(2)` is a tray.
 `.offset(d)` moves one aside, `.extend(d,open edges)` lets it go on (`-d` shorter), `behind,before=b.split(surface)` cuts solids and surfaces.
-`patch(tube.edges(top),smooth=True,bulge=1)` closes a run of open edges or paths, without `smooth` it may have a kink there.
+`patch(tube.edges(top),join="curvature")` closes a run of open edges or paths; `join`: "touch", "tangent" (no kink) or "curvature" (bends alike, for product shapes),
+a list for several edges. `through=path` lies in it. `blend(a.edges(top),path,b.edges(bottom),along=[p,q],join=,strength=1)` runs from line to line, `along` lines cross them all.
+`b.match(a.edges(top),bottom,join=)` bends b's edge onto a's, `.untrim()` drops outline and holes. `seam(edges,to=edges)` measures a join: [gap mm, angle °, curvature jump %].
 `ruled(b.edges(top),d,angle=0)` sends lines out of edges: 0 goes on like the face beside them, 90 upright on it, `other=True` the other face, `along=Z` a direction.
 
 **Forms** are soft shapes, shaped like clay by a cage of faces: `f=form(box(60,110,38),n=[2,4,2])`, also from `sphere` (`n=3`), `cylinder` (`n=[8,2]`),

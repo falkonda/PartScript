@@ -379,6 +379,52 @@ impl Cage {
             Ok(all.clone())
         })
     }
+    /// New faces at the border of an open surface: these edges are pulled away from it. Gives the edges that are the border now.
+    pub fn pull_edges(&mut self, edges: &[Edge], way: Way) -> Done<Vec<Edge>> {
+        let all = self.has_edges(&self.both_edges(edges))?;
+        let n = self.net()?;
+        let across = self.across();
+        let side = |p: u32| self.mirror.map_or(0.0, |m| (self.points[p as usize] - m.at).dot(m.normal));
+        let mid = |e: &Edge| side(e.0) + side(e.1);
+        let lead = if edges.iter().all(|e| mid(e) < -1e-9) { -1.0 } else { 1.0 };
+        // Each edge as its face walks it, and the way that leads off that face.
+        let (mut runs, mut go): (Vec<Edge>, BTreeMap<u32, (Vec3, f64)>) = (vec![], BTreeMap::new());
+        for e in &all {
+            let i = n.edge(e.0, e.1).unwrap_or(0) as usize;
+            if n.beside[i][1] != NONE { return no(format!("the edge between the points {} and {} has faces on both sides", e.0, e.1), "only the open border of a surface can be pulled on by its edges. Pull a face instead"); }
+            let f = n.beside[i][0] as usize;
+            let c = &self.faces[f];
+            let Some(k) = (0..c.len()).find(|k| edge(c[*k], c[(*k + 1) % c.len()]) == *e) else { continue };
+            let (a, b) = (c[k], c[(k + 1) % c.len()]);
+            let by = match &way {
+                Way::Out(d) => { let Some(v) = (self.points[b as usize] - self.points[a as usize]).cross(self.look(f)).normalized() else { return no("the face beside this edge has no area", "give a direction") }; v * *d }
+                Way::By(v) => if across.is_none() || mid(e) * lead >= -1e-9 { *v } else { self.mirror.map_or(*v, |m| m.turn(*v)) },
+            };
+            runs.push((a, b));
+            for p in [a, b] { let x = go.entry(p).or_insert((Vec3::ZERO, 0.0)); x.0 += by; x.1 += 1.0; }
+        }
+        self.try_it(|c| {
+            let mut new = BTreeMap::new();
+            for (p, (v, k)) in &go {
+                let mut by = *v / *k;
+                // Where two edges meet in a corner, both of them go as far as they should.
+                if let Way::Out(d) = way { let l = by.norm(); if l > 0.3 * d.abs() { by = by * (d.abs() / l).powi(2); } }
+                if let (Some(m), Some(a)) = (c.mirror, &across) && a[*p as usize] == *p { by -= m.normal * by.dot(m.normal); }
+                if by.norm() < 1e-9 { return no("the edges would stay where they are", "give a distance other than 0"); }
+                new.insert(*p, c.points.len() as u32);
+                c.points.push(c.points[*p as usize] + by);
+            }
+            let mut out = vec![];
+            for (a, b) in &runs {
+                let (p, q) = (new[a], new[b]);
+                c.faces.push(vec![*b, *a, p, q]);
+                out.push(edge(p, q));
+                if let Some(s) = c.sharp.remove(&edge(*a, *b)) { c.sharp.insert(edge(p, q), s); }
+            }
+            c.even();
+            Ok(out)
+        })
+    }
     /// Smaller faces inside of faces: the border of each part goes `d` inward.
     pub fn inset(&mut self, faces: &[usize], d: f64) -> Done<Vec<usize>> {
         if !(d > 0.0) { return no("the distance has to be more than 0", "give how far the new edges lie inside"); }

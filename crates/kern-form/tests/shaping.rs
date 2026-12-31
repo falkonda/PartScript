@@ -162,3 +162,25 @@ fn random(first: u64) {
     }
     println!("did {did:?}\nrefused {not:?}");
 }
+
+#[test]
+fn the_border_of_a_surface_is_pulled_on() {
+    let mut c = Cage::sheet(40.0, 40.0, [2, 2]).unwrap();
+    c.symmetric(Vec3::ZERO, Vec3::X).unwrap();
+    let n = c.net().unwrap();
+    let rim: Vec<Edge> = n.edges.iter().zip(&n.beside).filter(|(_, b)| b[1] == u32::MAX).map(|(e, _)| edge(e[0], e[1])).collect();
+    assert_eq!(rim.len(), 8);
+    let far = |c: &Cage, d: Vec3| c.points.iter().map(|p| p.dot(d)).fold(f64::MIN, f64::max);
+    let (w, d) = (far(&c, Vec3::X), far(&c, Vec3::Y));
+    // All around, straight on: the corners go out both ways.
+    let new = c.pull_edges(&rim, Way::Out(10.0)).unwrap();
+    assert_eq!((new.len(), c.faces.len()), (8, 12));
+    assert!((far(&c, Vec3::X) - w - 10.0).abs() < 1e-9 && (far(&c, Vec3::Y) - d - 10.0).abs() < 1e-9, "{}", far(&c, Vec3::X));
+    // One side only, and its mirror image does the same.
+    let right: Vec<Edge> = new.iter().copied().filter(|e| c.points[e.0 as usize].x > w && c.points[e.1 as usize].x > w).collect();
+    let more = c.pull_edges(&right, Way::By(Vec3::new(5.0, 0.0, 12.0))).unwrap();
+    assert_eq!(more.len(), 2 * right.len());
+    assert!((far(&c, Vec3::X) - w - 15.0).abs() < 1e-9 && (far(&c, -Vec3::X) - w - 15.0).abs() < 1e-9 && (far(&c, Vec3::Z) - 12.0).abs() < 1e-9);
+    let inner = c.edges().into_iter().find(|e| { let n = c.net().unwrap(); n.beside[n.edge(e.0, e.1).unwrap() as usize][1] != u32::MAX }).unwrap();
+    assert!(c.pull_edges(&[inner], Way::Out(1.0)).unwrap_err().why.contains("both sides"));
+}

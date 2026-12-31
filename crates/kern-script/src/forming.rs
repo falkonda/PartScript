@@ -329,10 +329,14 @@ impl<K: Kernel> Eval<'_, K> {
             "pull" => {
                 let how = "f.pull(10,top)";
                 let v = b.take("d").unwrap_or(Value::None);
-                let Some(Bits::Faces(s)) = self.gather(line, f, b, Some(Of::Faces), Of::Faces)? else { return need("faces", how) };
+                let Some(s) = self.gather(line, f, b, None, Of::Faces)? else { return need("faces", how) };
                 let way = match self.settle(line, v)? { v @ Value::List(_) => Way::By(self.point(line, v, "d")?), v => Way::Out(self.number(line, v, "d")?) };
-                let out = told(line, c.pull(&s, way))?;
-                done(c, Bits::Faces(out))
+                let out = match s {
+                    Bits::Faces(s) => Bits::Faces(told(line, c.pull(&s, way))?),
+                    Bits::Edges(s) => Bits::Edges(told(line, c.pull_edges(&s, way))?),
+                    Bits::Points(_) => return err(line, "pull works on faces, or on edges at the border of an open form", how),
+                };
+                done(c, out)
             }
             "inset" => {
                 let d = self.length(line, b, "d")?;

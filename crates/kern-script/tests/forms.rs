@@ -11,7 +11,7 @@ fn each_step_makes_the_faces_that_it_says() {
     assert_eq!(shaped("", &format!("{faces},f.edges().count,f.points().count,f.size")), "22 44 24 [60,40,20]");
     for (steps, want) in [
         ("f.pull(5,near(20,10,20))", "26"), ("f.inset(2,near(20,10,20))", "26"), ("f.pull(5,top)", "32"), ("f.loop(Z)", "32"), ("f.loop(Z,parts=4)", "52"), ("f.loop(Z,at=0.2)", "32"),
-        ("f.delete(top)", "16"), ("f.delete(top)\nf.fill()", "22"), ("f.finer()", "88"), ("f.bridge(near(0,10,0),near(0,10,20),rings=0)", "24"), ("f.symmetric(X)\nf.pull(5,near(20,10,20))", "30"),
+        ("f.delete(top)", "16"), ("f.delete(top)\nf.fill()", "22"), ("f.finer()", "88"), ("f.finer()\nf.bridge(near(5,5,0),near(5,5,20),rings=0)", "90"), ("f.symmetric(X)\nf.pull(5,near(20,10,20))", "30"),
         ("f+=form(box(9,9,9)).at(0,0,50)", "28"), ("f.sharp(top)", "22"),
     ] { assert_eq!(shaped(steps, faces), want, "{steps}"); }
 }

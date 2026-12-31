@@ -165,6 +165,28 @@ pub struct Path {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoolOp { Union, Difference, Intersection }
 
+/// How a surface goes over into the one beside it: it only touches it, or has its direction too, or also bends as much.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Join { #[default] Touch, Tangent, Curved }
+
+/// A line that a surface runs through: edges in a row, of a surface or of a solid, or a path.
+#[derive(Clone, Copy, Debug)]
+pub enum Line<'a, B> { Edges(&'a B, &'a [usize]), Path(&'a Path) }
+
+/// Such a line, and how the surface leaves the faces beside it. `full` says how far it keeps their direction, 1 being round.
+#[derive(Clone, Copy, Debug)]
+pub struct Rail<'a, B> { pub line: Line<'a, B>, pub join: Join, pub full: f64 }
+
+/// How two faces meet at one place of an edge: how far apart they are, the angle between them in radians, and how much each of them
+/// bends square to the edge, as 1 / radius. Both have the same sign where they bend to the same side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot { pub at: Vec3, pub gap: f64, pub angle: f64, pub bend: [f64; 2] }
+
+/// How two faces meet along a whole edge: the worst gap, angle and jump of the bend, and where they are. The jump is a part of the
+/// stronger bend; one whose radius is more than ten times the size of the body counts as flat.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seam { pub gap: f64, pub angle: f64, pub jump: f64, pub at: [Vec3; 3], pub spots: Vec<Spot> }
+
 /// What takes the place of faces: the surfaces of others, which go on as far as they have to, or a plane.
 #[derive(Clone, Copy, Debug)]
 pub enum By<'a, B> { Faces(&'a B, &'a [usize]), Plane(Frame) }
@@ -363,7 +385,19 @@ pub trait Kernel: Send + Sync {
 
     /// Surfaces over closed runs of edges and lines, one for each run. A `smooth` one goes over into the faces beside its edges without a
     /// kink, and `full` says how far it bulges then, 1 being round.
-    fn patch(&self, cx: &Ctx, edges: &[(&Self::Body, &[usize])], lines: &[Path], smooth: bool, full: f64) -> KResult<Vec<Self::Body>>;
+    fn patch(&self, cx: &Ctx, edges: &[(&Self::Body, &[usize], Join)], lines: &[Path], inner: &[Path], full: f64) -> KResult<Vec<Self::Body>>;
+    /// A surface through the lines of `across`, one after the other, and through those of `along`, which cross them all. The first and
+    /// the last of each may be edges whose faces it goes over into.
+    fn net(&self, cx: &Ctx, across: &[Rail<'_, Self::Body>], along: &[Rail<'_, Self::Body>]) -> KResult<Self::Body>;
+    /// Changes the surface beside these open edges of one face so that it meets another line as `to` says. `reach` is the part of it that
+    /// changes, from the edge to the opposite one.
+    fn fit(&self, cx: &Ctx, body: &Self::Body, edges: &[usize], to: &Rail<'_, Self::Body>, reach: f64) -> KResult<Self::Body>;
+    /// A surface without its outlines, as large as it was made; with `edges` only without the holes that these belong to.
+    fn untrim(&self, cx: &Ctx, body: &Self::Body, edges: Option<&[usize]>) -> KResult<Self::Body>;
+    /// How the two faces meet in this edge.
+    fn seam(&self, body: &Self::Body, edge: usize) -> KResult<Seam>;
+    /// How the face at an edge meets those at edges of another body, which lie beside it.
+    fn between(&self, a: &Self::Body, edge: usize, b: &Self::Body, edges: &[usize]) -> KResult<Seam>;
 
     /// Straight lines of the length `d` out of every place of some edges, one surface for each run of them. They leave at `angle` to the face
     /// beside the edge, away from it at 0 and upright on it at a quarter turn, or to the direction `along`. Of the two faces at each

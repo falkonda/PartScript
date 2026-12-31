@@ -133,6 +133,9 @@ load STEP, DXF and SVG files and tables of numbers, and write 2D shapes as DXF o
 One line, `export(b,"plate.pdf")`, makes a drawing with three views, hidden lines, sizes and hole diameters.
 The whole language is in [docs/LANGUAGE.md](docs/LANGUAGE.md).
 
+Soft shapes are pushed and pulled like clay: [forms](docs/LANGUAGE.md#forms) begin as a box, a ball or a sketch, become a handle, a
+[mouse](examples/mouse.kern) or a [game controller](examples/controller.kern), and end as exact solids that take holes, rounds and walls like any other.
+
 Before `kern` writes a print file, it compares it with the exact body. If a wall is missing or the
 surface isn't closed, you get an error and no file.
 

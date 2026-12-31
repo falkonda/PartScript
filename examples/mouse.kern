@@ -13,3 +13,4 @@ mouse=f.solid()
 mouse.shell(2,bottom)
 mouse
 export(mouse,"mouse.step")
+export(mouse,"mouse.png")

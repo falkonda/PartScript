@@ -5,7 +5,7 @@
 //! in the script, so a cached body carries the same ids as a freshly built one.
 use crate::ast::Name;
 use crate::hash::Hasher;
-use crate::kernel::{BoolOp, Law, Path, Profile, Seg2, Seg3};
+use crate::kernel::{BoolOp, Join, Law, Path, Profile, Seg2, Seg3};
 use crate::select::{Ids, Sel, What};
 use crate::value::{Feat, NodeId};
 use kern_form::Cage;
@@ -36,6 +36,15 @@ pub enum HolePoint {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field { Volume, Area, Center, Size, Valid }
+
+/// A line that a surface runs through: edges of a body, all open ones without a selector, or a path. Edges take a body and its topology
+/// from the inputs.
+#[derive(Clone, Debug)]
+pub enum Lead { Edges(Option<Sel<Ids>>), Path(Arc<Path>) }
+
+impl Lead {
+    fn feed(&self, h: &mut Hasher) { match self { Lead::Edges(s) => { h.u64(1 + u64::from(s.is_some())); s.iter().for_each(|s| s.feed(h)); } Lead::Path(p) => { h.u64(3); feed_path(h, p); } } }
+}
 
 #[derive(Clone, Debug)]
 pub enum Op {
@@ -72,7 +81,9 @@ pub enum Op {
     /// Joins surfaces along edges closer than this. All inputs are bodies.
     Sew(f64),
     /// Fills closed runs of edges and lines. Inputs: a body and its topology for each selector; without one all its open edges count.
-    Patch { sels: Vec<Option<Sel<Ids>>>, lines: Vec<Arc<Path>>, smooth: bool, bulge: f64 },
+    Patch { sels: Vec<(Option<Sel<Ids>>, Join)>, lines: Vec<Arc<Path>>, inner: Vec<Arc<Path>>, bulge: f64 },
+    /// A surface through lines, one after the other, and through others that cross them.
+    Net { across: Vec<(Lead, Join, f64)>, along: Vec<(Lead, Join, f64)> },
     /// Straight lines out of edges, or out of all open ones, at an angle to the face beside them or to a direction. Inputs: body, its topology.
     Ruled { sel: Option<Sel<Ids>>, d: f64, angle: f64, along: Option<Vec3>, other: bool },
     Section(Frame),
@@ -97,6 +108,10 @@ pub enum Op {
     Push { sel: Sel<Ids>, d: f64 },
     /// A surface that goes on by so much beyond these open edges, or beyond all of them. Inputs: body, its topology.
     Extend { sel: Option<Sel<Ids>>, d: f64 },
+    /// Changes a surface so that some of its open edges meet other ones, or a path. Inputs: body, its topology, and the other two for edges.
+    Fit { sel: Sel<Ids>, to: Lead, join: Join, full: f64, reach: f64 },
+    /// Takes the outline of a surface away, or only holes in it. Inputs: body, its topology.
+    Untrim(Option<Sel<Ids>>),
     /// These faces alone, as surfaces.
     Take(Sel<Ids>),
     /// Puts other surfaces in the place of faces: a plane, or faces of another body, which follows with its topology.
@@ -116,6 +131,8 @@ pub enum Op {
     /// Inputs: two bodies.
     Distance,
     Overlap,
+    /// How faces meet in edges, or at edges that lie beside others. Inputs: body and topology, twice in the second case.
+    Seam { sel: Option<Sel<Ids>>, to: Option<Option<Sel<Ids>>> },
     /// Input: mass, bounds or check.
     Get(Field),
     /// Input: topology.
@@ -189,17 +206,25 @@ impl Op {
             Op::Stretch { lines, ruled } => { h.u64(123).u64(u64::from(*ruled)).u64(lines.len() as u64); lines.iter().for_each(|p| feed_path(h, p)); }
             Op::Flat(p) => { h.u64(124); feed_profile(h, p); }
             Op::Form(c) => {
-                h.u64(135).u64(c.points.len() as u64).u64(c.faces.len() as u64).u64(c.sharp.len() as u64);
+                h.u64(136).u64(c.points.len() as u64).u64(c.faces.len() as u64).u64(c.sharp.len() as u64);
                 c.points.iter().for_each(|p| feed3(h, *p));
                 for f in &c.faces { h.u64(f.len() as u64); f.iter().for_each(|p| { h.u64(u64::from(*p)); }); }
                 for (e, s) in &c.sharp { h.u64(u64::from(e.0)).u64(u64::from(e.1)).f64(*s); }
             }
             Op::Thicken(a, b) => { h.u64(125).f64(*a).f64(*b); }
             Op::Sew(gap) => { h.u64(126).f64(*gap); }
-            Op::Patch { sels, lines, smooth, bulge } => {
-                h.u64(130).u64(u64::from(*smooth)).f64(*bulge).u64(sels.len() as u64);
-                for s in sels { h.u64(u64::from(s.is_some())); s.iter().for_each(|s| s.feed(h)); }
-                lines.iter().for_each(|p| feed_path(h, p));
+            Op::Patch { sels, lines, inner, bulge } => {
+                h.u64(130).f64(*bulge).u64(sels.len() as u64).u64(lines.len() as u64);
+                for (s, j) in sels { h.u64(*j as u64).u64(u64::from(s.is_some())); s.iter().for_each(|s| s.feed(h)); }
+                lines.iter().chain(inner).for_each(|p| feed_path(h, p));
+            }
+            Op::Net { across, along } => {
+                h.u64(137).u64(across.len() as u64).u64(along.len() as u64);
+                for (l, j, k) in across.iter().chain(along) { h.u64(*j as u64).f64(*k); l.feed(h); }
+            }
+            Op::Seam { sel, to } => {
+                h.u64(138).u64(u64::from(sel.is_some())).u64(to.as_ref().map_or(0, |t| 1 + u64::from(t.is_some())));
+                sel.iter().chain(to.iter().flatten()).for_each(|s| s.feed(h));
             }
             Op::Ruled { sel, d, angle, along, other } => {
                 h.u64(131).f64(*d).f64(*angle).u64(u64::from(*other)).u64(u64::from(along.is_some())).u64(u64::from(sel.is_some()));
@@ -220,6 +245,8 @@ impl Op {
             Op::Remove(sel) => { h.u64(118); sel.feed(h); }
             Op::Push { sel, d } => { h.u64(132).f64(*d); sel.feed(h); }
             Op::Take(sel) => { h.u64(127); sel.feed(h); }
+            Op::Fit { sel, to, join, full, reach } => { h.u64(139).u64(*join as u64).f64(*full).f64(*reach); sel.feed(h); to.feed(h); }
+            Op::Untrim(sel) => { h.u64(135).u64(u64::from(sel.is_some())); sel.iter().for_each(|s| s.feed(h)); }
             Op::Side { by, above } => { h.u64(128).u64(u64::from(*above)); by.feed(h); }
             Op::Extend { sel, d } => { h.u64(129).f64(*d).u64(u64::from(sel.is_some())); sel.iter().for_each(|s| s.feed(h)); }
             Op::Replace { sel, plane, by } => { h.u64(119).u64(u64::from(plane.is_some())).u64(u64::from(by.is_some())); sel.feed(h); plane.iter().for_each(|f| feed_frame(h, f)); by.iter().for_each(|s| s.feed(h)); }
@@ -271,9 +298,13 @@ impl Op {
             Op::Loft { .. } | Op::Stretch { .. } => "loft",
             Op::Flat(_) | Op::Take(_) => "surface",
             Op::Form(_) => "form",
+            Op::Fit { .. } => "match",
+            Op::Untrim(_) => "untrim",
             Op::Thicken(..) => "thicken",
             Op::Sew(_) => "sew",
             Op::Patch { .. } => "patch",
+            Op::Net { .. } => "blend",
+            Op::Seam { .. } => "seam",
             Op::Ruled { .. } => "ruled",
             Op::Load { .. } => "load",
             Op::Bool(BoolOp::Union) => "union",
@@ -313,12 +344,12 @@ impl Op {
 
     /// Makes a body, as opposed to a query.
     pub fn is_body(&self) -> bool {
-        !matches!(self, Op::Topo | Op::Mass | Op::Inertia | Op::Bounds | Op::Check | Op::Solids | Op::Inside(_) | Op::Distance | Op::Overlap | Op::Get(_) | Op::Count(..) | Op::Describe(..) | Op::Info)
+        !matches!(self, Op::Topo | Op::Mass | Op::Inertia | Op::Bounds | Op::Check | Op::Solids | Op::Inside(_) | Op::Distance | Op::Overlap | Op::Seam { .. } | Op::Get(_) | Op::Count(..) | Op::Describe(..) | Op::Info)
     }
 
     /// The first input is a body whose features live on in the result.
     fn keeps_first(&self) -> bool {
-        matches!(self, Op::Offset(_) | Op::Score { .. } | Op::Scale { .. } | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
+        matches!(self, Op::Offset(_) | Op::Score { .. } | Op::Scale { .. } | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fit { .. } | Op::Untrim(_) | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
     }
 }
 
