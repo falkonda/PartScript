@@ -353,6 +353,13 @@ impl Kernel for Recorder {
             Ok([vec![part(0)], vec![part(1)]])
         })
     }
+    fn score(&self, cx: &Ctx, b: &Solid, faces: &[usize], by: &[By<'_, Solid>]) -> KResult<Solid> {
+        self.op(cx, || {
+            let mut s = b.clone();
+            for q in by { s.log = match q { By::Plane(f) => log(cx, "score", (faces, f), &[&s]), By::Faces(o, n) => log(cx, "score", (faces, n), &[&s, o]) }; }
+            Ok(s)
+        })
+    }
     fn patch(&self, cx: &Ctx, edges: &[(&Solid, &[usize])], lines: &[Path], smooth: bool, full: f64) -> KResult<Vec<Solid>> {
         self.op(cx, || {
             let x = lines.iter().map(|l| Aabb3::from_points(along(l))).chain(edges.iter().flat_map(|(b, e)| e.iter().map(|i| b.edges[*i].bounds))).fold(Aabb3::EMPTY, Aabb3::union);

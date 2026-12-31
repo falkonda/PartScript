@@ -22,10 +22,12 @@ mod plate;
 mod profile;
 mod ruled;
 mod scale;
+mod score;
 pub mod show;
 mod skin;
 mod sheet;
 mod spline;
+mod stamp;
 mod sweep;
 mod swell;
 mod tilt;
@@ -81,6 +83,7 @@ impl kern_script::Kernel for Occt {
     fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { if b.sheet { skin::offset(cx, b, d) } else { change::offset(cx, b, d) } }
     fn scale(&self, _: &Ctx, b: &Body, at: Vec3, k: Vec3) -> Res<Body> { fail::guard("the body cannot be scaled", || scale::scale(b, at, k)) }
     fn split(&self, cx: &Ctx, b: &Body, by: &By<'_, Body>) -> Res<[Vec<Body>; 2]> { cleave::split(cx, b, by) }
+    fn score(&self, cx: &Ctx, b: &Body, faces: &[usize], by: &[By<'_, Body>]) -> Res<Body> { score::score(cx, b, faces, by) }
     fn extend(&self, cx: &Ctx, b: &Body, edges: &[usize], d: f64) -> Res<Body> { skin::extend(cx, b, edges, d) }
     fn patch(&self, cx: &Ctx, edges: &[(&Body, &[usize])], lines: &[Path], smooth: bool, full: f64) -> Res<Vec<Body>> { patch::over(cx, edges, lines, smooth, full) }
     fn ruled(&self, cx: &Ctx, b: &Body, edges: &[usize], along: Option<Vec3>, d: f64, angle: f64, other: bool) -> Res<Vec<Body>> { ruled::along(cx, b, edges, along, d, angle, other) }

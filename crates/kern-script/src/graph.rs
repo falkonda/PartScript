@@ -97,6 +97,8 @@ pub enum Op {
     Take(Sel<Ids>),
     /// Puts other surfaces in the place of faces: a plane, or faces of another body, which follows with its topology.
     Replace { sel: Sel<Ids>, plane: Option<Frame>, by: Option<Sel<Ids>> },
+    /// Divides faces by a plane, by the outlines of shapes along their normals, and by faces of other bodies, which follow with their topology.
+    Score { sel: Sel<Ids>, plane: Option<Frame>, lines: Vec<Arc<Profile>>, by: Vec<Sel<Ids>> },
     Hole(HoleSpec),
 
     /// Input: body.
@@ -210,6 +212,7 @@ impl Op {
             Op::Side { by, above } => { h.u64(128).u64(u64::from(*above)); by.feed(h); }
             Op::Extend { sel, d } => { h.u64(129).f64(*d).u64(u64::from(sel.is_some())); sel.iter().for_each(|s| s.feed(h)); }
             Op::Replace { sel, plane, by } => { h.u64(119).u64(u64::from(plane.is_some())).u64(u64::from(by.is_some())); sel.feed(h); plane.iter().for_each(|f| feed_frame(h, f)); by.iter().for_each(|s| s.feed(h)); }
+            Op::Score { sel, plane, lines, by } => { h.u64(134).u64(u64::from(plane.is_some())).u64(lines.len() as u64); sel.feed(h); plane.iter().for_each(|f| feed_frame(h, f)); lines.iter().for_each(|p| feed_profile(h, p)); by.iter().for_each(|s| s.feed(h)); }
             Op::Shell { open, t } => { h.u64(18).f64(*t).u64(u64::from(open.is_some())); open.iter().for_each(|s| s.feed(h)); }
             Op::Draft { sel, neutral, angle } => { h.u64(19).f64(*angle).u64(u64::from(sel.is_some())); feed_frame(h, neutral); sel.iter().for_each(|s| s.feed(h)); }
             Op::Hole(HoleSpec { d, at, depth, on, cbore, csink }) => {
@@ -277,6 +280,7 @@ impl Op {
             Op::Remove(_) => "remove",
             Op::Push { .. } => "offset",
             Op::Replace { .. } => "replace",
+            Op::Score { .. } => "score",
             Op::Hole(_) => "hole",
             Op::Topo => "faces and edges",
             Op::Mass => "volume",
@@ -300,7 +304,7 @@ impl Op {
 
     /// The first input is a body whose features live on in the result.
     fn keeps_first(&self) -> bool {
-        matches!(self, Op::Offset(_) | Op::Scale { .. } | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
+        matches!(self, Op::Offset(_) | Op::Score { .. } | Op::Scale { .. } | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
     }
 }
 

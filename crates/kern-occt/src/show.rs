@@ -317,7 +317,7 @@ fn sorted<'a>(tags: impl Iterator<Item = &'a crate::body::Tags>) -> Vec<u32> {
     v
 }
 /// All features that something on a body belongs to, the smallest number first.
-pub fn features(b: &Body) -> Vec<u32> { sorted(b.face_tags.iter().chain(&b.edge_tags)) }
+pub fn features(b: &Body) -> Vec<u32> { let mut v = sorted(b.face_tags.iter().chain(&b.edge_tags)); v.retain(|f| *f != crate::score::KEPT); v }
 /// Those that a face on it is called after.
 pub fn faced(b: &Body) -> Vec<u32> { let mut v: Vec<u32> = b.face_tags.iter().filter_map(|t| t.first().copied()).collect(); v.sort_unstable(); v.dedup(); v }
 
@@ -345,4 +345,30 @@ pub fn chains(b: &Body) -> Vec<u32> {
         }
     }
     (0..set.len() as u32).map(|i| root(&mut set, i)).collect()
+}
+
+/// A line that divides one surface on purpose: a place on it, and the two faces beside it, each with the way that leads into it there.
+#[derive(Clone, Debug)]
+pub struct Border { pub edge: usize, pub at: Vec3, pub sides: [(usize, Vec3); 2] }
+
+pub fn borders(b: &Body) -> Vec<Border> {
+    b.parts.edges.iter().zip(&b.edge_tags).enumerate().filter(|(_, (_, t))| t.contains(&crate::score::KEPT)).filter_map(|(edge, (e, _))| {
+        let [x, y] = &e.sides[..] else { return None };
+        let c = Curve::of(&e.edge)?;
+        let t = 0.5 * (c.a + c.b);
+        let (at, d) = c.d1(t);
+        let side = |s: &crate::body::Side| -> Option<(usize, Vec3)> {
+            let k = crate::measure::Skin::of(&b.parts.faces[s.face]).ok()?;
+            let q = k.uv_at(&e.edge, s.reversed, t)?;
+            Some((s.face, k.normal(q.x, q.y)?.cross(if s.reversed { -d } else { d }).normalized()?))
+        };
+        Some(Border { edge, at, sides: [side(x)?, side(y)?] })
+    }).collect()
+}
+
+/// The same body, where these faces belong to these features first. What they belonged to before comes after it.
+pub fn called(b: &Body, all: &[(usize, u32)]) -> Body {
+    let mut tags = b.face_tags.clone();
+    for (i, f) in all { if let Some(t) = tags.get_mut(*i) { t.retain(|x| x != f); t.insert(0, *f); } }
+    Body::new(b.shape.clone(), crate::body::Parts::of(&b.shape), tags, b.edge_tags.clone())
 }

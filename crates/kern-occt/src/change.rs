@@ -37,6 +37,7 @@ pub fn transform(b: &Body, t: &Transform, relabel: &[(u32, u32)]) -> Res<Body> {
     let new = |t: &Vec<u32>| -> Res<Vec<u32>> {
         let mut v: Vec<u32> = vec![];
         for f in t {
+            if *f == crate::score::KEPT { v.push(*f); continue; }
             let i = relabel.binary_search_by_key(f, |r| r.0).ok().because("internal error: a feature has no new name")?;
             if !v.contains(&relabel[i].1) { v.push(relabel[i].1); }
         }
@@ -477,6 +478,9 @@ pub fn replace(cx: &Ctx, b: &Body, faces: &[usize], by: &By<'_, Body>) -> Res<Ve
 pub fn push(cx: &Ctx, b: &Body, faces: &[usize], d: f64) -> Res<Vec<Body>> {
     firm(b)?;
     if faces.is_empty() || d == 0.0 { return Ok(vec![b.clone()]); }
+    let parts = crate::stamp::stamped(b, faces)?;
+    if parts.len() == faces.len() { return crate::stamp::stamp(cx, b, faces, d); }
+    if !parts.is_empty() { return Err(KernelError::failed("parts of a divided face cannot move together with whole faces").hint("move them one after the other")); }
     let what = "the faces cannot be moved that far";
     let (grows, size) = (if d > 0.0 { Grows::Yes } else { Grows::No }, b.bounds()?.size().norm());
     let one = |d: f64| -> Res<Vec<Body>> {

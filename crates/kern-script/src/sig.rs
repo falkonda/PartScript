@@ -214,6 +214,7 @@ body|pick.shell(t:num,*sel:sel) body
 body|pick.draft(deg:num,*sel:sel,pull:list=,at:list=) body
 body|pick.remove(*sel:sel) body
 body|pick.replace(by:pick|body|shape,*sel:sel) body
+body|pick.score(by:list|pick|body|shape,*sel:sel,pos:num=) body
 body|pick|shape|list.offset(d:num,*sel:sel) same
 body.section(normal:list,pos:num=) body
 body.split(normal:list|body|pick|shape,pos:num=) list

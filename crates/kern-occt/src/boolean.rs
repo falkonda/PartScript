@@ -3,6 +3,7 @@ use crate::body::{Body, Parts, Tags, all, children, compound};
 use crate::fail::{Explain, Res, guard, note, short};
 use crate::geom::{Curve, Surf, ax3};
 use crate::merge::merge;
+use crate::score::KEPT;
 use crate::miss::{HINT, miss, slip};
 use kern_math::{Aabb3, Frame, Vec3};
 use kern_script::kernel::{BoolOp, Ctx, ErrorKind, KernelError};
@@ -97,7 +98,12 @@ pub fn trace(shape: Shape, from: &[&Body], h: &mut dyn History, feature: u32) ->
     let face_tags = parts.faces.iter().map(|f| faces.get(f.as_shape()).map_or_else(|| own.clone(), |v| joined(v.iter().map(|x| x.1)))).collect();
     let edge_tags = parts.edges.iter().map(|e| {
         let apart = matches!(&e.sides[..], [a, b] if !who[a.face].is_empty() && !who[b.face].is_empty() && who[a.face].iter().all(|w| !who[b.face].contains(w)));
-        match edges.get(e.edge.as_shape()) { Some(v) if !apart => joined(v.iter().map(|x| x.1)), _ => own.clone() }
+        match edges.get(e.edge.as_shape()) {
+            Some(v) if !apart => joined(v.iter().map(|x| x.1)),
+            // a line that both of them bring along stays
+            Some(v) if v.iter().all(|x| x.1.contains(&KEPT)) => vec![feature, KEPT],
+            _ => own.clone(),
+        }
     }).collect();
     Body::new(shape, parts, face_tags, edge_tags)
 }

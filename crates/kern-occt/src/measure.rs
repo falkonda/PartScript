@@ -30,7 +30,7 @@ impl Info {
     /// The same for `b`, which stands `t` from here and is turned by quarters only.
     pub fn moved(&self, t: &Transform, b: &Body) -> Self {
         let (p, d) = (|v: Vec3| t.point(v), |v: Vec3| t.direction(v));
-        let of = |t: &[u32]| (Origin { feature: t[0], role: 0 }, t[1..].to_vec());
+        let of = |t: &[u32]| (Origin { feature: t[0], role: 0 }, t[1..].iter().copied().filter(|f| *f != crate::score::KEPT).collect::<Vec<_>>());
         let faces = self.faces.iter().zip(&b.face_tags).map(|(f, tags)| {
             let kind = match f.kind { FaceKind::Flat { normal } => FaceKind::Flat { normal: d(normal) }, FaceKind::Cylinder { axis, r } => FaceKind::Cylinder { axis: d(axis), r }, FaceKind::Cone { axis, half_angle } => FaceKind::Cone { axis: d(axis), half_angle }, k => k };
             let (origin, also) = of(tags);
@@ -589,7 +589,7 @@ pub fn measure(body: &Body, weight: &OnceLock<Res<Weight>>) -> Res<Info> {
     let size = if bounds.is_empty() { 0.0 } else { bounds.size().norm() };
     let bounds = tidy_box(bounds, size);
 
-    let origin = |t: &[u32]| (Origin { feature: t[0], role: 0 }, t[1..].to_vec());
+    let origin = |t: &[u32]| (Origin { feature: t[0], role: 0 }, t[1..].iter().copied().filter(|f| *f != crate::score::KEPT).collect::<Vec<_>>());
     let faces = skins.iter().enumerate().map(|(i, s)| {
         let (kind, b) = (s.kind(), face_box[i]);
         let mut mid = b.center();

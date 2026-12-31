@@ -1598,6 +1598,31 @@ impl<K: Kernel> Eval<'_, K> {
                 };
                 Ok(Value::Body(self.push_text(line, Op::Replace { sel, plane, by }, [vec![n, topo], more].concat(), text)?))
             }
+            "score" => {
+                let how = "such as b.score(circle(5),top) for a circle on the top, or b.score(Z,side,pos=5)";
+                let several = |v: &Value| match v { Value::Body(_) | Value::Pick(_) | Value::Shape(_) => true, Value::List(l) => l.items.iter().any(|v| matches!(v, Value::Body(_) | Value::Pick(_) | Value::Shape(_))), _ => false };
+                let flat = if b.vals.first().is_some_and(|v| v.as_ref().is_some_and(several)) { None } else { Some(self.direction(line, b, "by", Vec3::Z)?) };
+                let by = match b.take("by") { None => vec![], Some(Value::List(l)) if flat.is_none() => l.items.clone(), Some(v) => vec![v] };
+                let Some(s) = self.selection(line, b)? else { return err(line, "score needs the faces that are divided", how) };
+                let (topo, sel) = self.resolve(line, &s, n, What::Faces, &text)?;
+                let pos = self.num_or(line, b, "pos", 0.0)?;
+                let (mut plane, mut lines, mut faces, mut input) = (None, vec![], vec![], vec![n, topo]);
+                if let Some(z) = flat {
+                    let Some(f) = z.normalized().and_then(|z| shape::face_frame(z * pos, z)) else { return err(line, "the plane has no direction", how) };
+                    plane = Some(f);
+                } else {
+                    for v in by {
+                        let (m, t, s) = match v {
+                            Value::Shape(p) => { lines.push(p); continue; }
+                            Value::Pick(p) if p.what == What::Faces => { let (t, s) = self.resolve(line, &p.sel, p.body, What::Faces, &p.text)?; (p.body, t, s) }
+                            v => { let m = self.single(line, v, "what divides the faces")?; let (t, s) = self.resolve(line, &Sel::Word(Word::All), m, What::Faces, &text)?; (m, t, s) }
+                        };
+                        faces.push(s);
+                        input.extend([m, t]);
+                    }
+                }
+                Ok(Value::Body(self.push_text(line, Op::Score { sel, plane, lines, by: faces }, input, text)?))
+            }
             "hole" => {
                 // A size of screws stands for the hole that it goes through.
                 let size = match b.vals.first() { Some(Some(Value::Str(n))) => Some(bad(line, stock::named(n))?.0), _ => None };
