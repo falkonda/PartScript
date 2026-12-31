@@ -205,3 +205,28 @@ fn thick_along_a_coil() {
     let b = Occt.sweep(&cx(1), &Profile { frame, outer: vec![Seg2::Circle { center: Vec2::ZERO, r: 3.0, ccw: true }], holes: vec![] }, &Path { segs: vec![Seg3::Through(places)] }).unwrap();
     volume(&b, 9.0 * PI * long, 1e-5);
 }
+
+/// A wire around a ring, as a closed curve that goes on without a kink where it meets itself.
+#[test]
+fn along_a_coil_that_closes() {
+    const N: usize = 160;
+    let at = |i: usize| { let t = std::f64::consts::TAU * (i % N) as f64 / N as f64; let r = 40.0 + 12.0 * (8.0 * t).cos(); Vec3::new(r * t.cos(), r * t.sin(), 12.0 * (8.0 * t).sin()) };
+    // an even cubic one with these poles, span by span
+    let mut poles = vec![(at(0) + at(1) * 4.0 + at(2)) / 6.0];
+    for i in 0..N { let (a, b, c) = (at(i + 1), at(i + 2), at(i + 3)); poles.extend([(a * 2.0 + b) / 3.0, (a + b * 2.0) / 3.0, (a + b * 4.0 + c) / 6.0]); }
+    *poles.last_mut().unwrap() = poles[0];
+    let part = |i: usize, j: usize| {
+        let knots = [i as f64; 3].into_iter().chain((i..=j).map(|k| k as f64)).chain([j as f64; 3]).collect();
+        Seg3::Nurbs(Nurbs { degree: 3, knots, poles: poles[3 * i..3 * i + 2].iter().copied().chain((i + 2..=j).map(at)).chain(poles[3 * j - 1..=3 * j].iter().copied()).collect(), weights: vec![] })
+    };
+    let d = (poles[1] - poles[0]).normalized().unwrap();
+    let wire = Profile { frame: Frame::from_z(poles[0], d).unwrap(), outer: vec![Seg2::Circle { center: Vec2::ZERO, r: 3.0, ccw: true }], holes: vec![] };
+    let begun = std::time::Instant::now();
+    let b = Occt.sweep(&cx(1), &wire, &Path { segs: vec![part(0, N / 2), part(N / 2, N)] }).unwrap();
+    println!("{:?}", begun.elapsed());
+    sound(&b);
+    let bezier = |p: &[Vec3], t: f64| { let s = 1.0 - t; p[0] * (s * s * s) + p[1] * (3.0 * s * s * t) + p[2] * (3.0 * s * t * t) + p[3] * (t * t * t) };
+    let long: f64 = (0..N).map(|i| (0..200).map(|k| bezier(&poles[3 * i..3 * i + 4], k as f64 / 200.0).dist(bezier(&poles[3 * i..3 * i + 4], (k + 1) as f64 / 200.0))).sum::<f64>()).sum();
+    volume(&b, PI * 9.0 * long, 1e-4);
+    assert!(b.parts.faces.len() <= 2, "{}", b.parts.faces.len());
+}
