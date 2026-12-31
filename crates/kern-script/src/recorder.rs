@@ -552,6 +552,27 @@ impl Kernel for Recorder {
             Ok(out)
         })
     }
+    fn scale(&self, cx: &Ctx, body: &Solid, at: Vec3, k: Vec3) -> KResult<Solid> {
+        self.op(cx, || {
+            let by = |v: Vec3| Vec3::new(v.x * k.x, v.y * k.y, v.z * k.z);
+            let to = |p: Vec3| at + by(p - at);
+            let wide = |b: &Aabb3| Aabb3 { min: to(b.min), max: to(b.max) };
+            let mut out = body.clone();
+            for f in &mut out.faces {
+                f.area *= match f.kind { FaceKind::Flat { normal: n } => Vec3::new(n.x * k.y * k.z, n.y * k.x * k.z, n.z * k.x * k.y).norm(), _ => (k.x * k.y * k.z).powf(2.0 / 3.0) };
+                f.kind = match f.kind { FaceKind::Flat { normal: n } => FaceKind::Flat { normal: Vec3::new(n.x / k.x, n.y / k.y, n.z / k.z).normalized().unwrap_or(n) }, _ => FaceKind::Other };
+                (f.bounds, f.mid) = (wide(&f.bounds), to(f.mid));
+            }
+            for e in &mut out.edges {
+                (e.kind, e.len) = match e.kind { EdgeKind::Line { dir } => (EdgeKind::Line { dir: by(dir).normalized().unwrap_or(dir) }, e.len * by(dir).norm()), _ => (EdgeKind::Other, e.len * (k.x * k.y * k.z).cbrt()) };
+                (e.bounds, e.mid) = (wide(&e.bounds), to(e.mid));
+            }
+            out.volume *= k.x * k.y * k.z;
+            out.bounds = wide(&body.bounds);
+            out.log = log(cx, "scale", (at, k), &[body]);
+            Ok(out)
+        })
+    }
     fn draft(&self, cx: &Ctx, body: &Solid, faces: &[usize], neutral: &Frame, angle: f64) -> KResult<Solid> {
         self.op(cx, || {
             let mut out = body.clone();

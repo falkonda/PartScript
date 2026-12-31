@@ -1162,6 +1162,18 @@ impl<K: Kernel> Eval<'_, K> {
         })
     }
 
+    /// Larger by another factor along each of X, Y and Z.
+    fn pressed(&mut self, line: u32, v: &Value, at: Vec3, k: Vec3) -> Ev<Value> {
+        Ok(match v {
+            Value::Body(b) => Value::Body(self.push(line, Op::Scale { at, k }, vec![*b])?),
+            v if lazy_list(v) => { let v = self.settle(line, v.clone())?; self.pressed(line, &v, at, k)? }
+            Value::List(l) if is_point(l) => { let p = self.point(line, v.clone(), "a point")? - at; let p = at + Vec3::new(p.x * k.x, p.y * k.y, p.z * k.z); let n = if l.items.len() == 2 && p.z.abs() < 1e-12 { vec![p.x, p.y] } else { vec![p.x, p.y, p.z] }; self.list(line, n.into_iter().map(Value::Num).collect())? }
+            Value::List(l) => { let v = l.items.iter().map(|v| self.pressed(line, v, at, k)).collect::<Ev<Vec<_>>>()?; self.list(line, v)? }
+            Value::Poison => return Err(Halt::Poison),
+            v => return err(line, format!("{} takes only one factor", self.what(v)), "extrude it first, then scale the body, or write .scale(2)"),
+        })
+    }
+
     fn turn(&mut self, line: u32, at: Vec3, axis: Vec3, deg: f64) -> Ev<Transform> {
         rotation(at, axis, deg).map_or_else(|| err(line, "the rotation axis has no direction", "use X, Y, Z or [x,y,z]"), Ok)
     }
@@ -1224,8 +1236,16 @@ impl<K: Kernel> Eval<'_, K> {
                 self.moved(line, &recv, &t)
             }
             "scale" => {
-                let k = self.length(line, b, "k")?;
                 let at = self.opt_point(line, b, "at", Vec3::ZERO)?;
+                let many = b.sig.params.iter().position(|p| p.name == "k").is_some_and(|i| matches!(b.vals[i], Some(Value::List(_))));
+                if many && let Some(v) = b.take("k") {
+                    let k = self.point(line, v, "a factor for each of X, Y and Z")?;
+                    if !(k.x > 0.0 && k.y > 0.0 && k.z > 0.0) { return err(line, "each factor has to be more than 0", "write one for each of X, Y and Z, such as b.scale([1,1,2]), and use b.mirror(X) to mirror"); }
+                    if (k.x, k.x) != (k.y, k.z) { return self.pressed(line, &recv, at, k); }
+                    let Some(t) = Transform::scaling(at, k.x) else { return err(line, "the scale must be positive", "use b.mirror(X) to mirror") };
+                    return self.moved(line, &recv, &t);
+                }
+                let k = self.length(line, b, "k")?;
                 let Some(t) = Transform::scaling(at, k) else { return err(line, "the scale must be positive", "use b.mirror(X) to mirror") };
                 self.moved(line, &recv, &t)
             }

@@ -62,6 +62,8 @@ pub enum Op {
     /// Input: body.
     Move(Transform),
     Offset(f64),
+    /// Input: body. As many times as large along X, Y and Z, seen from `at`.
+    Scale { at: Vec3, k: Vec3 },
     /// Makes a surface solid: so thick on the side its first face looks to, and on the other.
     Thicken(f64, f64),
     /// Joins surfaces along edges closer than this. All inputs are bodies.
@@ -195,6 +197,7 @@ impl Op {
             Op::Bool(op) => { h.u64(11).u64(*op as u64); }
             Op::Move(t) => { h.u64(12).f64(t.scale()); for v in [Vec3::X, Vec3::Y, Vec3::Z] { feed3(h, t.direction(v)); } feed3(h, t.point(Vec3::ZERO)); }
             Op::Offset(d) => { h.u64(13).f64(*d); }
+            Op::Scale { at, k } => { h.u64(133); feed3(h, *at); feed3(h, *k); }
             Op::Section(f) => { h.u64(14); feed_frame(h, f); }
             Op::Half { plane, above } => { h.u64(114).u64(u64::from(*above)); feed_frame(h, plane); }
             Op::Place { on, by, gap } => { h.u64(15).f64(*gap).u64(u64::from(by.is_some())); on.feed(h); by.iter().for_each(|s| s.feed(h)); }
@@ -262,6 +265,7 @@ impl Op {
             Op::Bool(BoolOp::Intersection) => "intersection",
             Op::Move(_) => "move",
             Op::Offset(_) => "offset",
+            Op::Scale { .. } => "scale",
             Op::Section(_) => "section",
             Op::Half { .. } | Op::Side { .. } => "split",
             Op::Extend { .. } => "extend",
@@ -296,7 +300,7 @@ impl Op {
 
     /// The first input is a body whose features live on in the result.
     fn keeps_first(&self) -> bool {
-        matches!(self, Op::Offset(_) | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
+        matches!(self, Op::Offset(_) | Op::Scale { .. } | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
     }
 }
 

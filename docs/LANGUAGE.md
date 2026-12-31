@@ -493,7 +493,7 @@ These work on bodies, 2D shapes, paths, points and lists of them.
 | `.at([[x,y],...],z=)` | a list of copies, one for each point |
 | `.rotate(axis,deg,at=)` | about an axis through the origin, or through `at` |
 | `.mirror(normal,at=)` | `b.mirror(X)` swaps left and right |
-| `.scale(k,at=)` | |
+| `.scale(k,at=)` | `k` times as large. For bodies and points `k` may be a list with a factor for each of X, Y and Z: `b.scale([1,1,2])` is twice as high. A ball becomes an egg, exactly |
 | `.around(n,axis=,deg=,at=)` | a list of `n` copies about Z; `deg=` for part of a circle, first to last copy |
 | `.on(body,selectors...,by=,gap=)` | puts z=0 on the middle of a face, pointing outwards; the top if no selector is given. [More](#putting-parts-together) |
 | `.on(XZ)` | into a plane: XZ faces front (-y), YZ faces right (+x) |

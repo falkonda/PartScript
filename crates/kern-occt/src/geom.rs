@@ -93,7 +93,7 @@ pub enum CurveKind {
 #[derive(Clone, Debug)]
 pub struct Curve { pub kind: CurveKind, raw: HCurve, trsf: Option<Trsf>, pub a: f64, pub b: f64 }
 
-fn basis_curve(c: &OCurve) -> &OCurve { if let OCurve::Trimmed(t) = c { basis_curve(t.basis_curve()) } else { c } }
+pub fn basis_curve(c: &OCurve) -> &OCurve { if let OCurve::Trimmed(t) = c { basis_curve(t.basis_curve()) } else { c } }
 
 /// Where the weights of a curve differ much it runs quickly here and slowly there, and no polynomial comes near it over a whole
 /// piece. So pieces are halved until the speed in each of them is much the same.
@@ -169,6 +169,7 @@ impl Curve {
         Some(Self::new(c?, placed(&l), a, b))
     }
 
+    pub fn raw(&self) -> &OCurve { &self.raw }
     pub fn whole(c: &HCurve) -> Self { Self::new(c.clone(), None, c.first_parameter(), c.last_parameter()) }
 
     pub fn new(raw: HCurve, trsf: Option<Trsf>, a: f64, b: f64) -> Self {
@@ -251,7 +252,7 @@ impl Curve {
         match (fit(), exact) { (Some(f), Some(n)) if 4 * f.0.poles.len() > 3 * n.poles.len() => Some((n, true)), (Some(f), _) => Some(f), (None, n) => n.map(|n| (n, true)) }
     }
     /// Exactly the same, or nothing.
-    fn spline(&self) -> Option<Nurbs<Vec3>> {
+    pub fn spline(&self) -> Option<Nurbs<Vec3>> {
         let (a, b) = (self.a, self.b);
         // between two places of a conic: it leaves both towards the place `tip`, which pulls with `w`
         let conic = |tip: Vec3, w: f64| Nurbs { degree: 2, knots: vec![a, a, a, b, b, b], poles: vec![self.d0(a), tip, self.d0(b)], weights: if w == 1.0 { vec![] } else { vec![1.0, w, 1.0] } };
@@ -601,7 +602,8 @@ impl Surf {
             OSurface::Plane(_) => (2, 2),
             OSurface::Cylinder(_) | OSurface::Cone(_) => (8, 3),
             OSurface::Sphere(_) | OSurface::Torus(_) => (8, 8),
-            OSurface::BSpline(s) => ((2 * s.u_degree() as usize + 1).clamp(4, 16), (2 * s.v_degree() as usize + 1).clamp(4, 16)),
+            // (with weights it is no polynomial)
+            OSurface::BSpline(s) => { let n = |d: i32, w: bool| (2 * d as usize + 1).clamp(if w { 12 } else { 4 }, 16); (n(s.u_degree(), s.is_u_rational()), n(s.v_degree(), s.is_v_rational())) }
             OSurface::Bezier(s) => ((2 * s.u_degree() as usize + 1).clamp(4, 20), (2 * s.v_degree() as usize + 1).clamp(4, 20)),
             OSurface::LinearExtrusion(_) => (10, 3),
             _ => (10, 10),

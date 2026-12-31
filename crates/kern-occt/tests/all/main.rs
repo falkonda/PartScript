@@ -13,6 +13,7 @@ mod patch;
 mod promises;
 mod push;
 mod ruled;
+mod scale;
 mod stock;
 mod sheet;
 mod swell;
