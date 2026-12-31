@@ -22,7 +22,7 @@ fn threads_have_the_volume_of_their_form() {
     for (h, inner) in [(50.0, "True"), (51.3, "True")] { cases.push((format!("b=thread(\"M8\",{h},inner={inner})"), rod(4.0, 1.25, deep(1.25), h))); }
     cases.push(("b=thread(30,12,pitch=2,inner=True)".into(), rod(15.0, 2.0, deep(2.0), 12.0)));
     cases.push(("b=thread(\"M10\",20,inner=True,gap=0.2)".into(), rod(5.2, 1.5, deep(1.5), 20.0)));
-    all(&cases, |(src, want)| { let v = volume(src); assert!((v / want - 1.0).abs() < 2e-6, "{src}: {v}, not {want}"); });
+    all(&cases, |(src, want)| { let v = volume(src); assert!((v / want - 1.0).abs() < 1e-7, "{src}: {v}, not {want}"); });
 }
 
 #[test]

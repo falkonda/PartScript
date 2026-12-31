@@ -1,6 +1,6 @@
 //! Bodies whose volume and area can be worked out by hand.
 use crate::common::*;
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 const NO: f64 = f64::NAN;
 
@@ -198,6 +198,13 @@ fn a_spring() {
     let v = PI * 4.0 * (400.0 * PI * PI + 25.0).sqrt();
     near(volume("b=circle(1).sweep(helix(10,5,4))"), v, 1e-8, "spring");
     near(volume("b=circle(1).at(10,0,0).sweep(helix(10,5,4))"), v, 1e-8, "drawn where it starts");
+    // stood up at the start by hand, in the plane through the axis, a shape keeps that plane: its middle runs once around for each turn
+    let round = |a: f64, r: f64, n: f64| a * TAU * r * n;
+    near(volume("b=circle(1).rotate(X,90).at(10,0,0).sweep(helix(10,5,4))"), round(PI, 10.0, 4.0), 1e-8, "through the axis");
+    near(volume("b=circle(1).rotate(X,90).at(10,0,0).sweep(helix(10,5,0.5))"), round(PI, 10.0, 0.5), 1e-8, "half a turn");
+    near(volume("b=(rect(4,2)-circle(0.5)).rotate(X,90).at(10,0,0).sweep(helix(10,5,2.3))"), round(8.0 - PI / 4.0, 10.0, 2.3), 1e-8, "a tube");
+    near(volume("b=rect(4,2).at(1,0).rotate(X,90).at(10,0,0).sweep(helix(10,40,1.7))"), round(8.0, 11.0, 1.7), 1e-8, "a steep one beside the way");
+    near(volume("b=circle(1).rotate(X,90).at(10,0,0).sweep(helix(10,200,1.7))"), round(PI, 10.0, 1.7), 1e-8, "a very steep one");
     grows();
     let fix = |s: &str| run(s).errors.first().and_then(|e| e.fix.clone()).unwrap_or_default();
     assert!(fix("b=circle(1).rotate(X,90).sweep(helix(10,5,4))").starts_with("draw it around the origin"));

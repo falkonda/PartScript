@@ -182,7 +182,9 @@ fn trail(run: &[Edge]) -> Vec<Vec3> {
     out
 }
 
-fn area(p: &[Vec3], n: Vec3) -> f64 { let o = p[0]; (1..p.len().max(1) - 1).map(|i| (p[i] - o).cross(p[i + 1] - o)).fold(Vec3::ZERO, |a, b| a + b).dot(n) * 0.5 }
+/// Square to the plane that places lie in, and as long as twice the area within them.
+fn round(p: &[Vec3]) -> Vec3 { let o = p[0]; (1..p.len().max(1) - 1).map(|i| (p[i] - o).cross(p[i + 1] - o)).fold(Vec3::ZERO, |a, b| a + b) }
+fn area(p: &[Vec3], n: Vec3) -> f64 { round(p).dot(n) * 0.5 }
 
 /// A flat face with the largest run as its outline and the others as holes.
 fn fill(n: Vec3, mut runs: Vec<Vec<Edge>>) -> Res<Shape> {
@@ -351,7 +353,12 @@ fn free(t: &Tool, from: &Transform, pieces: &[Piece], twist: f64) -> Res<Shape> 
         if m.error_on_surface() > 1e-3 { return Err(KernelError::failed(what).hint("make the bends of the path wider")); }
         sides.extend(all(m.shape(), ShapeEnum::Face));
     }
-    let (a, b) = (pieces[0].point(false), pieces[pieces.len() - 1].point(true));
+    let (mut a, mut b) = (pieces[0].point(false), pieces[pieces.len() - 1].point(true));
+    // the outline of a helix keeps its plane, which turns with it
+    if let [Piece::Helix { f, turns, grow, .. }] = pieces && *grow == 0.0 {
+        a.1 = t.outline.frame().z();
+        b.1 = about(f.origin(), f.z(), TAU * turns)?.direction(a.1);
+    }
     capped(sides, a, b, what)
 }
 
@@ -367,7 +374,10 @@ fn capped(mut sides: Vec<Shape>, a: (Vec3, Vec3), b: (Vec3, Vec3), what: &str) -
     }
     if first.is_empty() || first.len() != last.len() { note(what, &(first.len(), last.len())); return Err(KernelError::failed(what)); }
     sides.push(fill(a.1, first)?);
-    sides.push(fill(b.1, last)?);
+    // a rim that was carried far may lean by a hair: then its own plane counts
+    let end = last.iter().map(|r| trail(r)).max_by(|x, y| area(x, b.1).abs().total_cmp(&area(y, b.1).abs())).because(what)?;
+    let n = if end.iter().all(|q| (*q - end[0]).dot(b.1).abs() < 1e-9) { b.1 } else { round(&end).normalized().filter(|n| n.cross(b.1).norm() < 1e-4).map_or(b.1, |n| if n.dot(b.1) < 0.0 { -n } else { n }) };
+    sides.push(fill(n, last)?);
     glue(&sides, what)
 }
 
@@ -441,11 +451,13 @@ pub fn sweep(cx: &Ctx, p: &Profile, path: &Path) -> Res<Body> {
     let (start, d) = list[0].point(false);
     let mut f = *outline.frame();
     let square = f.z().dot(d).abs();
+    // Around a helix an outline may stand in another plane, like that through the axis: it is carried along as it is.
+    let kept = matches!(&list[..], [Piece::Helix { grow, .. }] if *grow == 0.0);
     // A spline leaves its first point in a direction that only the kernel knows.
-    if square < if list[0].is_free() { 0.5 } else { 1.0 - 1e-9 } { return Err(KernelError::failed("the shape is not square to the start of the path").hint("draw it flat and unmoved; sweep turns it to face the path")); }
+    if square < if kept { 0.2 } else if list[0].is_free() { 0.5 } else { 1.0 - 1e-9 } { return Err(KernelError::failed("the shape is not square to the start of the path").hint("draw it flat and unmoved; sweep turns it to face the path")); }
     if (f.origin() - start).dot(f.z()).abs() > 1e-6 { return Err(KernelError::failed(format!("the shape is not at the start of the path at {}", say(start))).hint("draw it flat and unmoved; sweep puts it there")); }
     let d = if f.z().dot(d) < 0.0 { -d } else { d };
-    if let Some(axis) = f.z().cross(d).normalized() && f.z().angle(d) > 1e-12 {
+    if !kept && let Some(axis) = f.z().cross(d).normalized() && f.z().angle(d) > 1e-12 {
         let t = about(start, axis, f.z().angle(d))?;
         f = Frame::new(t.point(f.origin()), d, t.direction(f.x())).because(what)?;
     }
