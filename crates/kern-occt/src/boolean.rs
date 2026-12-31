@@ -3,6 +3,7 @@ use crate::body::{Body, Parts, Tags, all, children, compound};
 use crate::fail::{self, Explain, Res, guard, note, short, stoppable};
 use crate::geom::{Curve, Surf, ax3};
 use crate::merge::merge;
+use crate::near::near;
 use crate::score::KEPT;
 use crate::miss::{HINT, miss, slip};
 use kern_math::{Aabb3, Frame, Vec3};
@@ -110,7 +111,7 @@ pub fn trace(shape: Shape, from: &[&Body], h: &mut dyn History, feature: u32) ->
 
 /// Where an edge of one body runs across a flat face of the other, and the face beside it is swallowed, the port leaves
 /// the edge behind in the middle of the face. It bounds nothing, so it goes. The faces are new ones, no operand has them.
-fn swept(shape: &Shape) -> Res<()> {
+pub fn swept(shape: &Shape) -> Res<()> {
     for f in all(shape, ShapeEnum::Face) {
         let f = f.oriented(Orientation::Forward);
         let stray: Vec<Shape> = children(&f).into_iter().filter(|w| { let e = children(w); !e.is_empty() && e.iter().all(|e| e.orientation() == Orientation::Internal) }).collect();
@@ -123,13 +124,23 @@ fn swept(shape: &Shape) -> Res<()> {
 }
 
 /// It may stand on another thread than the one that asked for it, so it looks for itself whether it is still wanted.
-fn run(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body]) -> Res<Vec<Body>> { stoppable(cx, || run_all(cx, op, a, b)) }
+fn run(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body]) -> Res<Vec<Body>> { stoppable(cx, || run_all(cx, op, a, b, true)) }
 
-fn run_all(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body]) -> Res<Vec<Body>> {
+pub fn run_all(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body], alone: bool) -> Res<Vec<Body>> {
     if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
     let (name, what) = match op { Operation::Fuse => ("join", "the bodies cannot be joined"), Operation::Cut => ("cut", "the cut failed"), _ => ("intersection", "the intersection failed") };
     let shapes = |v: &[&Body]| v.iter().map(|b| b.shape.clone()).collect::<Vec<_>>();
     let from: Vec<&Body> = a.iter().chain(b).copied().collect();
+    // On a large body only the faces near the tools. The outcome is held against the same limits.
+    if alone && let [big] = a {
+        let air = 1.5 * from.iter().map(|b| coarse(b)).fold(3e-7, f64::max);
+        match guard(what, || near(cx, op, big, b)) {
+            Ok(Some(r)) if coarse(&r) <= air => match possible(op, a, b, std::slice::from_ref(&r), 0.0) { Ok(()) => return Ok(vec![r]), Err(e) => note("only near faces", &e) },
+            Ok(_) => {}
+            Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
+            Err(e) => note("only near faces", &e.message),
+        }
+    }
     guard(what, || {
         let mut o = BooleanOperation::with_multi(shapes(a), shapes(b), op);
         o.set_non_destructive(true);
@@ -167,7 +178,7 @@ fn run_all(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body]) -> Res<Vec<Body>> 
 fn miss_of(e: &KernelError, from: &[&Body]) -> Option<String> { if e.kind == ErrorKind::Failed && e.hint.is_none() { miss(from) } else { None } }
 
 /// How far the faces of a body may lie from its edges.
-fn coarse(b: &Body) -> f64 { b.parts.edges.iter().map(|e| occt_topo::brep::tool::tolerance_edge(&e.edge)).fold(0.0, f64::max) }
+pub fn coarse(b: &Body) -> f64 { b.parts.edges.iter().map(|e| occt_topo::brep::tool::tolerance_edge(&e.edge)).fold(0.0, f64::max) }
 
 /// Faces that share an edge belong to one sheet: a cut through the level of a step gives several.
 pub fn sheets(faces: Vec<Shape>) -> Res<Vec<Shape>> {
@@ -214,7 +225,7 @@ fn possible(op: Operation, a: &[&Body], b: &[&Body], out: &[Body], gap: f64) -> 
 }
 
 /// Free-form faces are boxed by sampling, so leave room.
-fn reach(b: &Body) -> Res<Aabb3> { let x = b.bounds()?; Ok(x.inflate(1e-6 + 1e-3 * if b.parts.faces.iter().all(crate::measure::elementary) { 0.0 } else { x.size().norm() })) }
+pub fn reach(b: &Body) -> Res<Aabb3> { let x = b.bounds()?; Ok(x.inflate(1e-6 + 1e-3 * if b.parts.faces.iter().all(crate::measure::elementary) { 0.0 } else { x.size().norm() })) }
 
 /// Groups of bodies whose boxes touch, in order of their first member.
 fn groups(all: &[&Body]) -> Res<Vec<Vec<usize>>> {

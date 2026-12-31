@@ -135,6 +135,7 @@ pub struct Inner {
     info: Worked<Res<Info>>,
     weight: Worked<Res<Weight>>,
     reach: Worked<Aabb3>,
+    tidy: Worked<bool>,
     pub lies: Worked<Res<Vec<crate::show::Lie>>>,
 }
 
@@ -153,7 +154,7 @@ impl Body {
     fn with(shape: Shape, parts: Parts, face_tags: Vec<Tags>, edge_tags: Vec<Tags>, sheet: bool, net: Option<Net>) -> Self {
         debug_assert!(parts.faces.len() == face_tags.len() && parts.edges.len() == edge_tags.len());
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self(Arc::new(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, net, face_tags, edge_tags, kin: None, info: Worked::new(), weight: Worked::new(), reach: Worked::new(), lies: Worked::new() }))
+        Self(Arc::new(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, net, face_tags, edge_tags, kin: None, info: Worked::new(), weight: Worked::new(), reach: Worked::new(), tidy: Worked::new(), lies: Worked::new() }))
     }
 
     /// Everything in it belongs to one feature.
@@ -202,6 +203,8 @@ impl Body {
         if let Some((k, t)) = self.kin() { let m = k.mass()?; return Ok(Mass { center: t.point(m.center), ..m }); }
         self.weight.get_or(|| if let Some(m) = self.mesh() { Ok(Weight::only(tri::mass(m, self.sheet))) } else { weigh(self) }).as_ref().map(|w| w.mass).map_err(KernelError::clone)
     }
+    /// Whether [`crate::merge::merge`] has nothing to do.
+    pub fn tidy(&self) -> bool { *self.tidy.get_or(|| !crate::merge::wanted(self)) }
     /// Whether [`Body::mass`] answers at once. For free-form faces it may take seconds.
     pub fn is_weighed(&self) -> bool { self.info.get().is_some() || self.weight.get().is_some() || self.kin().is_some_and(|k| k.0.is_weighed()) }
     pub fn bounds(&self) -> Res<Aabb3> { Ok(self.info()?.bounds) }
