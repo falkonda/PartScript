@@ -29,9 +29,6 @@ const MISS: f64 = 0.01;
 /// How far the surface may run beside a line, as a part of its size, so that it can go over into the surfaces beside it.
 const AWAY: f64 = 0.02;
 
-/// What was made, and how far it runs beside the lines at most.
-pub struct Net { pub body: Body, pub off: f64, pub at: Vec3 }
-
 /// The part of its line that a track is at, for a part of the way that all of them share.
 enum Map { Same, Even(Vec<(f64, f64)>), Smooth(Cross, Vec<f64>) }
 
@@ -78,7 +75,11 @@ fn smooth(at: &[f64], to: &[f64]) -> Option<Map> {
 /// Lines of the second family, each where it crosses the others.
 struct Guide { track: Track, map: Map, s: f64, /** What the surface without them has there. */ row: Vec<Vec3>, /** What of its ends is not kept, so that the edges are: directions, then bends. */ miss: [Vec3; 4] }
 
-struct Skin { tracks: Vec<Track>, maps: Vec<Map>, cross: Cross, guides: Vec<Guide>, across: Option<Cross>, /** What the guides add to the directions and bends at the ends, along the edge and out of it. */ more: Vec<[f64; 8]> }
+struct Skin { tracks: Vec<Track>, maps: Vec<Map>, cross: Cross, guides: Vec<Guide>, across: Option<Cross>, /** What the guides add to the directions and bends at the ends, along the edge and out of it. */ more: Vec<[f64; 8]>, pieces: Vec<Piece> }
+
+/// What lies between two corners. For the first and the last line, at its start and at its end, what brings it together with the next piece:
+/// how much further to the side it leaves the edge, and what the bend gets along the edge and out of it.
+struct Piece { a: f64, b: f64, add: [[[f64; 3]; 2]; 2] }
 
 fn mix(w: &[f64], v: &[Vec3]) -> Vec3 { w.iter().zip(v).fold(Vec3::ZERO, |s, (w, v)| s + *v * *w) }
 
@@ -92,6 +93,8 @@ impl Skin {
         let mut out: Vec<Vec3> = (0..n).map(|i| self.tracks[i].at(part(i).0, part(i).1).p).collect();
         out.extend([Vec3::ZERO; 4]);
         let add = self.across.as_ref().map(|c| c.weights(s, 0));
+        let piece = self.pieces.iter().find(|p| lean >= p.a && lean <= p.b);
+        let corner = |e: usize, k: usize| piece.map_or(0.0, |p| { let x = (s - p.a) / (p.b - p.a); p.add[e][0][k] * bump(x, 0) + p.add[e][1][k] * bump(1.0 - x, 0) });
         for (e, i, next) in [(0, 0, 1), (1, n - 1, n - 2)] {
             let t = &self.tracks[i];
             if t.join == Join::Touch { continue; }
@@ -104,21 +107,57 @@ impl Skin {
             let c = way / gap.max(1e-300);
             // Out of the face, and as much to the side as the other line lies there.
             let side = c.dot(a.t).clamp(-0.9, 0.9);
-            let d = b.out * (1.0 - side * side).sqrt() + a.t * side;
+            let d = (b.out + a.t * (side / (1.0 - side * side).sqrt() + corner(e, 0))).normalized().unwrap_or(b.out);
             // An arc that begins like this and ends there is so much longer than its chord.
             let turn = d.angle(c);
             let long = if turn < 1e-4 { 1.0 } else if turn < 2.2 { turn / turn.sin() } else { 2.2 / 2.2f64.sin() };
             let mut d = d * (sign * t.full * gap * long / step);
-            let mut bend = Vec3::ZERO;
+            let mut bend = a.t * corner(e, 1) + b.out * corner(e, 2);
             if let Some(w) = &add {
                 let sum = |k: usize| w.iter().zip(&self.more).map(|(w, m)| w * m[4 * e + k]).sum::<f64>();
                 d = d + a.t * sum(0) + b.out * sum(1);
-                bend = a.t * sum(2) + b.out * sum(3);
+                bend += a.t * sum(2) + b.out * sum(3);
             }
             out[n + 2 * e] = d;
             out[n + 2 * e + 1] = b.n * b.bends(d) + bend;
         }
         out
+    }
+
+    /// Lets the pieces on both sides of each corner have one curve in common there.
+    fn meet(&mut self, ends: &[f64], ring: bool) {
+        self.pieces = ends.windows(2).map(|w| Piece { a: w[0], b: w[1], add: [[[0.0; 3]; 2]; 2] }).collect();
+        let m = self.pieces.len();
+        let n = self.n();
+        for k in if ring { 0 } else { 1 }..m {
+            // The piece before the corner, and the one after it.
+            let (x, y) = ((k + m - 1) % m, k);
+            let (p, q) = ((self.pieces[x].b, 0.5 * (self.pieces[x].a + self.pieces[x].b)), (self.pieces[y].a, 0.5 * (self.pieces[y].a + self.pieces[y].b)));
+            for e in 0..2 {
+                let i = if e == 0 { 0 } else { n - 1 };
+                if self.tracks[i].join == Join::Touch { continue; }
+                let at = |(s, lean): (f64, f64)| { let a = self.tracks[i].at(self.maps[i].at(s, 0), self.maps[i].at(lean, 0)); a.beside.map(|b| (a.t, b)) };
+                let Some(((t, a), (r, b))) = at(p).zip(at(q)) else { continue };
+                if t.angle(r) < 1e-6 && a.n.angle(b.n) < 1e-6 { continue; }
+                // Both tangent planes hold only one direction, if they are not the same.
+                let mid = a.out + b.out;
+                let turned = a.n.cross(b.n);
+                let c = if turned.norm() > 0.01 { let c = turned.normalized().unwrap_or(mid); if c.dot(mid) < 0.0 { -c } else { c } } else { mid.normalized().unwrap_or(a.out) };
+                let now = |s: &Self, (at, lean): (f64, f64), t: Vec3, out: Vec3| { let d = s.row(at, lean)[n + 2 * e]; d.dot(t) / d.dot(out) };
+                let (u, v) = (c.dot(t) / c.dot(a.out), c.dot(r) / c.dot(b.out));
+                if !(u.abs() < 20.0 && v.abs() < 20.0) { continue; }
+                // The other end of a piece may have changed what is asked for here only by nothing: its part is gone by then.
+                let (u, v) = (u - now(self, p, t, a.out), v - now(self, q, r, b.out));
+                self.pieces[x].add[e][1][0] = u;
+                self.pieces[y].add[e][0][0] = v;
+                if self.tracks[i].join < Join::Curved || turned.norm() <= 0.01 { continue; }
+                let (d, f) = (self.row(p.0, p.1)[n + 2 * e], self.row(q.0, q.1)[n + 2 * e]);
+                let (k1, k2, g) = (a.bends(d), b.bends(f), a.n.dot(b.n));
+                let z = (a.n * (k1 - g * k2) + b.n * (k2 - g * k1)) / (1.0 - g * g);
+                self.pieces[x].add[e][1][1..].copy_from_slice(&[z.dot(t), z.dot(a.out)]);
+                self.pieces[y].add[e][0][1..].copy_from_slice(&[z.dot(r), z.dot(b.out)]);
+            }
+        }
     }
 
     /// How a guide is away from the surface without it.
@@ -212,9 +251,9 @@ fn crossing(a: &Track, b: &Track) -> (f64, f64, f64) {
     (best.1, best.2, best.0)
 }
 
-pub fn over(cx: &Ctx, across: &[Rail<'_, Body>], along: &[Rail<'_, Body>]) -> Res<Net> { guard(WHAT, || through(cx, across, along)) }
+pub fn over(cx: &Ctx, across: &[Rail<'_, Body>], along: &[Rail<'_, Body>]) -> Res<Body> { guard(WHAT, || through(cx, across, along)) }
 
-fn through(cx: &Ctx, across: &[Rail<'_, Body>], along: &[Rail<'_, Body>]) -> Res<Net> {
+fn through(cx: &Ctx, across: &[Rail<'_, Body>], along: &[Rail<'_, Body>]) -> Res<Body> {
     if across.len() < 2 { return Err(KernelError::failed("a surface between lines needs at least two of them")); }
     let mut tracks = across.iter().map(Track::new).collect::<Res<Vec<_>>>()?;
     let mut guides = along.iter().map(Track::new).collect::<Res<Vec<_>>>()?;
@@ -308,7 +347,8 @@ fn through(cx: &Ctx, across: &[Rail<'_, Body>], along: &[Rail<'_, Body>]) -> Res
 
     let level = |t: &Track| t.join as usize;
     let cross = Cross::new(v.clone(), [level(&tracks[0]), level(&tracks[n - 1])]).because(WHAT)?;
-    let mut skin = Skin { tracks, maps, cross, guides: vec![], across: None, more: vec![] };
+    let mut skin = Skin { tracks, maps, cross, guides: vec![], across: None, more: vec![], pieces: vec![] };
+    skin.meet(&ends, ring);
     if !guides.is_empty() {
         // What the guides ask for at the ends, beside what would be there without them.
         let across = if ring { Cross::ring(at.clone(), 1.0) } else { Cross::new(at.clone(), [0, 0]) }.because(WHAT)?;
@@ -376,7 +416,8 @@ fn through(cx: &Ctx, across: &[Rail<'_, Body>], along: &[Rail<'_, Body>]) -> Res
     };
     let bad = crate::ask::check(&body)?;
     if !bad.is_empty() || body.mass()?.area <= 0.0 { note("net", &bad); return Err(KernelError::failed("the surface would run into itself").hint("change the lines, or make it weaker at its edges")); }
-    Ok(Net { body, off: off.0, at: off.1 })
+    if off.0 > GAP { cx.remark(format!("the surface runs {} mm beside the line at {}, because it goes over into the surfaces at its edges", short(off.0), say(off.1)), "let the line begin and end with the direction and the bend of these surfaces"); }
+    Ok(body)
 }
 
 /// Where a ring has to begin so that `from` becomes its start.

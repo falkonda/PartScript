@@ -49,7 +49,7 @@ pub use swell::{Course, Stand, courses};
 
 use fail::Res;
 use kern_math::{Aabb3, Frame, Transform, Vec3};
-use kern_script::kernel::{BoolOp, By, Chamfer, Ctx, EdgeInfo, FaceInfo, Format, Law, Mass, Part, Path, Profile, Strip};
+use kern_script::kernel::{BoolOp, By, Chamfer, Ctx, EdgeInfo, FaceInfo, Format, Join, Law, Mass, Part, Path, Profile, Rail, Seam, Strip};
 
 /// How many threads the kernel itself may use, in the whole program; 0 means every core. Threads of the language are apart
 /// from these: give [`kern_script::Options`] a pool of the same size.
@@ -96,7 +96,10 @@ impl kern_script::Kernel for Occt {
     fn split(&self, cx: &Ctx, b: &Body, by: &By<'_, Body>) -> Res<[Vec<Body>; 2]> { fail::stoppable(cx, || cleave::split(cx, b, by)) }
     fn score(&self, cx: &Ctx, b: &Body, faces: &[usize], by: &[By<'_, Body>]) -> Res<Body> { fail::stoppable(cx, || score::score(cx, b, faces, by)) }
     fn extend(&self, cx: &Ctx, b: &Body, edges: &[usize], d: f64) -> Res<Body> { fail::stoppable(cx, || skin::extend(cx, b, edges, d)) }
-    fn patch(&self, cx: &Ctx, edges: &[(&Body, &[usize])], lines: &[Path], smooth: bool, full: f64) -> Res<Vec<Body>> { fail::stoppable(cx, || patch::over(cx, edges, lines, smooth, full)) }
+    fn patch(&self, cx: &Ctx, edges: &[(&Body, &[usize], Join)], lines: &[Path], inner: &[Path], full: f64) -> Res<Vec<Body>> { fail::stoppable(cx, || patch::over(cx, edges, lines, inner, full)) }
+    fn net(&self, cx: &Ctx, across: &[Rail<'_, Body>], along: &[Rail<'_, Body>]) -> Res<Body> { fail::stoppable(cx, || net::over(cx, across, along)) }
+    fn seam(&self, b: &Body, edge: usize) -> Res<Seam> { join::inside(b, edge) }
+    fn between(&self, a: &Body, edge: usize, b: &Body, edges: &[usize]) -> Res<Seam> { join::between(a, edge, b, edges) }
     fn ruled(&self, cx: &Ctx, b: &Body, edges: &[usize], along: Option<Vec3>, d: f64, angle: f64, other: bool) -> Res<Vec<Body>> { fail::stoppable(cx, || ruled::along(cx, b, edges, along, d, angle, other)) }
     fn remove(&self, cx: &Ctx, b: &Body, f: &[usize]) -> Res<Vec<Body>> { fail::stoppable(cx, || change::remove(cx, b, f)) }
     fn replace(&self, cx: &Ctx, b: &Body, f: &[usize], by: &By<'_, Body>) -> Res<Vec<Body>> { fail::stoppable(cx, || change::replace(cx, b, f, by)) }

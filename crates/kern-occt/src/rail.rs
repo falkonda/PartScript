@@ -117,7 +117,7 @@ impl Track {
         let k = self.upto[1..self.upto.len() - 1].partition_point(|x| *x <= near);
         let mut x = wrap(s) * l;
         // Just over the start of a ring.
-        if self.ring { if x - self.upto[k] > 0.5 * l && k == 0 { x -= l; } else if self.upto[k + 1] - x > 0.5 * l && k + 1 == self.rims.len() && x < self.upto[k] { x += l; } }
+        if self.ring { if x - near > 0.5 * l { x -= l; } else if near - x > 0.5 * l { x += l; } }
         (k, (x - self.upto[k]).clamp(0.0, self.upto[k + 1] - self.upto[k]))
     }
 
@@ -160,8 +160,16 @@ impl Track {
             let (a, b) = (&self.rims[(k + n - 1) % n], &self.rims[k]);
             let way = |r: &Rim, s: f64| r.c.d1(r.own(s)).1 * if r.rev { -1.0 } else { 1.0 };
             let s = self.upto[k] / self.len();
-            (if self.ring { (s - self.shift).rem_euclid(1.0) } else { s }, way(a, 1.0).angle(way(b, 0.0)) > CORNER)
+            (if self.ring { (s - self.shift).rem_euclid(1.0) } else { s }, way(a, 1.0).angle(way(b, 0.0)) > CORNER || self.creased(k))
         }).collect()
+    }
+
+    /// Whether the faces beside two pieces meet with a kink. `k` is the later piece.
+    fn creased(&self, k: usize) -> bool {
+        if self.join == Join::Touch { return false; }
+        let n = self.rims.len();
+        let look = |r: &Rim, at: f64| { let e = r.side.as_ref()?; let t = r.own(at); let uv = if e.skin.surf.is_plane() { place(&e.skin.surf, r.c.d0(t), Vec2::ZERO) } else { e.skin.uv_at(&e.edge, e.reversed, t)? }; e.skin.normal(uv.x, uv.y) };
+        look(&self.rims[(k + n - 1) % n], 1.0).zip(look(&self.rims[k], 0.0)).is_some_and(|(a, b)| a.angle(b) > CORNER)
     }
 
     /// Places inside its pieces where the curves themselves are less smooth. None if there are a great many: a fit finds them.

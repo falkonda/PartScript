@@ -1,6 +1,6 @@
 //! Runs one operation of the graph on a kernel.
 use crate::diag::{num, point};
-use crate::graph::{Field, HolePoint, HoleSpec, Op};
+use crate::graph::{Field, HolePoint, HoleSpec, Lead, Op};
 use crate::kernel::*;
 use crate::select::{Ids, Sel, SelError, Topo, What, axis, list, pick};
 use crate::shape::face_frame;
@@ -109,6 +109,9 @@ pub fn run<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cancel: &Cancel) -> Outcome
     Outcome { val, warnings }
 }
 
+/// Edges in which only one face ends.
+fn open(t: &Topo) -> Vec<usize> { (0..t.edges.len()).filter(|e| t.edges[*e].faces[0] == t.edges[*e].faces[1]).collect() }
+
 fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut Vec<Warn>) -> Res<Val<K::Body>> {
     let last = job.ops.len() - 1;
     let input = &job.inputs;
@@ -160,20 +163,36 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             for i in input { v.extend(bodies(i)?.iter()); }
             Val::Body(Arc::new(k.sew(cx, &v, *gap)?))
         }
-        Op::Patch { sels, lines, smooth, bulge } => {
-            let mut v: Vec<(&K::Body, Vec<usize>)> = vec![];
-            for (s, i) in sels.iter().zip(input.chunks(2)) {
+        Op::Patch { sels, lines, inner, bulge } => {
+            let mut v: Vec<(&K::Body, Vec<usize>, Join)> = vec![];
+            for ((s, join), i) in sels.iter().zip(input.chunks(2)) {
                 let t = topology(&i[1])?;
-                let hit = match s { Some(s) => pick(s, t, What::Edges)?, None => (0..t.edges.len()).filter(|e| t.edges[*e].faces[0] == t.edges[*e].faces[1]).collect() };
+                let hit = match s { Some(s) => pick(s, t, What::Edges)?, None => open(t) };
                 if s.is_none() && hit.is_empty() { return Err(Fail::op("the body has no open edge", "choose edges, such as patch(b.edges(top))")); }
-                v.extend(bodies(&i[0])?.iter().zip(split(t, &hit, What::Edges)));
+                v.extend(bodies(&i[0])?.iter().zip(split(t, &hit, What::Edges)).map(|(b, e)| (b, e, *join)));
             }
-            let v: Vec<(&K::Body, &[usize])> = v.iter().map(|(b, e)| (*b, &e[..])).collect();
-            Val::Body(Arc::new(k.patch(cx, &v, &lines.iter().map(|p| (**p).clone()).collect::<Vec<_>>(), *smooth, *bulge)?))
+            let v: Vec<(&K::Body, &[usize], Join)> = v.iter().map(|(b, e, j)| (*b, &e[..], *j)).collect();
+            let own = |l: &[Arc<Path>]| l.iter().map(|p| (**p).clone()).collect::<Vec<_>>();
+            Val::Body(Arc::new(k.patch(cx, &v, &own(lines), &own(inner), *bulge)?))
+        }
+        Op::Net { across, along } => {
+            let mut from = input.chunks(2);
+            let mut v: Vec<(Option<(&K::Body, Vec<usize>)>, &Lead, Join, f64)> = vec![];
+            for (l, join, full) in across.iter().chain(along) {
+                let Lead::Edges(s) = l else { v.push((None, l, *join, *full)); continue };
+                let i = from.next().ok_or_else(|| Fail::op("internal error: a line has no body", ""))?;
+                let t = topology(&i[1])?;
+                let hit = match s { Some(s) => pick(s, t, What::Edges)?, None => open(t) };
+                let mut own = bodies(&i[0])?.iter().zip(split(t, &hit, What::Edges)).filter(|x| !x.1.is_empty());
+                let (Some(one), None) = (own.next(), own.next()) else { return Err(Fail::op(if hit.is_empty() { "the body has no open edge" } else { "the edges of one line belong to several bodies" }, "choose edges in a row, such as blend(a.edges(right),b.edges(left))")) };
+                v.push((Some(one), l, *join, *full));
+            }
+            let v: Vec<Rail<'_, K::Body>> = v.iter().filter_map(|(e, l, join, full)| Some(Rail { line: match (e, l) { (Some((b, e)), _) => Line::Edges(*b, e), (None, Lead::Path(p)) => Line::Path(p), _ => return None }, join: *join, full: *full })).collect();
+            one(k.net(cx, &v[..across.len()], &v[across.len()..])?)
         }
         Op::Ruled { sel, d, angle, along, other } => {
             let t = topology(&input[1])?;
-            let hit = match sel { Some(s) => pick(s, t, What::Edges)?, None => (0..t.edges.len()).filter(|e| t.edges[*e].faces[0] == t.edges[*e].faces[1]).collect() };
+            let hit = match sel { Some(s) => pick(s, t, What::Edges)?, None => open(t) };
             if sel.is_none() && hit.is_empty() { return Err(Fail::op("the body has no open edge", "choose edges, such as ruled(b.edges(top),10)")); }
             let mut v = vec![];
             for (b, e) in bodies(&input[0])?.iter().zip(split(t, &hit, What::Edges)) { if !e.is_empty() { v.extend(k.ruled(cx, b, &e, *along, *d, *angle, *other)?); } }
@@ -341,6 +360,25 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
         }
         Op::Solids => Val::Num(body()?.len() as f64),
         Op::Inside(p) => { for b in body()?.iter() { if k.contains(b, *p)? { return Ok(Val::Bool(true)); } } Val::Bool(false) }
+        Op::Seam { sel, to } => {
+            let t = topology(&input[1])?;
+            let hit = match sel { Some(s) => pick(s, t, What::Edges)?, None if to.is_some() => open(t), None => (0..t.edges.len()).filter(|e| t.edges[*e].faces[0] != t.edges[*e].faces[1]).collect() };
+            if hit.is_empty() { return Err(Fail::op("there is no edge to measure", "choose edges where two faces meet, such as seam(b.edges(top))")); }
+            let list: Vec<(&K::Body, usize)> = bodies(&input[0])?.iter().zip(split(t, &hit, What::Edges)).flat_map(|(b, e)| e.into_iter().map(move |e| (b, e))).collect();
+            let v: Vec<Seam> = if let Some(s) = to {
+                let t = topology(&input[3])?;
+                let hit = match s { Some(s) => pick(s, t, What::Edges)?, None => open(t) };
+                let other: Vec<(&K::Body, Vec<usize>)> = bodies(&input[2])?.iter().zip(split(t, &hit, What::Edges)).filter(|x| !x.1.is_empty()).collect();
+                if other.is_empty() { return Err(Fail::op("the other body has no open edge", "choose edges, such as seam(a.edges(right),to=b.edges(left))")); }
+                list.par_iter().map(|(b, e)| {
+                    let mut v = other.iter().map(|(o, e2)| k.between(b, *e, o, e2)).collect::<KResult<Vec<_>>>()?;
+                    v.sort_by(|a, b| a.gap.total_cmp(&b.gap));
+                    Ok(v.swap_remove(0))
+                }).collect::<KResult<_>>()?
+            } else { list.par_iter().map(|(b, e)| k.seam(b, *e)).collect::<KResult<_>>()? };
+            let most = |f: fn(&Seam) -> f64| v.iter().map(f).fold(0.0, f64::max);
+            Val::Vec(Vec3::new(most(|s| s.gap), most(|s| s.angle).to_degrees(), 100.0 * most(|s| s.jump)))
+        }
         Op::Distance | Op::Overlap => {
             let (a, b) = (body()?, bodies(&input[1])?);
             let pairs: Vec<(&K::Body, &K::Body)> = a.iter().flat_map(|x| b.iter().map(move |y| (x, y))).collect();

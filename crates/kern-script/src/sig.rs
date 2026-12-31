@@ -153,7 +153,8 @@ ellipse_arc(center:list,a:list,b:list,end:list) elem
 helix(r:num,pitch:num,turns:num,grow:num=) path
 loft(*shapes:shape|path|list,ruled:bool=) body
 sew(*bodies:body|list,gap:num=) body
-patch(*rims:body|pick|path|list,smooth:bool=,bulge:num=) body
+patch(*rims:body|pick|path|list,smooth:bool=,bulge:num=,join:str|list=,through:path|list=) body
+blend(*lines:body|pick|path|list,along:body|pick|path|list=,join:str|list=,strength:num|list=) body
 ruled(edges:body|pick,d:num,angle:num=,along:list=,other:bool=) body
 union(*bodies:body|shape|list) body|shape
 load(name:str,layer:str=) body|shape|list
@@ -165,6 +166,7 @@ facing(dir:list) sel
 along(dir:list) sel
 dist(a:body|list,b:body|list) num
 overlap(a:body|list,b:body|list) num
+seam(edges:body|pick,to:body|pick=) list
 export(b:body|shape|list,file:str) none
 print(*values:any) none
 sqrt(x:num) num

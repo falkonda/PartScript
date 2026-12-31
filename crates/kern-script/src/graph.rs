@@ -5,7 +5,7 @@
 //! in the script, so a cached body carries the same ids as a freshly built one.
 use crate::ast::Name;
 use crate::hash::Hasher;
-use crate::kernel::{BoolOp, Law, Path, Profile, Seg2, Seg3};
+use crate::kernel::{BoolOp, Join, Law, Path, Profile, Seg2, Seg3};
 use crate::select::{Ids, Sel, What};
 use crate::value::{Feat, NodeId};
 use kern_math::{Frame, Transform, Vec2, Vec3};
@@ -35,6 +35,15 @@ pub enum HolePoint {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field { Volume, Area, Center, Size, Valid }
+
+/// A line that a surface runs through: edges of a body, all open ones without a selector, or a path. Edges take a body and its topology
+/// from the inputs.
+#[derive(Clone, Debug)]
+pub enum Lead { Edges(Option<Sel<Ids>>), Path(Arc<Path>) }
+
+impl Lead {
+    fn feed(&self, h: &mut Hasher) { match self { Lead::Edges(s) => { h.u64(1 + u64::from(s.is_some())); s.iter().for_each(|s| s.feed(h)); } Lead::Path(p) => { h.u64(3); feed_path(h, p); } } }
+}
 
 #[derive(Clone, Debug)]
 pub enum Op {
@@ -69,7 +78,9 @@ pub enum Op {
     /// Joins surfaces along edges closer than this. All inputs are bodies.
     Sew(f64),
     /// Fills closed runs of edges and lines. Inputs: a body and its topology for each selector; without one all its open edges count.
-    Patch { sels: Vec<Option<Sel<Ids>>>, lines: Vec<Arc<Path>>, smooth: bool, bulge: f64 },
+    Patch { sels: Vec<(Option<Sel<Ids>>, Join)>, lines: Vec<Arc<Path>>, inner: Vec<Arc<Path>>, bulge: f64 },
+    /// A surface through lines, one after the other, and through others that cross them.
+    Net { across: Vec<(Lead, Join, f64)>, along: Vec<(Lead, Join, f64)> },
     /// Straight lines out of edges, or out of all open ones, at an angle to the face beside them or to a direction. Inputs: body, its topology.
     Ruled { sel: Option<Sel<Ids>>, d: f64, angle: f64, along: Option<Vec3>, other: bool },
     Section(Frame),
@@ -112,6 +123,8 @@ pub enum Op {
     /// Inputs: two bodies.
     Distance,
     Overlap,
+    /// How faces meet in edges, or at edges that lie beside others. Inputs: body and topology, twice in the second case.
+    Seam { sel: Option<Sel<Ids>>, to: Option<Option<Sel<Ids>>> },
     /// Input: mass, bounds or check.
     Get(Field),
     /// Input: topology.
@@ -186,10 +199,18 @@ impl Op {
             Op::Flat(p) => { h.u64(124); feed_profile(h, p); }
             Op::Thicken(a, b) => { h.u64(125).f64(*a).f64(*b); }
             Op::Sew(gap) => { h.u64(126).f64(*gap); }
-            Op::Patch { sels, lines, smooth, bulge } => {
-                h.u64(130).u64(u64::from(*smooth)).f64(*bulge).u64(sels.len() as u64);
-                for s in sels { h.u64(u64::from(s.is_some())); s.iter().for_each(|s| s.feed(h)); }
-                lines.iter().for_each(|p| feed_path(h, p));
+            Op::Patch { sels, lines, inner, bulge } => {
+                h.u64(130).f64(*bulge).u64(sels.len() as u64).u64(lines.len() as u64);
+                for (s, j) in sels { h.u64(*j as u64).u64(u64::from(s.is_some())); s.iter().for_each(|s| s.feed(h)); }
+                lines.iter().chain(inner).for_each(|p| feed_path(h, p));
+            }
+            Op::Net { across, along } => {
+                h.u64(132).u64(across.len() as u64).u64(along.len() as u64);
+                for (l, j, k) in across.iter().chain(along) { h.u64(*j as u64).f64(*k); l.feed(h); }
+            }
+            Op::Seam { sel, to } => {
+                h.u64(133).u64(u64::from(sel.is_some())).u64(to.as_ref().map_or(0, |t| 1 + u64::from(t.is_some())));
+                sel.iter().chain(to.iter().flatten()).for_each(|s| s.feed(h));
             }
             Op::Ruled { sel, d, angle, along, other } => {
                 h.u64(131).f64(*d).f64(*angle).u64(u64::from(*other)).u64(u64::from(along.is_some())).u64(u64::from(sel.is_some()));
@@ -262,6 +283,8 @@ impl Op {
             Op::Thicken(..) => "thicken",
             Op::Sew(_) => "sew",
             Op::Patch { .. } => "patch",
+            Op::Net { .. } => "blend",
+            Op::Seam { .. } => "seam",
             Op::Ruled { .. } => "ruled",
             Op::Load { .. } => "load",
             Op::Bool(BoolOp::Union) => "union",
@@ -300,7 +323,7 @@ impl Op {
 
     /// Makes a body, as opposed to a query.
     pub fn is_body(&self) -> bool {
-        !matches!(self, Op::Topo | Op::Mass | Op::Bounds | Op::Check | Op::Solids | Op::Inside(_) | Op::Distance | Op::Overlap | Op::Get(_) | Op::Count(..) | Op::Describe(..) | Op::Info)
+        !matches!(self, Op::Topo | Op::Mass | Op::Bounds | Op::Check | Op::Solids | Op::Inside(_) | Op::Distance | Op::Overlap | Op::Seam { .. } | Op::Get(_) | Op::Count(..) | Op::Describe(..) | Op::Info)
     }
 
     /// The first input is a body whose features live on in the result.

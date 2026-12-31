@@ -6,10 +6,10 @@ use crate::eval::{Ev, Eval, Halt, err};
 use crate::exec::{Fail, is_length, seats};
 use crate::drawing;
 use crate::flat;
-use crate::graph::{Field, HolePoint, HoleSpec, Op};
+use crate::graph::{Field, HolePoint, HoleSpec, Lead, Op};
 use crate::hash::Hasher;
 use crate::hull;
-use crate::kernel::{Bend, BoolOp, EdgeInfo, EdgeKind, Kernel, Law, Nurbs, Origin, Profile};
+use crate::kernel::{Bend, BoolOp, EdgeInfo, EdgeKind, Join, Kernel, Law, Nurbs, Origin, Profile};
 use crate::select::{CORNERS, Ids, Sel, Topo, What, Word, axis, pick};
 use crate::shape::{self, Bad, Elem};
 use crate::sig::{Sig, Slot, Ty};
@@ -565,6 +565,43 @@ impl<K: Kernel> Eval<'_, K> {
     fn body(&mut self, line: u32, op: Op) -> Ev<Value> { Ok(Value::Body(self.push(line, op, vec![])?)) }
     fn shape(&self, line: u32, p: Result<Profile, Bad>) -> Ev<Value> { Ok(Value::Shape(Arc::new(bad(line, p)?))) }
 
+    /// The words for how a surface goes over into others.
+    fn joins(&mut self, line: u32, b: &mut Bound) -> Ev<Vec<Join>> {
+        let v = match b.take("join") { None | Some(Value::None) => return Ok(vec![]), Some(v) => self.settle(line, v)? };
+        let all: Vec<Value> = match v { Value::List(l) => l.items.to_vec(), v => vec![v] };
+        all.into_iter().map(|v| match &v {
+            Value::Str(s) if &**s == "touch" => Ok(Join::Touch),
+            Value::Str(s) if &**s == "tangent" => Ok(Join::Tangent),
+            Value::Str(s) if &**s == "curvature" => Ok(Join::Curved),
+            v => err(line, format!("there is no join {}", self.what(v)), "use \"touch\", \"tangent\" or \"curvature\""),
+        }).collect()
+    }
+
+    /// Edges of a body, or all open ones of it.
+    fn edged(&mut self, line: u32, v: Value, name: &str) -> Ev<(Option<Sel<Ids>>, Vec<NodeId>)> {
+        match v {
+            Value::Pick(p) if p.what == What::Edges => { let (t, s) = self.resolve(line, &p.sel, p.body, What::Edges, &p.text)?; Ok((Some(s), vec![p.body, t])) }
+            Value::Body(n) => { let t = self.topo(line, n)?; Ok((None, vec![n, t])) }
+            v => err(line, format!("{name} takes edges, not {}", self.what(&v)), format!("{name}(a.edges(right),...)")),
+        }
+    }
+
+    /// Lines for a surface to run through, in their order.
+    fn leads(&mut self, line: u32, v: Value, name: &str, what: &str) -> Ev<Vec<(Lead, Vec<NodeId>)>> {
+        let mut out = vec![];
+        let mut todo = vec![v];
+        while let Some(v) = todo.pop() {
+            self.charge(line, 1)?;
+            match v {
+                Value::Path(p) => out.push((Lead::Path(p), vec![])),
+                Value::List(l) => todo.extend(l.items.iter().rev().cloned()),
+                v @ (Value::Pick(_) | Value::Body(_)) => { let (s, f) = self.edged(line, v, name)?; out.push((Lead::Edges(s), f)); }
+                v => return err(line, format!("{what} of {name} is {}, not a line", self.what(&v)), "give edges or paths"),
+            }
+        }
+        Ok(out)
+    }
+
     /// An argument that is True or False.
     fn switch(&mut self, line: u32, b: &mut Bound, name: &str) -> Ev<bool> {
         Ok(match b.take(name) { Some(v) => matches!(self.settle(line, v)?, Value::Bool(true)), None => false })
@@ -947,6 +984,8 @@ impl<K: Kernel> Eval<'_, K> {
             }
             "patch" => {
                 let smooth = self.switch(line, b, "smooth")?;
+                let joins = self.joins(line, b)?;
+                let inner = match b.take("through") { None | Some(Value::None) => vec![], Some(v) => self.leads(line, v, "patch", "through")?.into_iter().map(|(l, _)| match l { Lead::Path(p) => Ok(p), Lead::Edges(_) => err(line, "through takes paths", "patch(rim,through=path([0,0,5],[10,0,8]))") }).collect::<Ev<_>>()? };
                 let bulge = match self.opt_num(line, b, "bulge")? { Some(x) => self.positive(line, x, "bulge")?, None => 1.0 };
                 let (mut lines, mut sels, mut from) = (vec![], vec![], vec![]);
                 let mut todo: Vec<Value> = std::mem::take(&mut b.rest).into_iter().rev().collect();
@@ -961,7 +1000,42 @@ impl<K: Kernel> Eval<'_, K> {
                     }
                 }
                 if lines.is_empty() && sels.is_empty() { return err(line, "patch needs something to fill", "patch(tube.edges(top)) or patch(path) with a closed path"); }
-                Ok(Value::Body(self.push(line, Op::Patch { sels, lines, smooth, bulge }, from)?))
+                let n = sels.len();
+                let join = |i: usize| match &joins[..] { [] => if smooth { Join::Tangent } else { Join::Touch }, [j] => *j, j => j[i] };
+                if joins.len() > 1 && joins.len() != n { return err(line, format!("join has {} words for {n} groups of edges", joins.len()), "give one word for all, or one for each argument that is edges"); }
+                let sels = sels.into_iter().enumerate().map(|(i, s)| (s, join(i))).collect();
+                Ok(Value::Body(self.push(line, Op::Patch { sels, lines, inner, bulge }, from)?))
+            }
+            "blend" => {
+                let joins = self.joins(line, b)?;
+                let full = match b.take("strength") { None | Some(Value::None) => vec![], Some(v) => self.numbers(line, v, "a strength")? };
+                let rest = std::mem::take(&mut b.rest);
+                let rest = self.list(line, rest)?;
+                let across = self.leads(line, rest, "blend", "an argument")?;
+                let along = match b.take("along") { None | Some(Value::None) => vec![], Some(v) => self.leads(line, v, "blend", "along")? };
+                let (n, m) = (across.len(), along.len());
+                if n < 2 { return err(line, "blend needs at least two lines", "blend(a.edges(right),b.edges(left))"); }
+                // The outer lines: the first and the last, then the same of those along.
+                let place = |i: usize| if i == 0 { Some(0) } else if i == n - 1 { Some(1) } else if i == n && m > 1 { Some(2) } else if i > n && i == n + m - 1 { Some(3) } else { None };
+                for (what, k) in [("join", joins.len()), ("strength", full.len())] { if !matches!(k, 0 | 1 | 2 | 4) { return err(line, format!("{what} has {k} values"), "give one for all, two for the first and the last line, or four with those along"); } }
+                if let Some(x) = full.iter().find(|x| !is_length(**x)) { return err(line, format!("the strength is {x}"), "1 is round, less is weaker, more is stronger"); }
+                let (mut leads, mut from) = (vec![], vec![]);
+                for (i, (l, f)) in across.into_iter().chain(along).enumerate() {
+                    let edge = matches!(l, Lead::Edges(_));
+                    let at = place(i);
+                    let join = match (&joins[..], at) { ([], Some(0 | 1)) if edge => Join::Curved, ([j], Some(_)) if edge => *j, ([_, _], Some(k)) if k < 2 => joins[k], ([_, _, _, _], Some(k)) => joins[k], _ => Join::Touch };
+                    let k = match (&full[..], at) { ([k], Some(_)) => *k, ([_, _] | [_, _, _, _], Some(k)) if k < full.len() => full[k], _ => 1.0 };
+                    from.extend(f);
+                    leads.push((l, join, k));
+                }
+                let along = leads.split_off(n);
+                Ok(Value::Body(self.push(line, Op::Net { across: leads, along }, from)?))
+            }
+            "seam" => {
+                let v = b.take("edges").unwrap_or(Value::None);
+                let (sel, mut from) = self.edged(line, v, "seam")?;
+                let to = match b.take("to") { None | Some(Value::None) => None, Some(v) => { let (s, f) = self.edged(line, v, "seam")?; from.extend(f); Some(s) } };
+                Ok(Value::Lazy(self.push(line, Op::Seam { sel, to }, from)?, Ty::LIST))
             }
             "ruled" => {
                 let d = self.length(line, b, "d")?;

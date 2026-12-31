@@ -383,7 +383,14 @@ pub trait Kernel: Send + Sync {
 
     /// Surfaces over closed runs of edges and lines, one for each run. A `smooth` one goes over into the faces beside its edges without a
     /// kink, and `full` says how far it bulges then, 1 being round.
-    fn patch(&self, cx: &Ctx, edges: &[(&Self::Body, &[usize])], lines: &[Path], smooth: bool, full: f64) -> KResult<Vec<Self::Body>>;
+    fn patch(&self, cx: &Ctx, edges: &[(&Self::Body, &[usize], Join)], lines: &[Path], inner: &[Path], full: f64) -> KResult<Vec<Self::Body>>;
+    /// A surface through the lines of `across`, one after the other, and through those of `along`, which cross them all. The first and
+    /// the last of each may be edges whose faces it goes over into.
+    fn net(&self, cx: &Ctx, across: &[Rail<'_, Self::Body>], along: &[Rail<'_, Self::Body>]) -> KResult<Self::Body>;
+    /// How the two faces meet in this edge.
+    fn seam(&self, body: &Self::Body, edge: usize) -> KResult<Seam>;
+    /// How the face at an edge meets those at edges of another body, which lie beside it.
+    fn between(&self, a: &Self::Body, edge: usize, b: &Self::Body, edges: &[usize]) -> KResult<Seam>;
 
     /// Straight lines of the length `d` out of every place of some edges, one surface for each run of them. They leave at `angle` to the face
     /// beside the edge, away from it at 0 and upright on it at a quarter turn, or to the direction `along`. Of the two faces at each
