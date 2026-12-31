@@ -1,8 +1,9 @@
 //! What a screen needs of a body: triangles with smooth directions, the lines of its edges, and where every face lies.
 use crate::body::Body;
 use crate::fail::{Explain, Res, guard, note};
-use crate::geom::{Curve, Surf, SurfKind, at, motion};
+use crate::geom::{Curve, CurveKind, Surf, SurfKind, at, motion};
 use kern_math::{Transform, Vec3};
+use kern_script::kernel::Nurbs;
 use occt_mesh::{IncrementalMesh, Parameters, PolygonOnTriangulation, Triangulation};
 use occt_topo::Face;
 use rayon::prelude::*;
@@ -276,8 +277,37 @@ pub fn moved(faces: &[ShownFace], b: &Body, t: &Transform) -> Vec<ShownFace> {
 /// Places along an edge: both ends of a straight one, more of the others.
 pub fn trace(b: &Body, edge: usize) -> Vec<Vec3> {
     let Some(c) = b.parts.edges.get(edge).and_then(|e| Curve::of(&e.edge)) else { return vec![] };
-    let n = if matches!(c.kind, crate::geom::CurveKind::Line { .. }) { 1 } else { 24 };
+    let n = if matches!(c.kind, CurveKind::Line { .. }) { 1 } else { 24 };
     (0..=n).map(|i| c.d0(c.a + (c.b - c.a) * i as f64 / n as f64)).collect()
+}
+
+/// What an edge is exactly, from its first end to its last, the same way as [`trace`] goes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Way {
+    Straight { a: Vec3, b: Vec3 },
+    /// `c + u cos t + v sin t` from 0 on to `sweep`, which is more than zero. `u` and `v` are square to each other only at the ends of the axes.
+    /// A circle or a part of one if they are square and equally long, else an ellipse.
+    Round { c: Vec3, u: Vec3, v: Vec3, sweep: f64 },
+    /// `exact` tells that it is the curve itself, and not one that is nowhere farther from it than asked for.
+    Free { curve: Nurbs<Vec3>, exact: bool },
+}
+/// The exact form of an edge. What has none, like a line at a distance from a free curve, comes as a spline that stays within `tol`.
+pub fn way(b: &Body, edge: usize, tol: f64) -> Option<Way> {
+    let c = Curve::of(&b.parts.edges.get(edge)?.edge)?;
+    let round = |o: Vec3, p: Vec3, q: Vec3| { let (s, k) = c.a.sin_cos(); Way::Round { c: o, u: p * k + q * s, v: q * k - p * s, sweep: (c.b - c.a).min(std::f64::consts::TAU) } };
+    Some(match c.kind {
+        CurveKind::Line { .. } => Way::Straight { a: c.d0(c.a), b: c.d0(c.b) },
+        CurveKind::Circle { at, r } => round(at.o, at.x * r, at.y * r),
+        CurveKind::Ellipse { o, p, q } => round(o, p, q),
+        CurveKind::Other => {
+            let (curve, exact) = c.nurbs(tol)?;
+            // where walls meet even a straight line comes as a spline
+            let (a, b) = (curve.poles[0], curve.poles[curve.poles.len() - 1]);
+            let d = (b - a).normalized().unwrap_or(Vec3::ZERO);
+            let straight = curve.poles.windows(2).all(|p| (p[1] - p[0]).dot(d) >= 0.0) && curve.poles.iter().all(|p| (*p - a).cross(d).norm() < 1e-8);
+            if straight && a != b { Way::Straight { a, b } } else { Way::Free { curve, exact } }
+        }
+    })
 }
 
 fn sorted<'a>(tags: impl Iterator<Item = &'a crate::body::Tags>) -> Vec<u32> {

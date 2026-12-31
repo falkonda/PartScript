@@ -3,6 +3,7 @@
 use crate::fail::{Explain, Res};
 use crate::spline::{Base, Fast};
 use kern_math::{Aabb3, Frame, Vec2, Vec3};
+use kern_script::kernel::Nurbs;
 use occt_geom::geom2d::Curve2d;
 use occt_geom::{Curve as OCurve, GeomCurve, GeomSurface, HCurve, HSurface, Surface as OSurface};
 use occt_gp::{Ax1, Ax2, Ax3, Dir, Pnt, Trsf};
@@ -134,6 +135,33 @@ fn curve_breaks(c: &OCurve, a: f64, b: f64, out: &mut Vec<f64>) {
     }
 }
 
+/// A spline with more poles than this is worth being replaced by one with fewer.
+const MANY: usize = 40;
+
+/// The way along a curve by its length: where its pieces begin, and how long it is up to there.
+struct Even { t: Vec<f64>, s: Vec<f64> }
+impl Even {
+    fn all(&self) -> f64 { self.s[self.s.len() - 1] }
+    /// How long it is up to `t`.
+    fn to(&self, c: &Curve, t: f64) -> f64 { let i = self.t.partition_point(|k| *k <= t).clamp(1, self.t.len() - 1) - 1; self.s[i] + c.piece(self.t[i], t) }
+    /// Where it is so long.
+    fn at(&self, c: &Curve, s: f64) -> f64 {
+        let i = self.s.partition_point(|k| *k <= s).clamp(1, self.s.len() - 1) - 1;
+        let (from, mut lo, mut hi, l) = (self.t[i], self.t[i], self.t[i + 1], self.s[i + 1] - self.s[i]);
+        if s <= self.s[i] || l <= 0.0 { return from; }
+        if s >= self.s[i + 1] { return hi; }
+        let mut t = from + (hi - from) * (s - self.s[i]) / l;
+        for _ in 0..50 {
+            let off = self.s[i] + c.piece(from, t) - s;
+            if off.abs() < 1e-11 * self.all() { break; }
+            if off > 0.0 { hi = t } else { lo = t }
+            let next = t - off / c.d1(t).1.norm();
+            t = if next > lo && next < hi { next } else { 0.5 * (lo + hi) };
+        }
+        t
+    }
+}
+
 impl Curve {
     /// `None` for an edge without a curve in space.
     pub fn of(e: &Edge) -> Option<Self> {
@@ -194,6 +222,70 @@ impl Curve {
         p + d * (t - c)
     }
 
+    /// The same way as one spline, from the first end to the last. It is exact where the curve is a spline, a circle or another conic, and
+    /// within `tol` where it is not, like at a distance from another curve. The second value tells whether it is exact.
+    pub fn nurbs(&self, tol: f64) -> Option<(Nurbs<Vec3>, bool)> {
+        let (a, b) = (self.a, self.b);
+        if !(b - a > 0.0 && (b - a).is_finite()) { return None; }
+        let there = |n: &Nurbs<Vec3>| {
+            let near = 1e-9 * n.poles.iter().fold(1.0, |m: f64, p| m.max(p.norm()));
+            let (lo, hi) = n.domain();
+            n.wrong().is_none() && [0.0, 0.5, 1.0].iter().all(|x| n.poles.len() > 1 && n.at(lo + (hi - lo) * x).dist(self.d0(a + (b - a) * x)) < 10.0 * near)
+        };
+        // Where walls cross, a spline goes through a great many places: far more than it takes to come as near to them as anybody can tell.
+        let rich = |n: &Nurbs<Vec3>| n.poles.len() > MANY;
+        let exact = self.spline().filter(there);
+        if let Some(n) = exact.as_ref().filter(|n| !rich(n)) { return Some((n.clone(), true)); }
+        let fit = || {
+            // Such a spline does not run evenly. By its length it is smooth, and only a corner still is one.
+            let even = self.even();
+            let mut breaks = vec![0.0];
+            if let Some(n) = &exact { breaks.extend(n.knots[n.degree + 1..n.poles.len()].windows(n.degree).filter(|w| w[0] == w[n.degree - 1]).map(|w| even.to(self, w[0]))); }
+            breaks.dedup();
+            breaks.push(even.all());
+            // (where its pieces are made to run into each other it goes up to four times as far away)
+            let s = crate::fit::curve(&breaks, tol / 4.0, |s| Some(self.d0(even.at(self, s))).filter(|p| p.is_finite()), |s, p| p.dist(self.d0(even.at(self, s))))?;
+            let knots = s.knots.at.iter().zip(&s.knots.times).flat_map(|(k, n)| std::iter::repeat_n(*k, *n as usize)).collect();
+            Some(Nurbs { degree: crate::fit::DEGREE, knots, poles: s.poles, weights: vec![] }).filter(|n| n.wrong().is_none()).map(|n| (n, false))
+        };
+        match (fit(), exact) { (Some(f), Some(n)) if 4 * f.0.poles.len() > 3 * n.poles.len() => Some((n, true)), (Some(f), _) => Some(f), (None, n) => n.map(|n| (n, true)) }
+    }
+    /// Exactly the same, or nothing.
+    fn spline(&self) -> Option<Nurbs<Vec3>> {
+        let (a, b) = (self.a, self.b);
+        // between two places of a conic: it leaves both towards the place `tip`, which pulls with `w`
+        let conic = |tip: Vec3, w: f64| Nurbs { degree: 2, knots: vec![a, a, a, b, b, b], poles: vec![self.d0(a), tip, self.d0(b)], weights: if w == 1.0 { vec![] } else { vec![1.0, w, 1.0] } };
+        match self.kind {
+            CurveKind::Line { .. } => return Some(Nurbs { degree: 1, knots: vec![a, a, b, b], poles: vec![self.d0(a), self.d0(b)], weights: vec![] }),
+            CurveKind::Circle { at, r } => return Some(Nurbs::oval(at.o, at.x * r, at.y * r, a, b - a)),
+            CurveKind::Ellipse { o, p, q } => return Some(Nurbs::oval(o, p, q, a, b - a)),
+            CurveKind::Other => {}
+        }
+        let up = |l: &[Pnt]| l.iter().map(|p| put(p, &self.trsf)).collect();
+        match basis_curve(&self.raw) {
+            OCurve::BSpline(s) => {
+                let mut s = s.clone();
+                let (from, to) = (s.knots()[0], s.knots()[s.knots().len() - 1]);
+                if s.is_periodic() || a > from || b < to { s.segment(a, b, 1e-9 * (b - a)).ok()?; }
+                if s.is_periodic() { s.set_not_periodic(); }
+                let knots = s.knots().iter().zip(s.multiplicities()).flat_map(|(k, n)| std::iter::repeat_n(*k, *n as usize)).collect();
+                Some(Nurbs { degree: s.degree() as usize, knots, poles: up(s.poles()), weights: s.weights_opt().map_or(vec![], <[f64]>::to_vec) })
+            }
+            OCurve::Bezier(s) => {
+                let mut s = s.clone();
+                if (a, b) != (0.0, 1.0) { s.segment(a, b).ok()?; }
+                let n = s.degree() as usize + 1;
+                Some(Nurbs { degree: n - 1, knots: [vec![0.0; n], vec![1.0; n]].concat(), poles: up(s.poles()), weights: s.weights_opt().map_or(vec![], <[f64]>::to_vec) })
+            }
+            OCurve::Parabola(_) => { let (p, d) = self.d1(a); Some(conic(p + d * (0.5 * (b - a)), 1.0)) }
+            OCurve::Hyperbola(h) => {
+                let (o, w) = (put(h.position().location(), &self.trsf), (0.5 * (b - a)).cosh());
+                Some(conic(o + (self.d0(0.5 * (a + b)) - o) * (1.0 / w), w))
+            }
+            _ => None,
+        }
+    }
+
     /// Both lie on one line or circle.
     pub fn same(&self, o: &Self) -> bool {
         match (self.kind, o.kind) {
@@ -223,6 +315,13 @@ impl Curve {
     fn piece(&self, a: f64, b: f64) -> f64 {
         let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
         gauss(12).iter().map(|(x, w)| w * h * self.d1(m + h * x).1.norm()).sum()
+    }
+
+    fn even(&self) -> Even {
+        let t = self.breaks();
+        let mut s = vec![0.0];
+        for w in t.windows(2) { s.push(s[s.len() - 1] + self.piece(w[0], w[1])); }
+        Even { t, s }
     }
 
     /// Parameter at half the length.
