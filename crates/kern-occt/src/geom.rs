@@ -237,19 +237,22 @@ impl Curve {
         let rich = |n: &Nurbs<Vec3>| n.poles.len() > MANY;
         let exact = self.spline().filter(there);
         if let Some(n) = exact.as_ref().filter(|n| !rich(n)) { return Some((n.clone(), true)); }
-        let fit = || {
-            // Such a spline does not run evenly. By its length it is smooth, and only a corner still is one.
-            let even = self.even();
-            let mut breaks = vec![0.0];
-            if let Some(n) = &exact { breaks.extend(n.knots[n.degree + 1..n.poles.len()].windows(n.degree).filter(|w| w[0] == w[n.degree - 1]).map(|w| even.to(self, w[0]))); }
-            breaks.dedup();
-            breaks.push(even.all());
-            // (where its pieces are made to run into each other it goes up to four times as far away)
-            let s = crate::fit::curve(&breaks, tol / 4.0, |s| Some(self.d0(even.at(self, s))).filter(|p| p.is_finite()), |s, p| p.dist(self.d0(even.at(self, s))))?;
-            let knots = s.knots.at.iter().zip(&s.knots.times).flat_map(|(k, n)| std::iter::repeat_n(*k, *n as usize)).collect();
-            Some(Nurbs { degree: crate::fit::DEGREE, knots, poles: s.poles, weights: vec![] }).filter(|n| n.wrong().is_none()).map(|n| (n, false))
-        };
-        match (fit(), exact) { (Some(f), Some(n)) if 4 * f.0.poles.len() > 3 * n.poles.len() => Some((n, true)), (Some(f), _) => Some(f), (None, n) => n.map(|n| (n, true)) }
+        let corners: Vec<f64> = exact.iter().flat_map(|n| n.knots[n.degree + 1..n.poles.len()].windows(n.degree).filter(|w| w[0] == w[n.degree - 1]).map(|w| w[0])).collect();
+        let fit = || self.fitted(tol, &corners, |t| Some(self.d0(t)));
+        match (fit(), exact) { (Some(f), Some(n)) if 4 * f.poles.len() > 3 * n.poles.len() => Some((n, true)), (Some(f), _) => Some((f, false)), (None, n) => n.map(|n| (n, true)) }
+    }
+    /// What `f` makes of the places of this curve, as one spline within `tol`. It runs evenly along its length. Only at `corners` it may have one.
+    pub fn fitted(&self, tol: f64, corners: &[f64], f: impl Fn(f64) -> Option<Vec3>) -> Option<Nurbs<Vec3>> {
+        // Such a spline does not run evenly. By its length it is smooth, and only a corner still is one.
+        let even = self.even();
+        let mut breaks = vec![0.0];
+        breaks.extend(corners.iter().map(|t| even.to(self, *t)));
+        breaks.dedup();
+        breaks.push(even.all());
+        // (where its pieces are made to run into each other it goes up to four times as far away)
+        let s = crate::fit::curve(&breaks, tol / 4.0, |s| f(even.at(self, s)).filter(|p| p.is_finite()), |s, p| f(even.at(self, s)).map_or(f64::INFINITY, |q| p.dist(q)))?;
+        let knots = s.knots.at.iter().zip(&s.knots.times).flat_map(|(k, n)| std::iter::repeat_n(*k, *n as usize)).collect();
+        Some(Nurbs { degree: crate::fit::DEGREE, knots, poles: s.poles, weights: vec![] }).filter(|n| n.wrong().is_none())
     }
     /// Exactly the same, or nothing.
     pub fn spline(&self) -> Option<Nurbs<Vec3>> {

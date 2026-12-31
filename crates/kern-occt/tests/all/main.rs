@@ -6,6 +6,7 @@ mod files;
 mod flat;
 mod free;
 mod known;
+mod meet;
 mod mirrored;
 mod offset;
 mod parts;
