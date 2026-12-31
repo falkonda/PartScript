@@ -1,4 +1,5 @@
 //! Changes to one body: moving, rounding, hollowing, growing and tilting.
+use crate::aside::Aside;
 use crate::body::{Body, all};
 use crate::boolean::{History, trace};
 use crate::fail::{Explain, Res, guard, note};
@@ -261,24 +262,26 @@ pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<B
         Ok(b)
     };
     let cuts: Vec<(usize, Cut)> = edges.iter().map(|e| (e.0, Cut::Round(e.1))).collect();
-    let port = |e: &[usize]| try_fillet(cx, b, e, r, Grows::Unsure, false, &lines).ok();
-    if !smooth && crate::over::overruns(b, &cuts) && let Some(b) = past(cx, b, &cuts, &v, grows, &port)? { return Ok(b); }
-    let (first, mut spare) = Spare::after(|| try_fillet(cx, b, &run, r, grows, smooth, &lines));
+    let port = |on: &Body, e: &[(usize, usize)], k: f64, grows: Grows| try_fillet(cx, on, &e.iter().map(|e| e.1).collect::<Vec<_>>(), |i| k * e.iter().find(|e| e.1 == i).map_or(0.0, |e| r(e.0)), grows, smooth, &lines);
+    let here = |e: &[usize], k: f64, grows: Grows| eased(cx, b, &e.iter().map(|i| (*i, *i)).collect::<Vec<_>>(), k, grows, &port);
+    let some = |e: &[usize]| cuts.iter().filter(|c| e.contains(&c.0)).copied().collect::<Vec<_>>();
+    if !smooth && crate::over::overruns(b, &cuts) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &|_, e| !crate::over::overruns(b, &some(e)))? { return Ok(b); }
+    let (first, mut spare) = Spare::after(|| here(&run, 1.0, grows));
     if let Ok(n) = first {
         // no part of a round is flat: such a face only closes a hole that the port was left with
-        let bad = |n: &Body, e: &[usize]| patched(n, cx.feature) || crate::over::strays(b, n, &cuts.iter().filter(|c| e.contains(&c.0)).copied().collect::<Vec<_>>(), cx.feature);
-        if !smooth && bad(&n, &run) && let Some(b) = past(cx, b, &cuts, &v, grows, &|e| port(e).filter(|n| !bad(n, e)))? { return Ok(b); }
+        let bad = |n: &Body, e: &[usize]| patched(n, cx.feature) || crate::over::strays(b, n, &some(e), cx.feature);
+        if !smooth && bad(&n, &run) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &|n, e| !bad(n, e))? { return Ok(b); }
         return told(n);
     }
     if run.len() > v.len() {
         // Where the edges that go on from them cannot be rounded, the chosen ones alone.
-        let (second, s) = Spare::after(|| try_fillet(cx, b, &v, r, grows, smooth, &lines));
+        let (second, s) = Spare::after(|| here(&v, 1.0, grows));
         if let Ok(b) = second { return told(b); }
         spare = s;
     }
-    if !smooth && let Some(b) = past(cx, b, &cuts, &v, grows, &port)? { return Ok(b); }
+    if let Some(b) = past(cx, b, !smooth, &cuts, &v, grows, &port, &|_, _| true)? { return told(b); }
     let top = v.iter().map(|i| r(*i)).fold(0.0, f64::max);
-    Err(no_fit(cx, b, &v, top, &spare, if smooth { &SMOOTH } else { &ROUND }, |k| try_fillet(cx, b, &v, |i| r(i) * k, grows, smooth, &lines).is_ok(), |i| try_fillet(cx, b, &[i], |i| 0.1 * r(i), Grows::Unsure, smooth, &lines).is_ok())?)
+    Err(no_fit(cx, b, &v, top, &spare, if smooth { &SMOOTH } else { &ROUND }, |k| here(&v, k, grows).is_ok(), |i| here(&[i], 0.1, Grows::Unsure).is_ok())?)
 }
 
 fn bevel(b: &Body, i: usize, c: &Chamfer) -> Res<Cut> { Ok(Cut::Bevel(if c.face.is_some_and(|f| b.edges().is_ok_and(|e| e.get(i).is_some_and(|e| e.faces[0] != f))) { [c.d2, c.d1] } else { [c.d1, c.d2] })) }
@@ -305,12 +308,62 @@ pub fn alone(cx: &Ctx, b: &Body, edges: &[(usize, Strip)]) -> Res<Body> {
 fn patched(n: &Body, feature: u32) -> bool { n.parts.faces.iter().zip(&n.face_tags).any(|(f, t)| t[..] == [feature] && Surf::of(f).is_ok_and(|s| matches!(s.kind, SurfKind::Plane))) }
 
 
+/// What the port makes of some edges. Each stands with its number in the body that was asked for and in the one here.
+type Port<'a> = &'a dyn Fn(&Body, &[(usize, usize)], f64, Grows) -> Result<Body, String>;
+
+/// The port alone, or else with everything set aside that the edges have nothing to do with.
+fn eased(cx: &Ctx, b: &Body, e: &[(usize, usize)], k: f64, grows: Grows, port: Port) -> Result<Body, String> {
+    port(b, e, k, grows).or_else(|why| {
+        if cx.cancel.is_cancelled() { return Err(why); }
+        guard("aside", || {
+            let Some(a) = Aside::of(b, &e.iter().map(|e| e.1).collect::<Vec<_>>())? else { return Ok(None) };
+            let on = e.iter().map(|e| Some((e.0, a.edge(e.1)?))).collect::<Option<Vec<_>>>().because("aside")?;
+            let n = port(&a.plain, &on, k, if a.turned { Grows::Unsure } else { grows }).map_err(KernelError::failed)?;
+            sound(b, a.back(cx, &n, cx.feature)?, grows, 1e-6).map(Some).map_err(KernelError::failed)
+        }).unwrap_or_else(|e| { note("aside", &e.message); None }).ok_or(why)
+    })
+}
+
+/// Where an edge of a body is in one that was changed elsewhere.
+fn found(b: &Body, i: usize, on: &Body) -> Res<Option<usize>> {
+    let e = &b.edges()?[i];
+    let like = |o: &EdgeInfo| (o.len - e.len).abs() < 1e-6 && o.mid.dist(e.mid) < 1e-6 && o.bend == e.bend && std::mem::discriminant(&o.kind) == std::mem::discriminant(&e.kind) && o.bounds.min.dist(e.bounds.min) < 1e-5 && o.bounds.max.dist(e.bounds.max) < 1e-5;
+    let all: Vec<usize> = on.edges()?.iter().enumerate().filter(|o| like(o.1)).map(|o| o.0).collect();
+    Ok(if let [one] = all[..] { Some(one) } else { None })
+}
+
+/// Whether the strips that a body has already are the same in the next one: those of edges that do not touch must not run into each other.
+fn kept(on: &Body, n: &Body, feature: u32) -> Res<bool> {
+    let (old, new) = (on.faces()?, n.faces()?);
+    let mut strips = old.iter().zip(&on.face_tags).filter(|f| f.1.contains(&feature)).map(|f| f.0);
+    Ok(strips.all(|f| new.iter().any(|g| (f.area - g.area).abs() < 1e-7 * f.area && f.bounds.min.dist(g.bounds.min) < 1e-6 && f.bounds.max.dist(g.bounds.max) < 1e-6)))
+}
+
+/// Groups of edges one after the other, as many at a time as go together. Those that do not go at all come back with what the others made.
+struct Steps<'a> { cx: &'a Ctx, b: &'a Body, port: Port<'a>, fine: &'a dyn Fn(&Body, &[usize]) -> bool, hard: Vec<usize> }
+
+impl Steps<'_> {
+    fn go(&mut self, on: &Body, groups: &[(usize, Vec<usize>)], tried: bool) -> Res<Body> {
+        if self.cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
+        if !tried {
+            let e: Vec<usize> = groups.iter().flat_map(|g| g.1.iter().copied()).collect();
+            let here = e.iter().map(|i| Ok(found(self.b, *i, on)?.map(|k| (*i, k)))).collect::<Res<Option<Vec<_>>>>()?;
+            if let Some(here) = here && let Ok(n) = eased(self.cx, on, &here, 1.0, Grows::Unsure, self.port) && (self.fine)(&n, &e) && kept(on, &n, self.cx.feature)? { return Ok(n); }
+        }
+        if let [one] = groups { self.hard.push(one.0); return Ok(on.clone()); }
+        let (x, y) = groups.split_at(groups.len() / 2);
+        let on = self.go(on, x, false)?;
+        self.go(&on, y, false)
+    }
+}
+
 /// Strips that run over the end of a wall, which the port cannot build. `all` are the edges with those that go on smoothly from the
-/// chosen ones `v`. Groups of edges that the port can do are left to it.
-fn past(cx: &Ctx, b: &Body, all: &[(usize, Cut)], v: &[usize], grows: Grows, port: &dyn Fn(&[usize]) -> Option<Body>) -> Res<Option<Body>> {
+/// chosen ones `v`. Groups of edges that the port can do are left to it, and without `own` there is nothing else.
+fn past(cx: &Ctx, b: &Body, own: bool, all: &[(usize, Cut)], v: &[usize], grows: Grows, port: Port, fine: &dyn Fn(&Body, &[usize]) -> bool) -> Res<Option<Body>> {
     let tried = |on: &Body, e: &[(usize, Cut)]| guard("over", || crate::over::over(cx, b, on, e)).and_then(|n| sound(b, n, grows, 1e-6).map_err(|e| { note("over", &e); KernelError::failed("over") }));
     let stop = || if cx.cancel.is_cancelled() { Err(KernelError::cancelled()) } else { Ok(()) };
     let chosen: Vec<(usize, Cut)> = all.iter().filter(|e| v.contains(&e.0)).copied().collect();
+    let tried = |on: &Body, e: &[(usize, Cut)]| if own { tried(on, e) } else { Err(KernelError::failed("over")) };
     let mut ways = vec![all.to_vec()];
     if chosen.len() < all.len() { ways.push(chosen); }
     for way in ways {
@@ -325,9 +378,12 @@ fn past(cx: &Ctx, b: &Body, all: &[(usize, Cut)], v: &[usize], grows: Grows, por
             groups.push(near.into_iter().flatten().chain([i]).collect());
         }
         if groups.len() > 1 {
-            let (mut easy, mut hard) = (vec![], vec![]);
-            for g in &groups { stop()?; let e: Vec<usize> = g.iter().map(|i| way[*i].0).collect(); if port(&e).is_some() { easy.extend(e); } else { hard.extend(g.iter().map(|i| way[*i])); } }
-            if !easy.is_empty() && !hard.is_empty() && let Some(on) = port(&easy) && let Ok(n) = tried(&on, &hard) { return Ok(Some(n)); }
+            let groups: Vec<(usize, Vec<usize>)> = groups.iter().map(|g| g.iter().map(|i| way[*i].0).collect()).enumerate().collect();
+            let mut s = Steps { cx, b, port, fine, hard: vec![] };
+            let on = s.go(b, &groups, true)?;
+            if s.hard.is_empty() { return Ok(Some(on)); }
+            let hard: Vec<(usize, Cut)> = s.hard.iter().flat_map(|g| &groups[*g].1).filter_map(|i| way.iter().find(|e| e.0 == *i)).copied().collect();
+            if hard.len() < way.len() && let Ok(n) = tried(&on, &hard) && kept(&on, &n, cx.feature)? { return Ok(Some(n)); }
         }
         if let Ok(n) = tried(b, &way) { return Ok(Some(n)); }
     }
@@ -408,24 +464,36 @@ pub fn chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)]) -> Res<Body> {
     let (v, grows) = corners(b, edges.iter().map(|e| e.0), "cut")?;
     let edges: Vec<(usize, Chamfer)> = followed(b, &v, |i| edges.iter().find(|e| e.0 == i).map(|e| e.1), |c, faces| Chamfer { face: c.face.map(|f| faces.iter().find(|x| x.0 == f).map_or(f, |x| x.1)), ..c })?;
     let cuts = edges.iter().map(|(i, c)| Ok((*i, bevel(b, *i, c)?))).collect::<Res<Vec<_>>>()?;
-    let port = |e: &[usize]| try_chamfer(cx, b, &edges.iter().filter(|x| e.contains(&x.0)).copied().collect::<Vec<_>>(), 1.0, Grows::Unsure).ok();
-    if crate::over::turning(b, &cuts) && let Some(b) = past(cx, b, &cuts, &v, grows, &|e| port(e).filter(|_| !crate::over::turning(b, &cuts.iter().filter(|c| e.contains(&c.0)).copied().collect::<Vec<_>>())))? { return Ok(b); }
-    let (first, mut spare) = Spare::after(|| try_chamfer(cx, b, &edges, 1.0, grows));
+    let some = |e: &[usize]| cuts.iter().filter(|c| e.contains(&c.0)).copied().collect::<Vec<_>>();
+    // the face that one of the two sizes belongs to has another number in another body
+    let turned = |on: &Body, i: usize, c: Chamfer| -> Result<Chamfer, String> {
+        let Some(f) = c.face.filter(|_| on.id() != b.id()) else { return Ok(c) };
+        let of = |b: &Body, f: usize| b.face(f).and_then(Surf::of).map_err(|e| e.message);
+        let was = of(b, f)?;
+        for g in on.edges().map_err(|e| e.message)?[i].faces { if of(on, g)?.same(&was) { return Ok(Chamfer { face: Some(g), ..c }); } }
+        Err("a face is lost".into())
+    };
+    let port = |on: &Body, e: &[(usize, usize)], k: f64, grows: Grows| {
+        let e = e.iter().filter_map(|(i, n)| Some((*n, edges.iter().find(|x| x.0 == *i)?.1))).map(|(n, c)| Ok((n, turned(on, n, c)?))).collect::<Result<Vec<_>, String>>()?;
+        try_chamfer(cx, on, &e, k, grows)
+    };
+    let here = |e: &[usize], k: f64, grows: Grows| eased(cx, b, &e.iter().map(|i| (*i, *i)).collect::<Vec<_>>(), k, grows, &port);
+    let run: Vec<usize> = edges.iter().map(|e| e.0).collect();
+    if crate::over::turning(b, &cuts) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &|_, e| !crate::over::turning(b, &some(e)))? { return Ok(b); }
+    let (first, mut spare) = Spare::after(|| here(&run, 1.0, grows));
     if let Ok(n) = first {
-        let bad = |n: &Body, e: &[usize]| crate::over::strays(b, n, &cuts.iter().filter(|c| e.contains(&c.0)).copied().collect::<Vec<_>>(), cx.feature);
-        if bad(&n, &edges.iter().map(|e| e.0).collect::<Vec<_>>()) && let Some(b) = past(cx, b, &cuts, &v, grows, &|e| port(e).filter(|n| !bad(n, e)))? { return Ok(b); }
+        let bad = |n: &Body, e: &[usize]| crate::over::strays(b, n, &some(e), cx.feature);
+        if bad(&n, &run) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &|n, e| !bad(n, e))? { return Ok(b); }
         return Ok(n);
     }
     if edges.len() > v.len() {
-        let edges: Vec<(usize, Chamfer)> = edges.iter().filter(|e| v.contains(&e.0)).copied().collect();
-        let (second, s) = Spare::after(|| try_chamfer(cx, b, &edges, 1.0, grows));
+        let (second, s) = Spare::after(|| here(&v, 1.0, grows));
         if let Ok(b) = second { return Ok(b); }
         spare = s;
     }
-    if let Some(b) = past(cx, b, &cuts, &v, grows, &port)? { return Ok(b); }
+    if let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &|_, _| true)? { return Ok(b); }
     let top = edges.iter().map(|e| e.1.d1.max(e.1.d2)).fold(0.0, f64::max);
-    let alone = |i: usize| edges.iter().find(|e| e.0 == i).is_some_and(|e| try_chamfer(cx, b, &[*e], 0.1, Grows::Unsure).is_ok());
-    Err(no_fit(cx, b, &v, top, &spare, &CHAMFER, |k| try_chamfer(cx, b, &edges, k, grows).is_ok(), alone)?)
+    Err(no_fit(cx, b, &v, top, &spare, &CHAMFER, |k| here(&run, k, grows).is_ok(), |i| here(&[i], 0.1, Grows::Unsure).is_ok())?)
 }
 
 /// All faces moved by `d`, outwards if positive.

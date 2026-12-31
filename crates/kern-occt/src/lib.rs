@@ -2,6 +2,7 @@
 //!
 //! [`Occt`] implements [`kern_script::Kernel`]. Every operation leaves its inputs alone,
 //! checks what the port returns, and gives an error rather than a wrong body.
+mod aside;
 mod ask;
 mod body;
 mod boolean;

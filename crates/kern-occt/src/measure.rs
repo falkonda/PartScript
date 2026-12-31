@@ -9,6 +9,7 @@ use crate::spline::{Base, Fast};
 use crate::worked::Worked;
 use kern_math::{Aabb3, Point2, Transform, Vec3};
 use kern_script::kernel::{Bend, EdgeInfo, EdgeKind, FaceInfo, FaceKind, KernelError, Mass, Origin};
+use occt_classify::brep_class::FaceClassifier;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_gp::Pnt2d;
 use occt_topo::brep::tool as bt;
@@ -263,13 +264,19 @@ impl Skin {
         (0..n * n).map(|k| Point2::new(a + (b - a) * t(k % n), c + (d - c) * t(k / n))).filter(|q| self.holds(*q)).map(|q| self.surf.d0(q.x, q.y)).collect()
     }
 
-    pub fn holds(&self, q: Point2) -> bool {
-        let q = self.shifted(q);
-        let [u0, u1, v0, v1] = self.uv;
-        if q.x < u0 - 1e-9 || q.x > u1 + 1e-9 || q.y < v0 - 1e-9 || q.y > v1 + 1e-9 { return false; }
-        if self.rect { return true; }
-        let mut c = occt_classify::brep_class::FaceClassifier::new();
-        c.perform(&self.face, &Pnt2d::new(q.x, q.y), 1e-9, false, 0.1).is_ok() && matches!(c.state(), State::In | State::On)
+    pub fn holds(&self, q: Point2) -> bool { self.holds_by(q, 1e-9, &mut FaceClassifier::new()) }
+
+    /// The same for many places on one face: `c` remembers its border.
+    pub fn holds_by(&self, q: Point2, tol: f64, c: &mut FaceClassifier) -> bool {
+        let mut q = q;
+        // the reach of a flat face is not known
+        if !matches!(self.surf.kind, SurfKind::Plane) {
+            q = self.shifted(q);
+            let [u0, u1, v0, v1] = self.uv;
+            if q.x < u0 - tol || q.x > u1 + tol || q.y < v0 - tol || q.y > v1 + tol { return false; }
+            if self.rect { return true; }
+        }
+        c.perform(&self.face, &Pnt2d::new(q.x, q.y), tol, false, 0.1).is_ok() && matches!(c.state(), State::In | State::On)
     }
 
     /// Integral over the face, positions relative to `o`. For a surface the moment is that of its area.

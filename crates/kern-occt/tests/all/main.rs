@@ -1,4 +1,5 @@
 //! All integration tests in one program: linking the port takes longer than running them.
+mod aside;
 mod common;
 mod docs;
 mod draft;

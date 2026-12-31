@@ -14,10 +14,12 @@ use crate::make;
 use crate::measure::{Skin, onwards};
 use kern_math::{Aabb3, Frame, Vec2, Vec3};
 use kern_script::kernel::{Bend, BoolOp, By, Ctx, KernelError, Profile, Seg2};
+use occt_classify::brep_class::FaceClassifier;
 use occt_extrema2::brep_extrema::DistShapeShape;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_topo::brep::tool as bt;
-use occt_topo::{Orientation, ShapeEnum, Vertex, top_exp};
+use occt_topo::{Face, Orientation, ShapeEnum, Vertex, top_exp};
+use std::collections::HashMap;
 use std::f64::consts::TAU;
 
 const WHAT: &str = "the strip cannot go on over the end of the wall";
@@ -34,6 +36,17 @@ pub enum Cut { Round(f64), Bevel([f64; 2]) }
 struct Run { edges: Vec<usize>, faces: [Vec<usize>; 2], cut: Cut, concave: bool, line: Way, /// Along the line, or the angle.
     from: f64, to: f64, /// The strip stops square at this end, because it goes on along the next edge.
     stops: [bool; 2], ends: [Vertex; 2] }
+
+impl Run {
+    /// Whether a line that runs the same way lies beside the edges somewhere, and not only before or behind them.
+    fn beside(&self, c: &Curve) -> bool {
+        (0..=64).any(|i| {
+            let t = self.line.along(c.d0(c.a + (c.b - c.a) * f64::from(i) / 64.0)) - self.from;
+            let t = if let Way::Ring { .. } = self.line { t.rem_euclid(TAU) } else { t };
+            t > 1e-6 && t < self.to - self.from - 1e-6
+        })
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Way { Line { p: Vec3, d: Vec3 }, Ring { c: Vec3, axis: Vec3, x: Vec3, r: f64 } }
@@ -236,6 +249,17 @@ fn falls(b: &Body, edge: usize, from: usize, to: usize, inwards: bool) -> Res<bo
     Ok(false)
 }
 
+/// A face that is asked about many places.
+struct Seat { skin: Skin, class: FaceClassifier }
+
+impl Seat {
+    fn of(f: &Face) -> Res<Self> { Ok(Self { skin: Skin::of(f)?, class: FaceClassifier::new() }) }
+    fn holds(&mut self, q: Vec3) -> bool {
+        let uv = place(&self.skin.surf, q, Vec2::ZERO);
+        self.skin.surf.d0(uv.x, uv.y).dist(q) < 1e-4 && self.skin.holds_by(uv, 1e-9, &mut self.class)
+    }
+}
+
 /// How far a place is from a body.
 fn far(b: &Body, p: Vec3) -> Res<f64> {
     let v = crate::profile::vertex(p);
@@ -298,15 +322,16 @@ fn onto(b: &Body, r: &Run, s: &Side, k: usize, tip: Vec2) -> Res<Option<Next>> {
 /// Whether a round of this size ends beyond a face that it stands on, somewhere along these edges. The port may give a wrong
 /// body there instead of none.
 pub fn overruns(b: &Body, edges: &[(usize, Cut)]) -> bool {
-    let one = |r: &Run| -> Res<bool> {
+    let mut seats: HashMap<usize, Seat> = HashMap::new();
+    let mut one = |r: &Run| -> Res<bool> {
         let (p, s) = sides(b, r)?;
         let (tips, ..) = wedge(p, &s, r.cut, r.concave, [None; 2])?;
         if widens(b, r, p, tips)? { return Ok(true); }
         for k in 0..2 {
-            let skins: Vec<Skin> = r.faces[k].iter().map(|f| Skin::of(b.face(*f)?)).collect::<Res<_>>()?;
+            for f in &r.faces[k] { if !seats.contains_key(f) { seats.insert(*f, Seat::of(b.face(*f)?)?); } }
             for t in [0.01, 0.25, 0.5, 0.75, 0.99] {
                 let q = r.line.frame(r.from + (r.to - r.from) * t).because(WHAT)?.to_world(Vec3::new(tips[k].x, tips[k].y, 0.0));
-                if skins.iter().any(|s| { let uv = place(&s.surf, q, Vec2::ZERO); s.holds(uv) }) { continue; }
+                if r.faces[k].iter().any(|f| seats.get_mut(f).is_some_and(|s| s.holds(q))) { continue; }
                 if r.faces[k].iter().map(|f| far(&Body::made(b.face(*f)?.as_shape().clone(), 0), q)).collect::<Res<Vec<_>>>()?.into_iter().all(|l| l > 1e-5) { return Ok(true); }
             }
         }
@@ -348,7 +373,7 @@ fn widens(b: &Body, r: &Run, p: Vec2, tips: [Vec2; 2]) -> Res<bool> {
 }
 /// Whether a body `n` that has these strips lacks a part of one. The port may let a strip end at a notch beside the edge.
 pub fn strays(b: &Body, n: &Body, edges: &[(usize, Cut)], feature: u32) -> bool {
-    let one = |r: &Run, new: &[Skin]| -> Res<bool> {
+    let one = |r: &Run, new: &mut [Seat]| -> Res<bool> {
         let (p, s) = sides(b, r)?;
         let (tips, on, _) = wedge(p, &s, r.cut, r.concave, [None; 2])?;
         // near its ends another strip may meet it
@@ -371,14 +396,14 @@ pub fn strays(b: &Body, n: &Body, edges: &[(usize, Cut)], feature: u32) -> bool 
                     }
                 };
                 let q = f.to_world(Vec3::new(q.x, q.y, 0.0));
-                if new.iter().any(|s| { let uv = place(&s.surf, q, Vec2::ZERO); s.surf.d0(uv.x, uv.y).dist(q) < 1e-4 && s.holds(uv) }) { continue; }
+                if new.iter_mut().any(|s| s.holds(q)) { continue; }
                 if crate::ask::contains(b, q)? != r.concave { note("over", &format!("a strip is missing at {q:?}")); return Ok(true); }
             }
         }
         Ok(false)
     };
-    let new: Vec<Skin> = n.parts.faces.iter().zip(&n.face_tags).filter(|x| x.1.contains(&feature)).filter_map(|x| Skin::of(x.0).ok()).collect();
-    runs(b, edges).is_ok_and(|r| r.iter().any(|r| one(r, &new).unwrap_or(false)))
+    let mut new: Vec<Seat> = n.parts.faces.iter().zip(&n.face_tags).filter(|x| x.1.contains(&feature)).filter_map(|x| Seat::of(x.0).ok()).collect();
+    runs(b, edges).is_ok_and(|r| r.iter().any(|r| one(r, &mut new).unwrap_or(false)))
 }
 
 fn say(v: &[Body]) -> String { format!("{} ({:.4})", v.len(), v.iter().filter_map(|b| b.mass().ok()).map(|m| m.volume).sum::<f64>()) }
@@ -516,7 +541,9 @@ fn tool_of(cx: &Ctx, b: &Body, r: &Run, long: Option<f64>) -> Res<(Vec<Body>, Bo
             let mut found: Option<(Vec2, Vec<usize>)> = None;
             for (i, e) in info.iter().enumerate() {
                 if e.bend != other_bend || !e.faces.iter().any(|f| r.faces[k].contains(f)) { continue; }
-                let Some(w) = Curve::of(b.edge(i)?).and_then(|c| r.line.beside(&c)) else { continue };
+                let Some((w, c)) = Curve::of(b.edge(i)?).and_then(|c| Some((r.line.beside(&c)?, c))) else { continue };
+                // a face that gets wider behind the end of the edge has edges there that run the same way
+                if !r.beside(&c) { continue; }
                 let l = w.dist(p);
                 if l < 1e-6 || l > tips[k].dist(p) - 1e-6 || (w - s[k].from).dot(tips[k] - s[k].from) <= 0.0 { continue; }
                 match &mut found { Some(o) if o.0.dist(w) < 1e-6 => o.1.push(i), Some(o) if o.0.dist(p) < l => {} o => *o = Some((w, vec![i])) }

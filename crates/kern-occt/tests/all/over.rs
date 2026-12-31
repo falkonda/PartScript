@@ -96,7 +96,7 @@ fn a_round_that_nobody_wants_ends() {
     let (stop, all) = (cx.cancel.clone(), (0..b.edges().unwrap().len()).map(|i| (i, 0.3)).collect::<Vec<_>>());
     std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(150)); stop.cancel(); });
     let begun = std::time::Instant::now();
-    let e = kern_occt::Occt.fillet(&cx, b, &all).unwrap_err();
+    let Err(e) = kern_occt::Occt.fillet(&cx, b, &all) else { panic!("it went on to its end") };
     assert_eq!(e.kind, ErrorKind::Cancelled);
     assert!(begun.elapsed().as_secs_f64() < 5.0, "{:?}", begun.elapsed());
 }
