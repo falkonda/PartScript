@@ -165,6 +165,28 @@ pub struct Path {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoolOp { Union, Difference, Intersection }
 
+/// How a surface goes over into the one beside it: it only touches it, or has its direction too, or also bends as much.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Join { #[default] Touch, Tangent, Curved }
+
+/// A line that a surface runs through: edges in a row, of a surface or of a solid, or a path.
+#[derive(Clone, Copy, Debug)]
+pub enum Line<'a, B> { Edges(&'a B, &'a [usize]), Path(&'a Path) }
+
+/// Such a line, and how the surface leaves the faces beside it. `full` says how far it keeps their direction, 1 being round.
+#[derive(Clone, Copy, Debug)]
+pub struct Rail<'a, B> { pub line: Line<'a, B>, pub join: Join, pub full: f64 }
+
+/// How two faces meet at one place of an edge: how far apart they are, the angle between them in radians, and how much each of them
+/// bends square to the edge, as 1 / radius. Both have the same sign where they bend to the same side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot { pub at: Vec3, pub gap: f64, pub angle: f64, pub bend: [f64; 2] }
+
+/// How two faces meet along a whole edge: the worst gap, angle and jump of the bend, and where they are. The jump is a part of the
+/// stronger bend; one whose radius is more than ten times the size of the body counts as flat.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seam { pub gap: f64, pub angle: f64, pub jump: f64, pub at: [Vec3; 3], pub spots: Vec<Spot> }
+
 /// What takes the place of faces: the surfaces of others, which go on as far as they have to, or a plane.
 #[derive(Clone, Copy, Debug)]
 pub enum By<'a, B> { Faces(&'a B, &'a [usize]), Plane(Frame) }

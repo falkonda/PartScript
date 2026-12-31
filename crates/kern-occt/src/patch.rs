@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 const WHAT: &str = "the edges cannot be filled";
 /// Ends of edges closer than this meet.
-const GAP: f64 = 1e-3;
+pub(crate) const GAP: f64 = 1e-3;
 const CLOSE: f64 = 1e-8;
 /// How far the patch may be off its edges, as a part of its size, and at most.
 const FINE: f64 = 4e-7;
@@ -35,7 +35,7 @@ const CELLS: usize = 90;
 pub(crate) struct Beside { pub skin: Arc<Skin>, pub edge: Edge, pub reversed: bool }
 
 /// An edge of the run, walked backwards if `rev`.
-pub(crate) struct Rim { pub c: Curve, pub rev: bool, side: Option<Beside>, /// Lengths from its start to the breaks of the curve.
+pub(crate) struct Rim { pub c: Curve, pub rev: bool, pub side: Option<Beside>, /// Lengths from its start to the breaks of the curve.
     long: Vec<(f64, f64)> }
 
 impl Rim {
@@ -56,8 +56,8 @@ impl Rim {
         if self.rev { self.len() - l } else { l }
     }
     /// The parameter of the curve at a part of the walk.
-    fn own(&self, s: f64) -> f64 { let s = if self.rev { 1.0 - s } else { s }; self.c.a + (self.c.b - self.c.a) * s }
-    fn at(&self, s: f64) -> Vec3 { self.c.d0(self.own(s)) }
+    pub fn own(&self, s: f64) -> f64 { let s = if self.rev { 1.0 - s } else { s }; self.c.a + (self.c.b - self.c.a) * s }
+    pub fn at(&self, s: f64) -> Vec3 { self.c.d0(self.own(s)) }
     /// The place and the direction of the walk.
     fn walk(&self, t: f64) -> Option<(Vec3, Vec3)> { let (p, d) = self.c.d1(t); Some((p, if self.rev { -d } else { d }.normalized()?)) }
     /// How the face beside it goes on beyond the edge, and which way it looks there.

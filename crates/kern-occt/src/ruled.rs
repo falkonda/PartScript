@@ -366,7 +366,7 @@ fn face(s: &Strip, lo: &Bound, hi: &Bound, d: f64, turned: bool) -> Res<occt_top
 }
 
 /// Edges in the order in which they meet, each with whether it is walked backwards.
-fn chains(c: &[Curve]) -> Res<Vec<(Vec<(usize, bool)>, bool)>> {
+pub(crate) fn chains(c: &[Curve]) -> Res<Vec<(Vec<(usize, bool)>, bool)>> {
     let ends: Vec<[Vec3; 2]> = c.iter().map(|c| [c.d0(c.a), c.d0(c.b)]).collect();
     let near = |p: Vec3| ends.iter().enumerate().flat_map(move |(i, e)| (0..2).filter(move |k| e[*k].dist(p) < GAP).map(move |k| (i, k))).collect::<Vec<_>>();
     for e in ends.iter().flatten() { if near(*e).len() > 2 { return Err(KernelError::failed(format!("more than two of the edges meet at {}", say(*e))).hint("choose edges in a row, such as those around one face")); } }
