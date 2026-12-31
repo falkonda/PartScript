@@ -234,3 +234,11 @@ fn groups_that_belong_together() {
     l = vec![("x", &x), ("y", &y)];
     assert_eq!(read(Kind::Obj, &obj(&l)).unwrap().things.iter().map(|t| t.mesh.t.len()).collect::<Vec<_>>(), [x.t.len(), y.t.len()]);
 }
+
+/// The last digits of sums that should be the same tear a mesh apart that somebody wrote as text.
+#[test]
+fn last_digits_are_no_holes() {
+    let a = block(9.0, 9.0, 9.0);
+    let apart = Mesh { p: a.t.iter().enumerate().flat_map(|(i, t)| t.map(|c| { let p = a.p[c as usize]; let e = i as f64 * 1e-15; Vec3::new(p.x + e, p.y - e, p.z) })).collect(), t: (0..a.t.len() as u32).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect() };
+    assert!(!apart.joined().is_closed() && apart.read_in().is_closed());
+}

@@ -94,8 +94,14 @@ impl Mesh {
         Self { p, t }
     }
     /// Corners in exactly the same place as one, without triangles that are only a line then.
-    pub fn joined(&self) -> Self {
-        let key = |p: &Vec3| [p.x, p.y, p.z].map(|v| (v + 0.0).to_bits());
+    pub fn joined(&self) -> Self { self.same_by(|p| [p.x, p.y, p.z].map(|v| (v + 0.0).to_bits())) }
+    /// The same for a file: what differs by nothing but the last digits of its numbers is one place too. They stay as written.
+    pub fn read_in(&self) -> Self {
+        let d = self.size() * 1e-9;
+        if !(d > 0.0 && d.is_finite()) { return self.joined(); }
+        self.same_by(|p| [p.x, p.y, p.z].map(|v| ((v / d).round() + 0.0).to_bits()))
+    }
+    fn same_by(&self, key: impl Fn(&Vec3) -> [u64; 3] + Sync) -> Self {
         let mut order: Vec<u32> = (0..self.p.len() as u32).collect();
         order.par_sort_unstable_by_key(|i| (key(&self.p[*i as usize]), *i));
         let mut to = vec![0u32; self.p.len()];
