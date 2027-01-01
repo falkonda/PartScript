@@ -37,8 +37,8 @@ pub struct Mended {
 }
 
 /// More pairs of triangles that run through each other than this are left as they are: cutting them apart would take many minutes and more memory
-/// than a computer has. A bad scan has a hundred to fifty thousand of them, and 300,000 took two to four minutes.
-pub const KNOT: usize = 400_000;
+/// than a computer has. A bad scan has a hundred to fifty thousand of them. 150,000 took three minutes, and one file with 250,000 did not end within fifteen.
+pub const KNOT: usize = 200_000;
 
 type V3 = [f64; 3];
 fn raw(m: &Mesh) -> meshrepair::Mesh { meshrepair::Mesh { vertices: m.p.iter().map(|p| [p.x, p.y, p.z]).collect(), triangles: m.t.clone() } }
