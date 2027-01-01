@@ -95,10 +95,12 @@ pub fn build(cx: &Ctx, flow: &dyn Flow, vs: &[f64], knots: &[f64], closed: bool,
     let loops = flow.loops();
     let rows = vs.len();
     let mut faces: Vec<Shape> = vec![];
+    let mut from = vec![];
     // For the lids: every run of edges at the first and the last place, as they run around.
     let mut ends: [Vec<Vec<Edge>>; 2] = [vec![], vec![]];
     for (l, lp) in loops.iter().enumerate() {
         cx.cancel.is_cancelled().then(|| Err::<(), _>(KernelError::cancelled())).transpose()?;
+        from.push(faces.len());
         let strips = lp.strips();
         let n = strips.len();
         let across = if lp.ring { n } else { n + 1 };
@@ -220,7 +222,15 @@ pub fn build(cx: &Ctx, flow: &dyn Flow, vs: &[f64], knots: &[f64], closed: bool,
     } else if !closed || !loops[0].ring {
         return crate::skin::surface(cx, &compound(faces)?, what, None);
     }
-    let b = Body::made(crate::sweep::glue(&faces, what)?, cx.feature);
+    let b = if closed && loops.len() > 1 {
+        // Holes that go around with it are rooms inside.
+        from.push(faces.len());
+        let mut all: Vec<Shape> = vec![];
+        for (l, w) in from.windows(2).enumerate() { let s = crate::sweep::glue(&faces[w[0]..w[1]], what)?; all.extend(crate::body::all(&s, occt_topo::ShapeEnum::Face).into_iter().map(|f| if l > 0 { f.reversed() } else { f })); }
+        let tags = |s: Shape| (s, vec![cx.feature]);
+        let edges = crate::body::Parts::of(&compound(all.iter().cloned())?).edges.iter().map(|e| (e.edge.clone(), vec![cx.feature])).collect();
+        crate::grow::solid(all.into_iter().map(tags).collect(), edges)?
+    } else { Body::made(crate::sweep::glue(&faces, what)?, cx.feature) };
     let bad = crate::ask::check(&b)?;
     let v = b.mass()?.volume;
     note(what, &(v, &bad, b.parts.open_edges()));
