@@ -7,7 +7,7 @@ use std::time::Instant;
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let (what, rest) = a.split_first().expect("repair or reduce");
+    let (what, rest) = a.split_first().expect("check, repair or reduce");
     let (goal, files) = if what == "reduce" { (rest[0].as_str(), &rest[1..]) } else { ("", rest) };
     let (mut good, mut told, mut bad) = (0, 0, 0);
     for f in files {
@@ -15,6 +15,7 @@ fn main() {
         let Some(kind) = f.rsplit('.').next().and_then(Kind::of) else { continue };
         let m = if name == "ball.stl" { ball(500) } else { match read(kind, &std::fs::read(f).unwrap()) { Ok(r) => r.whole(1.0), Err(e) => { println!("{name}: {e}"); told += 1; continue; } } };
         let t = Instant::now();
+        if what == "check" { let c = check(&m, &never).unwrap(); println!("{name}: {} triangles, {} pairs cross, {:.2} s. {}", m.t.len(), c.pairs, t.elapsed().as_secs_f64(), c.words().join(", ")); continue; }
         if what == "reduce" {
             let goal = match goal.strip_suffix("%") { Some(p) => Goal::Off(p.parse::<f64>().unwrap() / 100.0 * m.size()), None => Goal::Count(goal.parse().unwrap()) };
             match reduce(&m, goal, &never) {

@@ -20,7 +20,7 @@ pub use near::{Off, Tree, distance, off};
 pub use pack::{pack, unpack};
 pub use read::{Kind, Read, Thing, UNITS, read};
 pub use reduce::{Goal, Less, reduce};
-pub use repair::{Mended, Ways, repair};
+pub use repair::{KNOT, Mended, Ways, repair};
 pub use smooth::{Smoothed, smooth};
 pub use write::{obj, ply, stl};
 
