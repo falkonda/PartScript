@@ -37,8 +37,8 @@ pub struct Mended {
 }
 
 /// More pairs of triangles that run through each other than this are left as they are: cutting them apart would take many minutes and more memory
-/// than a computer has. A bad scan has a hundred to fifty thousand of them.
-pub const KNOT: usize = 150_000;
+/// than a computer has. A bad scan has a hundred to fifty thousand of them, and 300,000 took two to four minutes.
+pub const KNOT: usize = 400_000;
 
 type V3 = [f64; 3];
 fn raw(m: &Mesh) -> meshrepair::Mesh { meshrepair::Mesh { vertices: m.p.iter().map(|p| [p.x, p.y, p.z]).collect(), triangles: m.t.clone() } }
@@ -72,10 +72,15 @@ pub fn repair(m: &Mesh, ways: &Ways, stop: Stop<'_>) -> Res<Mended> {
     let Some(mut tidy) = best else { return Err(No::why("all of its triangles are only lines")) };
     let mut caps = Mesh::default();
     if holes > 0 && limit > 0.0 {
-        let (closed, new, count) = filled(&tidy, limit, true);
-        d.holes = count;
-        caps = new;
-        tidy = closed;
+        // a lid can close one hole and leave the rim of another, where several met
+        for _ in 0..3 {
+            let (closed, new, count) = filled(&tidy, limit, true);
+            d.holes += count;
+            let n = caps.p.len() as u32;
+            caps.p.extend(new.p); caps.t.extend(new.t.iter().map(|t| t.map(|c| c + n)));
+            tidy = closed;
+            if count == 0 || tidy.is_closed() { break; }
+        }
     }
     go(stop)?;
     // things without any inside, such as a sheet with its back closed by the same triangles

@@ -247,7 +247,7 @@ fn last_digits_are_no_holes() {
 #[test]
 fn a_knot_is_told_and_not_cut() {
     // rods that lie across each other, all at one height
-    const N: usize = 190;
+    const N: usize = 310;
     let l: Vec<Mesh> = (0..N).flat_map(|i| {
         let (b, far) = (block(1.0, N as f64 * 2.0, 1.0), i as f64 * 2.0);
         let turned = |p: &Vec3| Vec3::new(p.y, -p.x, p.z + 0.01);
