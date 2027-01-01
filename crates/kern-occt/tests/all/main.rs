@@ -30,5 +30,7 @@ mod together;
 mod ways;
 mod heal;
 mod inertia;
+mod shapes;
 mod sheets;
 mod skin;
+mod form;

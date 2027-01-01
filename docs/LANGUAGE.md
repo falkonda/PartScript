@@ -307,6 +307,78 @@ parting=ruled(block.edges(top),15)
 skirt=ruled(block.edges(bottom),8,along=-Z,angle=20)
 ```
 
+### Forms
+
+A form is a soft shape that is pushed and pulled like clay: a mouse, a handle, a helmet. It is held by a
+cage of flat faces, and the smooth surface follows the cage. `solid()` makes an exact body of it, which takes
+holes, rounds, shells and everything else.
+
+| Call | Result |
+|---|---|
+| `form(body,n=)` | begins from `box`, `sphere`, `cylinder` or `torus`, as large as that body and where it stands. `n` says how many faces: `[3,2,1]` along a box, one number for a ball, `[around,along]` for a cylinder, `[around,around the tube]` for a ring |
+| `form(shape,h,n=)` | begins from an outline, `h` high; without `h` it is an open sheet |
+| `form(points,faces,sharp=)` | the cage as numbers: faces as the numbers of their corners, walked around as seen from outside. `sharp=[[0,1],[1,2,0.5]]` names edges by two points |
+| `f.at([x,y,z],sel...,reach=)` | moves faces, edges or points; without a choice all of it. With `reach` what is near comes along, less and less up to that distance |
+| `f.rotate(axis,deg,sel...)`, `f.scale(k,sel...)` | turns and scales them around their own middle, or around `at=` |
+| `f.pull(d,sel...)` | pulls new faces out of these, `d` straight out or along `[x,y,z]`. An open border grows by its edges: `f.pull(8,f.edges(outer))` |
+| `f.inset(d,sel...)` | a smaller face inside of the face |
+| `f.loop(sel...,at=,parts=)` | a loop of new edges across these edges, in the middle, at `at` (0 to 1) or in `parts` |
+| `f.bridge(a,b,rings=)` | joins two faces, or two openings named by an edge, with a tunnel or a neck |
+| `f.fill(sel...)` | closes the opening at this edge, or all of them |
+| `f.delete(sel...)` | takes faces away and leaves an opening; deleted edges and points join the faces beside them |
+| `f.weld(sel...)`, `f.weld(gap=0.1)` | makes one point of these, or of all that are so close |
+| `f.sharp(k,sel...)` | how sharp edges are: 0 soft, 1 hard (as without `k`). Chosen faces mean the edges around them |
+| `f.relax(k,sel...)`, `f.flatten(sel...,dir=)` | evens the cage out; lays faces into one plane |
+| `f.finer()` | four faces for each one, without a change of the shape |
+| `f.symmetric(X,at=)` | from now on both sides follow each step; `f.symmetric(False)` ends it |
+| `f.union(g,...)`, `f+g` | several cages in one form, to be bridged |
+| `f.solid()`, `f.surface()` | the exact body; an open form gives a surface for `thicken` |
+
+Parts are chosen with the usual words, on the cage: `top` are the faces that look up, `near(x,y,z)` is what is nearest,
+`new` is what the last step made, `x=` `y=` `z=` go by the middle. `f.faces(...)`, `f.edges(...)` and `f.points(...)` choose
+one kind: `f.points(front and top)`. They have `count` and `center`. On its own line `f` tells its size. The body stays within
+0.005 mm of the soft surface and is smooth everywhere except where edges are hard.
+
+```kern
+f=form(box(62,110,38),n=[2,4,2])
+f.symmetric(X)
+f.sharp(bottom)
+f.at([0,0,-14],f.points(front and top))
+f.at([0,0,-8],f.points(back and top))
+f.scale([0.85,1,1],f.points(y=[-20,0]))
+mouse=f.solid()
+mouse.shell(2,bottom)
+grip=form(cylinder(14,110),n=[8,5])
+grip.pull([18,0,4],right,z=[70,110])
+grip.scale(1.3,bottom)
+handle=grip.solid()
+handle.hole(8,depth=60)
+hood=form(sphere(115),n=4)
+hood.delete(bottom)
+hood.sharp(outer)
+cap=hood.surface().thicken(4)
+a=form(torus(30,8),n=[8,4])
+a.pull(12,near(36,15,0))
+a.loop(near(44,18,9),at=0.3)
+hook=a.solid()
+b=form(rect(40,20),12)
+b+=form(box(40,20,12)).at(0,0,40)
+b.bridge(near(0,0,12),near(0,0,40),rings=2)
+link=b.solid()
+tent=form([[-20,-20,0],[20,-20,0],[20,20,0],[-20,20,0],[0,0,30]],[[3,2,1,0],[0,1,4],[1,2,4],[2,3,4],[3,0,4]],sharp=[[0,1],[1,2],[2,3],[3,0]])
+g=form(box(30,30,30))
+g.delete(right)
+g+=g.mirror(X,at=g.edges(outer).center)
+g.weld(gap=0.1)
+g.inset(4,near(0,-15,15))
+g.pull(-3,new)
+g.flatten(bottom)
+g.relax(0.2)
+g.finer()
+pod=g.solid()
+print(f.faces(top).count,mouse.valid,handle.valid,cap.valid,link.valid,tent.solid().valid)
+```
+
 ### Sketches that solve themselves
 
 Often it is known how parts of an outline lie to each other, but not where its corners are: this line

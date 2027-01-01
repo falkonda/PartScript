@@ -169,6 +169,23 @@ const CASES: &[(&str, &[&str])] = &[
     ("def f(x): return x\nb=box(9,9,9)\nb.chamfer(1,f)", &["3: chamfer takes a selector such as top, Z or a body's name here, not a function | usage: chamfer(d, sel..., d2=, on=, chain=, r=, len=, z=, ...)"]),
     // In a loop, a failing line is reported once.
     ("for i in range(5):\n b=box(1,1,1)\n b.fillet(3)", &["3: fillet: radius 3 is too large for an edge 1 long | use r of at most 0.5"]),
+    // Forms say which face, edge or point is meant.
+    ("f=form(box(20,20,20))\nf.pull(5)", &["2: pull needs to know which faces | f.pull(10,top)"]),
+    ("f=form(box(20,20,20))\nf.pull(5,X)", &["2: the edge between the points 0 and 1 has faces on both sides | only the open border of a surface can be pulled on by its edges. Pull a face instead"]),
+    ("f=form(box(20,20,20))\nf.delete(top)\nb=f.solid()", &["3: the form is open around [0,0,21.9118] | close it with f.fill(), or take f.surface() and thicken it"]),
+    ("f=form(box(20,20,20))\nf.fillet(2)", &["2: a form has no `.fillet` | make the form a body first: f.solid()"]),
+    ("f=form(box(20,20,20))\nv=f.volume", &["2: a form has no `.volume` | make the form a body first: f.solid()"]),
+    ("f=form(box(20,20,20))\nexport(f,\"a.step\")", &["2: `b` of export must be a body or a 2D shape or a list, not a form | make the form a body first: f.solid()"]),
+    ("f=form(box(20,20,20))\nb=f-box(3,3,3)", &["2: `-` does not work on a form and a body | make the form a body first: f.solid()"]),
+    ("f=form(box(20,20,20))\nf.sharp(2,top)", &["2: the sharpness is 2 | from 0, soft, to 1, hard"]),
+    ("f=form(box(20,20,20))\nt=f.faces(top)\nf.loop(Z)\nf.pull(5,t)", &["4: these faces were chosen before the form got other faces | choose them again, on the form as it is now"]),
+    ("f=form(box(20,20,20))\nf.fill()", &["2: the form has no opening | nothing to fill"]),
+    ("f=form(box(20,20,20))\nf.weld(gap=0.1)", &["2: no two points lie within 0.1 mm | give a larger gap="]),
+    ("f=form(box(20,20,20),n=3)\nf.bridge(top,near(-7,-7,0))", &["2: one side has 12 edges and the other 4 | add loops until both have the same number"]),
+    ("f=form(cone(5,2,9))", &["1: a form cannot begin from a cone | form(box(80,50,30)), form(sphere(20)), form(cylinder(15,60)), form(torus(30,8)), form(shape,h), or form(points,faces)"]),
+    ("f=form([[0,0,0],[1,0,0],[1,1,0]],[[0,1,3]])", &["1: face 0 uses point 3, which is not there | points are counted from 0 to 2"]),
+    ("f=form([[0,0,0],[9,0,0],[9,9,0],[0,9,0],[4,4,9]],[[0,1,2,3],[0,1,4]])", &["1: face 1 [0, 1, 4] and face 0 [0, 1, 2, 3] look to different sides: both go from point 0 to point 1 | write the points of one of them in the other order"]),
+    ("f=form(circle(5)-circle(2),9)", &["1: a form cannot begin from a shape with a hole | leave the hole out; delete a face later, or bridge two"]),
 ];
 
 #[test]

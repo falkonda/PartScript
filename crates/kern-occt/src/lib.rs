@@ -12,6 +12,7 @@ mod cross;
 mod fail;
 pub mod file;
 mod geom;
+mod form;
 mod fit;
 mod grow;
 mod heal;
@@ -46,6 +47,7 @@ mod worked;
 
 pub use ask::inside;
 pub use body::Body;
+pub use form::form;
 pub use meet::meet;
 pub use tri::Net;
 pub use kern_mesh;
@@ -100,6 +102,7 @@ impl kern_script::Kernel for Occt {
     fn scale(&self, _: &Ctx, b: &Body, at: Vec3, k: Vec3) -> Res<Body> { fail::guard("the body cannot be scaled", || if b.net.is_some() { tri::scale(b, at, k) } else { scale::scale(b, at, k) }) }
     fn split(&self, cx: &Ctx, b: &Body, by: &By<'_, Body>) -> Res<[Vec<Body>; 2]> { fail::stoppable(cx, || if b.net.is_some() { tri::split(cx, b, by) } else { knife(by)?; cleave::split(cx, b, by) }) }
     fn score(&self, cx: &Ctx, b: &Body, faces: &[usize], by: &[By<'_, Body>]) -> Res<Body> { tri::plain(b)?; by.iter().try_for_each(knife)?; fail::stoppable(cx, || score::score(cx, b, faces, by)) }
+    fn form(&self, cx: &Ctx, c: &kern_form::Cage) -> Res<Vec<Body>> { fail::stoppable(cx, || form::cage(cx, c)) }
     fn extend(&self, cx: &Ctx, b: &Body, edges: &[usize], d: f64) -> Res<Body> { tri::plain(b)?; fail::stoppable(cx, || skin::extend(cx, b, edges, d)) }
     fn patch(&self, cx: &Ctx, edges: &[(&Body, &[usize], Join)], lines: &[Path], inner: &[Path], full: f64) -> Res<Vec<Body>> { edges.iter().try_for_each(|e| tri::plain(e.0))?; fail::stoppable(cx, || patch::over(cx, edges, lines, inner, full)) }
     fn net(&self, cx: &Ctx, across: &[Rail<'_, Body>], along: &[Rail<'_, Body>]) -> Res<Body> { fail::stoppable(cx, || net::over(cx, across, along)) }

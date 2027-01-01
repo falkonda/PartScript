@@ -1,0 +1,20 @@
+# A game controller, shaped like clay: a flat box, two grips pulled out of it, and wells for the sticks.
+f=form(box(140,64,34),n=[5,3,2])
+f.symmetric(X)
+f.scale([1,1,0.75],f.points(front),f.points(back))     # flatter to the front and the back
+f.at([0,-6,0],f.points(near(0,-32,8),front))
+f.pull([5,-16,-5],near(56,-32,8),near(56,-32,25))      # the grips
+f.scale(0.9,new)
+f.pull([5,-24,-12],new)
+f.scale(0.75,new)
+f.at([0,5,3],f.points(near(14,-38,4)),reach=30)
+f.inset(6,near(28,0,38))                               # the wells of the two sticks
+f.pull(-5,new)
+f
+
+shell=f.solid()
+shell.shell(1.6)
+shell.hole(7,at=[[56+x,12+y] for x,y in ring(4,9)],depth=10)
+shell
+export(shell,"controller.step")
+export(shell,"controller.png")

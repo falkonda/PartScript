@@ -1,0 +1,16 @@
+# A computer mouse, shaped like clay: a box whose back is high, with a waist for the fingers.
+f=form(box(62,110,38),n=[2,4,2])
+f.symmetric(X)
+f.sharp(bottom)                               # it stands flat
+f.at([0,0,-14],f.points(front and top))
+f.at([0,0,-8],f.points(back and top))
+f.scale([0.85,1,1],f.points(y=[-20,0]))
+f.symmetric(False)
+f.at([4,0,0],f.points(near(-30,0,19)))        # room for the thumb
+f
+
+mouse=f.solid()
+mouse.shell(2,bottom)
+mouse
+export(mouse,"mouse.step")
+export(mouse,"mouse.png")
