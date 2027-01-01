@@ -242,3 +242,58 @@ fn last_digits_are_no_holes() {
     let apart = Mesh { p: a.t.iter().enumerate().flat_map(|(i, t)| t.map(|c| { let p = a.p[c as usize]; let e = i as f64 * 1e-15; Vec3::new(p.x + e, p.y - e, p.z) })).collect(), t: (0..a.t.len() as u32).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect() };
     assert!(!apart.joined().is_closed() && apart.read_in().is_closed());
 }
+
+/// What runs through itself too often is closed but not cut apart, and the answer comes at once.
+#[test]
+fn a_knot_is_told_and_not_cut() {
+    // rods that lie across each other, all at one height
+    const N: usize = 310;
+    let l: Vec<Mesh> = (0..N).flat_map(|i| {
+        let (b, far) = (block(1.0, N as f64 * 2.0, 1.0), i as f64 * 2.0);
+        let turned = |p: &Vec3| Vec3::new(p.y, -p.x, p.z + 0.01);
+        [Mesh { p: b.p.iter().map(|p| *p + Vec3::new(far, 0.0, 0.0)).collect(), t: b.t.clone() }, Mesh { p: b.p.iter().map(|p| turned(p) + Vec3::new(0.0, far + 0.5, 0.0)).collect(), t: b.t.clone() }]
+    }).collect();
+    let m = Mesh::together(&l);
+    let from = std::time::Instant::now();
+    let d = repair(&m, &Ways::default(), &never).unwrap();
+    assert!(d.before.pairs > KNOT && d.after.crossing > 0 && d.after.closed, "{} pairs, {:?}", d.before.pairs, d.after.words());
+    assert!(from.elapsed().as_secs() < 30);
+}
+
+/// A cup without its rim: the wall is closed, not the opening. A short piece of a tube gets its two lids instead.
+#[test]
+fn walls_are_closed_and_not_what_is_inside() {
+    const N: u32 = 90;
+    let round = |r: f64, z: f64| (0..N).map(move |i| { let a = i as f64 * TAU / N as f64; Vec3::new(r * a.cos(), r * a.sin(), z + (a * 3.0).sin() * 2.0) });
+    // from one ring of corners to another one above it, looking outward
+    let skin = |low: u32, high: u32| (0..N).flat_map(move |i| { let j = (i + 1) % N; [[low + i, low + j, high + j], [low + i, high + j, high + i]] });
+    let lid = |ring: u32, mid: u32| (0..N).map(move |i| [ring + (i + 1) % N, ring + i, mid]);
+    let back = |t: [u32; 3]| [t[0], t[2], t[1]];
+    let p: Vec<Vec3> = round(20.0, 0.0).chain(round(20.0, 30.0)).chain(round(18.0, 2.0)).chain(round(18.0, 30.0)).chain([Vec3::ZERO, Vec3::new(0.0, 0.0, 2.0)]).collect();
+    let cup = Mesh { p: p.clone(), t: skin(0, N).chain(lid(0, 4 * N)).chain(skin(2 * N, 3 * N).map(back)).chain(lid(2 * N, 4 * N + 1).map(back)).collect() };
+    let d = repair(&cup, &Ways::default(), &never).unwrap();
+    assert!(d.before.holes == 2 && d.after.fine(), "{:?}", d.after.words());
+    near(d.after.volume, PI * (400.0 * 30.0 - 324.0 * 28.0), 0.01);
+    let tube = Mesh { p: round(20.0, 0.0).chain(round(20.0, 8.0)).collect(), t: skin(0, N).collect() };
+    let d = repair(&tube, &Ways::default(), &never).unwrap();
+    assert!(d.after.fine(), "{:?}", d.after.words());
+    near(d.after.volume, PI * 400.0 * 8.0, 0.01);
+}
+
+/// An edge that only lies on a face is no mistake, one where the skin goes on through the face is.
+#[test]
+fn touching_is_not_crossing() {
+    let plate = block(20.0, 20.0, 5.0);
+    let b = plate.bounds();
+    let (x, y, top) = (b.center().x, b.center().y, b.max.z);
+    // a roof upside down, its ridge at the height `z`
+    let roof = |z: f64| Mesh { p: [(0.0, 0.0), (-2.0, 3.0), (2.0, 3.0)].iter().flat_map(|(a, h)| [-3.0, 3.1].map(|k| Vec3::new(x + a + 0.37, y + k, z + h))).collect(), t: vec![[0, 2, 4], [1, 5, 3], [0, 1, 3], [0, 3, 2], [0, 4, 5], [0, 5, 1], [2, 3, 5], [2, 5, 4]] };
+    let found = |m: &Mesh| check(&Mesh::together(&[plate.clone(), m.clone()]), &never).unwrap().crossing;
+    assert_eq!(found(&roof(top)), 0);
+    assert!(found(&roof(top - 0.1)) > 0 && found(&roof(top - 3.0)) > 0);
+    // a post with a seam around it just where it goes into the plate
+    let ring = |z: f64| [(-1.0, -1.1), (1.2, -1.0), (1.0, 1.3), (-1.3, 1.0)].map(|(a, c)| Vec3::new(x + a, y + c, z));
+    let sides = |k: u32| (0..4).flat_map(move |i| { let j = (i + 1) % 4; [[k + i, k + j, k + 4 + j], [k + i, k + 4 + j, k + 4 + i]] });
+    let post = Mesh { p: [ring(top - 2.0), ring(top), ring(top + 2.0)].concat(), t: [[0, 2, 1], [0, 3, 2], [8, 9, 10], [8, 10, 11]].into_iter().chain(sides(0)).chain(sides(4)).collect() };
+    assert!(check(&post, &never).unwrap().fine() && found(&post) > 0);
+}

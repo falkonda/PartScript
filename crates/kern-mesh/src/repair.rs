@@ -36,6 +36,10 @@ pub struct Mended {
     pub off: f64,
 }
 
+/// More pairs of triangles that run through each other than this are left as they are: cutting them apart would take many minutes and more memory
+/// than a computer has. A bad scan has a hundred to fifty thousand of them. 150,000 took three minutes, and one file with 250,000 did not end within fifteen.
+pub const KNOT: usize = 200_000;
+
 type V3 = [f64; 3];
 fn raw(m: &Mesh) -> meshrepair::Mesh { meshrepair::Mesh { vertices: m.p.iter().map(|p| [p.x, p.y, p.z]).collect(), triangles: m.t.clone() } }
 fn cooked(m: meshrepair::Mesh) -> Mesh { Mesh { p: m.vertices.into_iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect(), t: m.triangles } }
@@ -45,32 +49,47 @@ pub fn repair(m: &Mesh, ways: &Ways, stop: Stop<'_>) -> Res<Mended> {
     let start = m.joined();
     if start.is_empty() { return Err(No::why("there are no triangles in it")); }
     let before = check(&start, stop)?;
+    if before.fine() && (!ways.loose || without_dirt(&start).1 == 0) { return Ok(Mended { mesh: start, after: before.clone(), before, ..Mended::default() }); }
+    // First only corners that are the same to the last digit are one: joining more tears fine lines. If something is left then, a mesh that
+    // somebody rounded may come out better the other way.
+    let one = tried(&start, before.clone(), ways, &[-1.0, 0.0, 1e-5, 1e-4, 4e-4], stop);
+    let all = ways.holes.is_none();
+    let wrong = |d: &Mended| { let r = &d.after; (all && !r.closed, r.crossing + r.crowded + r.doubled + r.empty + r.turned + if all { r.holes } else { 0 }) };
+    match &one { Err(No::Stopped) => return one, Ok(d) if wrong(d).1 == 0 => return one, _ => {} }
+    let two = match tried(&start, before, ways, &[0.0, 1e-5, 1e-4, 4e-4], stop) { Err(No::Stopped) => return Err(No::Stopped), r => r };
+    match (one, two) { (Ok(a), Ok(b)) => Ok(if wrong(&b) < wrong(&a) { b } else { a }), (Ok(a), _) | (_, Ok(a)) => Ok(a), (e, _) => e }
+}
+fn tried(start: &Mesh, before: Report, ways: &Ways, welds: &[f64], stop: Stop<'_>) -> Res<Mended> {
     let mut d = Mended { before, ..Mended::default() };
-    let (mut now, loose) = if ways.loose { without_dirt(&start) } else { (start.clone(), 0) };
+    let (mut now, loose) = if ways.loose { without_dirt(start) } else { (start.clone(), 0) };
     d.loose = loose;
-    if d.before.fine() && loose == 0 { d.mesh = start; d.after = d.before.clone(); return Ok(d); }
     let size = now.size();
 
     let limit = ways.holes.unwrap_or(f64::INFINITY);
     let mut best: Option<Mesh> = None;
     let mut holes = 0;
-    for weld in [0.0, 1e-5, 1e-4, 4e-4] {
+    for weld in welds.iter().copied() {
         go(stop)?;
         let o = meshrepair::Options { fill_holes: false, weld_tolerance: weld * size, remove_t_vertex_by_flip: true, remove_non_manifold_vertex: false, ..meshrepair::Options::print_ready() };
         let mut x = cooked(meshrepair::repair(&raw(&now), &o).0);
         if x.is_empty() { continue; }
         let left = holes_of(&x);
         // corners farther apart become one only if that closes something, and nothing else is lost
-        if best.is_none() || left == 0 || left * 4 < holes { if best.is_some() && x.t.len() * 10 < now.t.len() * 9 { continue; } holes = left; best = Some(std::mem::take(&mut x)); }
+        if best.is_none() || left == 0 || left * if weld > 0.0 { 4 } else { 1 } < holes { if best.is_some() && x.t.len() * 10 < now.t.len() * 9 { continue; } holes = left; best = Some(std::mem::take(&mut x)); }
         if holes == 0 { break; }
     }
     let Some(mut tidy) = best else { return Err(No::why("all of its triangles are only lines")) };
     let mut caps = Mesh::default();
     if holes > 0 && limit > 0.0 {
-        let (closed, new, count) = filled(&tidy, limit);
-        d.holes = count;
-        caps = new;
-        tidy = closed;
+        // a lid can close one hole and leave the rim of another, where several met
+        for _ in 0..3 {
+            let (closed, new, count) = filled(&tidy, limit, true);
+            d.holes += count;
+            let n = caps.p.len() as u32;
+            caps.p.extend(new.p); caps.t.extend(new.t.iter().map(|t| t.map(|c| c + n)));
+            tidy = closed;
+            if count == 0 || tidy.is_closed() { break; }
+        }
     }
     go(stop)?;
     // things without any inside, such as a sheet with its back closed by the same triangles
@@ -80,11 +99,12 @@ pub fn repair(m: &Mesh, ways: &Ways, stop: Stop<'_>) -> Res<Mended> {
         tidy = outward(tidy);
         now = tidy;
         let grade = |m: &Mesh, r: &Report| [r.crossing, r.crowded + r.doubled + usize::from(!cut::strict(m)), r.empty];
-        let (mut top, mut score) = (now.clone(), grade(&now, &check(&now, stop)?));
+        let first = check(&now, stop)?;
+        let (mut top, mut score) = (now.clone(), grade(&now, &first));
         for round in 0..8 {
-            if score == [0; 3] { break; }
+            if score == [0; 3] || first.pairs > KNOT { break; }
             let mut x = without_slivers(&now, 1e-7 * size);
-            if score[0] > 0 || round > 0 && round % 3 == 0 {
+            if score[0] > 0 || round > 0 && (round % 3 == 0 || score[2] > 0) {
                 // what was cut has corners that no longer lie where they should to the last digit; on a grid they do again
                 let k = [0.0, 0.0, 1e-9, 1e-8, 1e-7, 1e-6, 3e-6, 1e-5][round];
                 if k > 0.0 { x = snapped(&x, k * size); }
@@ -152,7 +172,7 @@ fn outward(m: Mesh) -> Mesh {
 }
 
 /// Closes every hole that is not wider than `most`. Gives the mesh, the new triangles alone, and how many holes there were.
-fn filled(m: &Mesh, most: f64) -> (Mesh, Mesh, usize) {
+fn filled(m: &Mesh, most: f64, first: bool) -> (Mesh, Mesh, usize) {
     // directed edges that have no partner; a cap runs along them the other way
     let mut out: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut known: std::collections::HashSet<(u32, u32)> = Default::default();
@@ -183,14 +203,22 @@ fn filled(m: &Mesh, most: f64) -> (Mesh, Mesh, usize) {
     let mut all = m.clone();
     let mut new = Mesh::default();
     // holes in one plane, one inside of the other, are the end of a tube: closed one by one the bore would be gone. Bridged first
-    let rings = bridged(m, done.iter().map(|l| l.as_slice()).collect());
+    let (strips, left, turn) = walls(m, &known, done.iter().map(|l| l.as_slice()).collect());
+    if first && !turn.is_empty() {
+        // the inner skin of a wall looks the other way than the outer one. While both were apart nobody could know
+        let of = m.pieces().0;
+        let t = m.t.iter().zip(&of).map(|(t, k)| if turn[*k as usize] { [t[0], t[2], t[1]] } else { *t }).collect();
+        return filled(&Mesh { p: m.p.clone(), t }, most, false);
+    }
+    all.t.extend(strips);
+    let rings = bridged(m, left);
     for l in &rings {
         if l.len() < 3 { continue; }
         let pts: Vec<V3> = l.iter().map(|c| { let p = m.at(*c); [p.x, p.y, p.z] }).collect();
         let n = l.len();
         // a chord that is an edge already would have more than two triangles
         let free = |i: usize, j: usize| { let (a, b) = (l[i].min(l[j]), l[i].max(l[j])); a != b && ((i + 1) % n == j || (j + 1) % n == i || !known.contains(&(a, b))) };
-        let (t, mid) = if n > 600 { fan(&pts) } else { meshrepair::holes::triangulate_with(&pts, &free, 0.0) };
+        let (t, mid) = match if n > 200 { flat(m, l) } else { None } { Some(t) => (t, None), None if n > 600 => fan(&pts), None => meshrepair::holes::triangulate_with(&pts, &free, 0.0) };
         let extra = all.p.len() as u32;
         if let Some(c) = mid { all.p.push(Vec3::new(c[0], c[1], c[2])); }
         let name = |k: usize| if k < n { l[k] } else { extra };
@@ -200,6 +228,96 @@ fn filled(m: &Mesh, most: f64) -> (Mesh, Mesh, usize) {
     new.t = all.t[m.t.len()..].to_vec();
     let count = done.len();
     (all, new.packed(), count)
+}
+/// The open ends of walls: two rims that run beside each other, one of the outer and one of the inner skin. A strip from one to the other closes
+/// the wall. A cap on each of them would fill the whole inside and run through everything on its way. Gives the strips, the rims that
+/// are left, and which pieces have to be turned inside out first, if there are any.
+fn walls<'a>(m: &Mesh, known: &std::collections::HashSet<(u32, u32)>, rims: Vec<&'a [u32]>) -> (Vec<[u32; 3]>, Vec<&'a [u32]>, Vec<bool>) {
+    struct Rim { b: Aabb3, n: Vec3 }
+    let around = |l: &[u32]| { let o = m.at(l[0]); (1..l.len()).fold(Vec3::ZERO, |s, k| s + (m.at(l[k]) - o).cross(m.at(l[(k + 1) % l.len()]) - o)).normalized().unwrap_or(Vec3::ZERO) };
+    let about: Vec<Rim> = rims.iter().map(|l| Rim { b: Aabb3::from_points(l.iter().map(|c| m.at(*c))), n: around(l) }).collect();
+    let mut order: Vec<usize> = (0..rims.len()).filter(|i| rims[*i].len() >= 8).collect();
+    order.sort_by(|x, y| about[*y].b.size().norm().total_cmp(&about[*x].b.size().norm()));
+    if order.len() > 2000 { return (vec![], rims, vec![]); }
+    // where the skin goes from a rim: the third corner of the triangle at each of its edges
+    let mut third: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut piece: Vec<u32> = vec![];
+    let mut turn: Vec<Option<bool>> = vec![];
+    let mut gone = vec![false; rims.len()];
+    let mut out = vec![];
+    for (k, &i) in order.iter().enumerate() {
+        if gone[i] { continue; }
+        let (a, wide) = (rims[i], about[i].b.size().norm());
+        // how far each corner of one is from the nearest of the other
+        let far = |a: &[u32], b: &[u32]| a.iter().map(|x| b.iter().map(|y| m.at(*x).dist(m.at(*y))).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max);
+        let near = order[k + 1..].iter().copied().filter(|&j| !gone[j] && about[j].b.size().norm() > 0.5 * wide && about[j].b.center().dist(about[i].b.center()) < 0.25 * wide && about[j].n.dot(about[i].n).abs() > 0.5 && a.len() * rims[j].len() < 50_000_000)
+            .map(|j| (far(a, rims[j]).max(far(rims[j], a)), j)).min_by(|x, y| x.0.total_cmp(&y.0));
+        let Some((_, j)) = near.filter(|n| n.0 < 0.25 * wide) else { continue };
+        let b = rims[j];
+        if third.is_empty() {
+            let (of, n) = m.pieces();
+            (piece, turn) = (vec![0; m.p.len()], vec![None; n]);
+            for (t, k) in m.t.iter().zip(&of) { for c in t { piece[*c as usize] = *k; } }
+            let ends: std::collections::HashSet<u32> = rims.iter().flat_map(|l| l.iter().copied()).collect();
+            for t in &m.t { for e in 0..3 { let (u, v) = (t[e], t[(e + 1) % 3]); if ends.contains(&u) && ends.contains(&v) { third.insert((v, u), t[(e + 2) % 3]); } } }
+        }
+        // the skin of a wall goes away beside the other rim. A short piece of a tube goes right to it, and is closed by two lids
+        let beside = |a: &[u32], b: &[u32]| {
+            let step = (a.len() / 200).max(1);
+            let l: Vec<f64> = (0..a.len()).step_by(step).filter_map(|k| {
+                let (u, v) = (a[k], a[(k + 1) % a.len()]);
+                let p = (m.at(u) + m.at(v)) * 0.5;
+                let (skin, q) = (m.at(*third.get(&(u, v))?) - p, b.iter().map(|c| m.at(*c)).min_by(|x, y| x.dist(p).total_cmp(&y.dist(p)))? - p);
+                let along = (m.at(v) - m.at(u)).normalized()?;
+                Some((skin - along * skin.dot(along)).normalized()?.dot((q - along * q.dot(along)).normalized()?))
+            }).collect();
+            l.len() > 2 && l.iter().sum::<f64>() / (l.len() as f64) < 0.5
+        };
+        if !beside(a, b) || !beside(b, a) { continue; }
+        let same = about[j].n.dot(about[i].n) > 0.0;
+        let (p, q) = (piece[a[0] as usize] as usize, piece[b[0] as usize] as usize);
+        if p == q && same { continue; }
+        if p != q {
+            let (x, y) = (turn[p], turn[q]);
+            let (x, y) = match (x, y) { (Some(x), Some(y)) if (x != y) != same => continue, (Some(x), _) => (x, x != same), (None, Some(y)) => (y != same, y), (None, None) => (false, same) };
+            (turn[p], turn[q]) = (Some(x), Some(y));
+        }
+        if same { (gone[i], gone[j]) = (true, true); continue; }
+        let Some(strip) = strip(m, known, a, b) else { continue };
+        out.extend(strip);
+        (gone[i], gone[j]) = (true, true);
+    }
+    let turn: Vec<bool> = if turn.contains(&Some(true)) { turn.iter().map(|t| *t == Some(true)).collect() } else { vec![] };
+    (out, rims.iter().zip(&gone).filter(|x| !*x.1).map(|x| *x.0).collect(), turn)
+}
+/// Triangles between two rims that run against each other, always over the shorter way. None if they would need an edge that is there already.
+fn strip(m: &Mesh, known: &std::collections::HashSet<(u32, u32)>, a: &[u32], b: &[u32]) -> Option<Vec<[u32; 3]>> {
+    let (n, k) = (a.len(), b.len());
+    let first = (0..k).min_by(|x, y| m.at(b[*x]).dist(m.at(a[0])).total_cmp(&m.at(b[*y]).dist(m.at(a[0]))))?;
+    let (at, by) = (|i: usize| a[i % n], |j: usize| b[(first + k - j % k) % k]);
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::with_capacity(n + k);
+    while i < n || j < k {
+        let on = j == k || i < n && m.at(at(i + 1)).dist(m.at(by(j))) <= m.at(at(i)).dist(m.at(by(j + 1)));
+        if on { out.push([at(i), at(i + 1), by(j)]); i += 1; } else { out.push([at(i), by(j + 1), by(j)]); j += 1; }
+        let (x, y) = (at(i), by(j));
+        if x == y || known.contains(&(x.min(y), x.max(y))) { return None; }
+    }
+    Some(out)
+}
+/// A long rim that lies almost in a plane, such as the outline of a letter.
+fn flat(m: &Mesh, l: &[u32]) -> Option<Vec<[usize; 3]>> {
+    let p: Vec<Vec3> = l.iter().map(|c| m.at(*c)).collect();
+    let o = p[0];
+    let n = (1..p.len()).fold(Vec3::ZERO, |s, k| s + (p[k] - o).cross(p[(k + 1) % p.len()] - o)).normalized()?;
+    let size = Aabb3::from_points(p.iter().copied()).size().norm();
+    let h: Vec<f64> = p.iter().map(|p| (*p - o).dot(n)).collect();
+    if h.iter().fold(0.0, |a: f64, b| a.max(*b)) - h.iter().fold(0.0, |a: f64, b| a.min(*b)) > 0.05 * size { return None; }
+    let x = n.any_perp()?;
+    let y = n.cross(x);
+    let q = p.iter().map(|p| manifold_rust::linalg::Vec2::new((*p - o).dot(x), (*p - o).dot(y))).collect();
+    let t = manifold_rust::polygon::triangulate(&vec![q], -1.0, false);
+    (t.len() == l.len() - 2).then(|| t.iter().map(|t| [t[0] as usize, t[1] as usize, t[2] as usize]).collect())
 }
 /// For a very long rim: strips from both sides that close towards the middle, always along the shorter way over.
 fn fan(p: &[V3]) -> (Vec<[usize; 3]>, Option<V3>) {

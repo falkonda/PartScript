@@ -31,6 +31,8 @@ pub struct Report {
     pub empty: usize,
     /// Triangles that run through others.
     pub crossing: usize,
+    /// How many pairs of triangles that makes: the work it takes to cut them where they meet.
+    pub pairs: usize,
     /// Edges where more than two triangles meet.
     pub crowded: usize,
     /// Pieces so small that they are only dirt.
@@ -131,7 +133,7 @@ pub fn check(m: &Mesh, stop: Stop<'_>) -> Res<Report> {
     let x = crossings(m, stop)?;
     let mut l: Vec<u32> = x.iter().flat_map(|p| [p.0, p.1]).collect();
     l.sort_unstable(); l.dedup();
-    r.crossing = l.len();
+    (r.crossing, r.pairs) = (l.len(), x.len());
     r.crosses = l.iter().take(20_000).flat_map(|t| { let [a, b, c] = m.corners(*t as usize); [[a, b], [b, c], [c, a]] }).collect();
     Ok(r)
 }
@@ -142,34 +144,56 @@ fn side(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f64 { let k = |p: Vec3| robust::C
 pub fn crossings(m: &Mesh, stop: Stop<'_>) -> Res<Vec<(u32, u32)>> {
     let tree = Tree::new(m);
     let stopped = std::sync::atomic::AtomicBool::new(false);
-    let mut l: Vec<(u32, u32)> = (0..m.t.len()).into_par_iter().flat_map_iter(|t| {
+    let mut l: Vec<(u32, u32, Meet)> = (0..m.t.len()).into_par_iter().flat_map_iter(|t| {
         let mut l = vec![];
         if t % 4096 == 0 && stop() { stopped.store(true, std::sync::atomic::Ordering::Relaxed); }
         if stopped.load(std::sync::atomic::Ordering::Relaxed) { return l; }
         let a = m.corners(t);
-        tree.touching(&Aabb3::from_points(a), &mut |o| if o > t as u32 && cross(m, t, o as usize) { l.push((t as u32, o)); });
+        tree.touching(&Aabb3::from_points(a), &mut |o| if o > t as u32 { let w = cross(m, t, o as usize); if w != Meet::Not { l.push((t as u32, o, w)); } });
         l
     }).collect();
     if stopped.into_inner() { return Err(crate::No::Stopped); }
+    if l.iter().any(|p| p.2 == Meet::Lies) {
+        // an edge that only lies on a triangle does nothing, unless the skin goes on beyond it on the other side
+        let e = edges(m);
+        let on = |x: u32, y: u32| {
+            let (f, q) = (m.t[x as usize], m.corners(y as usize));
+            let s = m.corners(x as usize).map(|c| side(q[0], q[1], q[2], c));
+            let Some(k) = (0..3).find(|k| s[*k] != 0.0 && s[(k + 1) % 3] == 0.0 && s[(k + 2) % 3] == 0.0) else { return false };
+            let (a, b) = (f[(k + 1) % 3], f[(k + 2) % 3]);
+            let w = (a.min(b), a.max(b));
+            let i = e.partition_point(|z| (z.a, z.b) < w);
+            e[i..].iter().take_while(|z| (z.a, z.b) == w).any(|z| m.t[z.t as usize].iter().any(|c| *c != a && *c != b && side(q[0], q[1], q[2], m.at(*c)) * s[k].signum() < 0.0))
+        };
+        l = l.into_par_iter().filter(|(x, y, w)| *w == Meet::Cross || on(*x, *y) || on(*y, *x)).collect();
+    }
+    let mut l: Vec<(u32, u32)> = l.into_iter().map(|p| (p.0, p.1)).collect();
     l.sort_unstable();
     Ok(l)
 }
-fn cross(m: &Mesh, t: usize, o: usize) -> bool {
+/// How two triangles meet: not at all or as neighbours do, one with an edge on the other, or through each other.
+#[derive(Clone, Copy, PartialEq)]
+enum Meet { Not, Lies, Cross }
+fn cross(m: &Mesh, t: usize, o: usize) -> Meet {
     let (a, b) = (m.t[t], m.t[o]);
-    if a[0] == a[1] || a[1] == a[2] || a[2] == a[0] || b[0] == b[1] || b[1] == b[2] || b[2] == b[0] { return false; }
+    if a[0] == a[1] || a[1] == a[2] || a[2] == a[0] || b[0] == b[1] || b[1] == b[2] || b[2] == b[0] { return Meet::Not; }
     // corners in the same place count as one, whatever their numbers are
     let same = |x: u32, y: u32| x == y || m.at(x) == m.at(y);
     let shared: Vec<(usize, usize)> = (0..3).flat_map(|i| (0..3).map(move |j| (i, j))).filter(|(i, j)| same(a[*i], b[*j])).collect();
     let (p, q) = (m.corners(t), m.corners(o));
     let s: [f64; 3] = q.map(|c| side(p[0], p[1], p[2], c));
-    if s.iter().all(|v| *v > 0.0) || s.iter().all(|v| *v < 0.0) { return false; }
-    if s == [0.0; 3] { return shared.len() < 3 && flat_overlap(p, q); }
-    match shared.len() {
+    if s.iter().all(|v| *v > 0.0) || s.iter().all(|v| *v < 0.0) { return Meet::Not; }
+    if s == [0.0; 3] { return if shared.len() < 3 && flat_overlap(p, q) { Meet::Cross } else { Meet::Not }; }
+    let hit = match shared.len() {
         0 => (0..3).any(|k| pierces(q[k], q[(k + 1) % 3], s[k], s[(k + 1) % 3], p)) || (0..3).any(|k| through(p[k], p[(k + 1) % 3], q)),
         1 => { let (i, j) = shared[0]; pierces(q[(j + 1) % 3], q[(j + 2) % 3], s[(j + 1) % 3], s[(j + 2) % 3], p) || through(p[(i + 1) % 3], p[(i + 2) % 3], q) }
         // hinged at an edge they only meet there
         _ => false,
-    }
+    };
+    if !hit { return Meet::Not; }
+    // all of it on one side, and an edge in the plane of the other
+    let edge = |s: [f64; 3]| s.iter().filter(|v| **v == 0.0).count() == 2;
+    if edge(s) || edge(p.map(|c| side(q[0], q[1], q[2], c))) { Meet::Lies } else { Meet::Cross }
 }
 pub(crate) fn through(a: Vec3, b: Vec3, t: [Vec3; 3]) -> bool { pierces(a, b, side(t[0], t[1], t[2], a), side(t[0], t[1], t[2], b), t) }
 /// Whether the line between two points goes through the inside of a triangle, or through one of its edges. `s` says on which side of it they lie.
