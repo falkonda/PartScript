@@ -8,6 +8,7 @@ use crate::hash::Hasher;
 use crate::kernel::{BoolOp, Join, Law, MeshOp, Path, Profile, Seg2, Seg3};
 use crate::select::{Ids, Sel, What};
 use crate::value::{Feat, NodeId};
+use kern_form::Cage;
 use kern_math::{Frame, Transform, Vec2, Vec3};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -63,6 +64,8 @@ pub enum Op {
     Stretch { lines: Vec<Arc<Path>>, ruled: bool },
     /// The shape itself as a flat surface.
     Flat(Arc<Profile>),
+    /// The soft surface of a cage, solid if it is closed.
+    Form(Arc<Cage>),
     /// `digest` identifies the content.
     Load { bytes: Arc<[u8]>, digest: u128 },
 
@@ -204,6 +207,12 @@ impl Op {
             Op::Carry { line, way } => { h.u64(122); feed_path(h, line); feed_path(h, way); }
             Op::Stretch { lines, ruled } => { h.u64(123).u64(u64::from(*ruled)).u64(lines.len() as u64); lines.iter().for_each(|p| feed_path(h, p)); }
             Op::Flat(p) => { h.u64(124); feed_profile(h, p); }
+            Op::Form(c) => {
+                h.u64(136).u64(c.points.len() as u64).u64(c.faces.len() as u64).u64(c.sharp.len() as u64);
+                c.points.iter().for_each(|p| feed3(h, *p));
+                for f in &c.faces { h.u64(f.len() as u64); f.iter().for_each(|p| { h.u64(u64::from(*p)); }); }
+                for (e, s) in &c.sharp { h.u64(u64::from(e.0)).u64(u64::from(e.1)).f64(*s); }
+            }
             Op::Thicken(a, b) => { h.u64(125).f64(*a).f64(*b); }
             Op::Sew(gap) => { h.u64(126).f64(*gap); }
             Op::Patch { sels, lines, inner, bulge } => {
@@ -212,11 +221,11 @@ impl Op {
                 lines.iter().chain(inner).for_each(|p| feed_path(h, p));
             }
             Op::Net { across, along } => {
-                h.u64(132).u64(across.len() as u64).u64(along.len() as u64);
+                h.u64(137).u64(across.len() as u64).u64(along.len() as u64);
                 for (l, j, k) in across.iter().chain(along) { h.u64(*j as u64).f64(*k); l.feed(h); }
             }
             Op::Seam { sel, to } => {
-                h.u64(133).u64(u64::from(sel.is_some())).u64(to.as_ref().map_or(0, |t| 1 + u64::from(t.is_some())));
+                h.u64(138).u64(u64::from(sel.is_some())).u64(to.as_ref().map_or(0, |t| 1 + u64::from(t.is_some())));
                 sel.iter().chain(to.iter().flatten()).for_each(|s| s.feed(h));
             }
             Op::Ruled { sel, d, angle, along, other } => {
@@ -248,7 +257,7 @@ impl Op {
             Op::Remove(sel) => { h.u64(118); sel.feed(h); }
             Op::Push { sel, d } => { h.u64(132).f64(*d); sel.feed(h); }
             Op::Take(sel) => { h.u64(127); sel.feed(h); }
-            Op::Fit { sel, to, join, full, reach } => { h.u64(134).u64(*join as u64).f64(*full).f64(*reach); sel.feed(h); to.feed(h); }
+            Op::Fit { sel, to, join, full, reach } => { h.u64(139).u64(*join as u64).f64(*full).f64(*reach); sel.feed(h); to.feed(h); }
             Op::Untrim(sel) => { h.u64(135).u64(u64::from(sel.is_some())); sel.iter().for_each(|s| s.feed(h)); }
             Op::Side { by, above } => { h.u64(128).u64(u64::from(*above)); by.feed(h); }
             Op::Extend { sel, d } => { h.u64(129).f64(*d).u64(u64::from(sel.is_some())); sel.iter().for_each(|s| s.feed(h)); }
@@ -300,6 +309,7 @@ impl Op {
             Op::Sweep { .. } | Op::Carry { .. } => "sweep",
             Op::Loft { .. } | Op::Stretch { .. } => "loft",
             Op::Flat(_) | Op::Take(_) => "surface",
+            Op::Form(_) => "form",
             Op::Fit { .. } => "match",
             Op::Untrim(_) => "untrim",
             Op::Thicken(..) => "thicken",

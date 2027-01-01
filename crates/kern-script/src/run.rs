@@ -51,6 +51,8 @@ pub struct Report<B> {
     pub warnings: Vec<Diag>,
     /// Variables that hold bodies at the end, by name.
     pub bodies: Vec<(String, Arc<Vec<B>>)>,
+    /// Variables that hold soft forms at the end, by name.
+    pub forms: Vec<(String, Arc<kern_form::Cage>)>,
     /// Bodies that the script gave to its host, by [`Given::id`](crate::world::Given::id). Those that could not be
     /// built are missing, and an error says why.
     pub given: BTreeMap<u32, Arc<Vec<B>>>,
@@ -60,7 +62,7 @@ pub struct Report<B> {
 }
 
 impl<B> Report<B> {
-    fn empty() -> Self { Self { output: vec![], errors: vec![], warnings: vec![], bodies: vec![], given: BTreeMap::new(), exports: vec![], stats: Stats::default() } }
+    fn empty() -> Self { Self { output: vec![], errors: vec![], warnings: vec![], bodies: vec![], forms: vec![], given: BTreeMap::new(), exports: vec![], stats: Stats::default() } }
     pub fn ok(&self) -> bool { self.errors.is_empty() }
 }
 
@@ -143,6 +145,7 @@ impl<K: Kernel> Runner<K> {
         ev.script(&parsed.stmts);
 
         let held = held_bodies(ev.globals.iter());
+        report.forms = ev.globals.iter().filter_map(|(n, v)| if let Value::Form(f) = v { Some((n.to_string(), Arc::new(f.cage.clone()))) } else { None }).collect();
         let stopped = ev.eng.cancel.is_cancelled();
         let mut targets: BTreeSet<NodeId> = held.iter().flat_map(|(_, v)| v.iter().copied()).collect();
         targets.extend(ev.exports.iter().flat_map(|e| e.parts.iter().map(|p| p.1)));

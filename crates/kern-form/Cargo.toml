@@ -1,0 +1,17 @@
+# Form design: a cage of flat faces, the soft surface it stands for, and that surface as exact patches.
+[package]
+name = "kern-form"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kern-math = { path = "../kern-math" }
+
+[dev-dependencies]
+# Another Catmull-Clark in Rust, itself checked against OpenSubdiv: ours has to give the same.
+subdiv-kernels = "0.1"

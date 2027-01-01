@@ -27,6 +27,10 @@ impl Ty {
     pub const SKETCH: Ty = Ty(4096);
     /// A point, line, circle or arc of a sketch.
     pub const MARK: Ty = Ty(8192);
+    /// A cage with its soft surface.
+    pub const FORM: Ty = Ty(1 << 14);
+    /// Faces, edges or points of a form.
+    pub const BITS: Ty = Ty(1 << 15);
     /// Also the kinds of things of a host, which have the bits from [`HOST`] on.
     pub const ANY: Ty = Ty(u32::MAX);
     pub const NEVER: Ty = Ty(0);
@@ -52,6 +56,8 @@ impl Ty {
                 "none" => Ty::NONE,
                 "sketch" => Ty::SKETCH,
                 "mark" => Ty::MARK,
+                "form" => Ty::FORM,
+                "bits" => Ty::BITS,
                 "any" => Ty::ANY,
                 // Everything that can stand for a set of faces or edges.
                 "sel" => ANY_SEL,
@@ -66,7 +72,7 @@ impl Ty {
         if self == ANY_SEL { return "a selector such as top, Z or a body's name".into(); }
         let names = [
             (Ty::NUM, "a number"), (Ty::BOOL, "True or False"), (Ty::STR, "text"), (Ty::BODY, "a body"), (Ty::SHAPE, "a 2D shape"), (Ty::PATH, "a path"),
-            (Ty::ELEM, "an arc or spline"), (Ty::SEL, "a selector"), (Ty::PICK, "a set of faces or edges"), (Ty::PLANE, "a plane"), (Ty::LIST, "a list"), (Ty::SKETCH, "a sketch"), (Ty::MARK, "a part of a sketch"), (Ty::NONE, "nothing"),
+            (Ty::ELEM, "an arc or spline"), (Ty::SEL, "a selector"), (Ty::PICK, "a set of faces or edges"), (Ty::PLANE, "a plane"), (Ty::LIST, "a list"), (Ty::SKETCH, "a sketch"), (Ty::MARK, "a part of a sketch"), (Ty::FORM, "a form"), (Ty::BITS, "a part of a form"), (Ty::NONE, "nothing"),
         ];
         let things = kinds.iter().enumerate().filter(|(i, _)| self.meets(Ty::thing(*i as u8))).map(|(_, k)| k.1);
         names.iter().filter(|(t, _)| self.meets(*t)).map(|(_, n)| *n).chain(things).collect::<Vec<_>>().join(" or ")
@@ -74,7 +80,7 @@ impl Ty {
 }
 
 /// The first bit for the kinds of things of a host.
-const HOST: u32 = 14;
+const HOST: u32 = 16;
 pub(crate) const ANY_SEL: Ty = Ty(Ty::SEL.0 | Ty::PICK.0 | Ty::STR.0 | Ty::LIST.0 | Ty::BODY.0);
 
 /// A kind of thing: its name in the table, and what to call one, such as `a part`.
@@ -157,6 +163,7 @@ patch(*rims:body|pick|path|list,smooth:bool=,bulge:num=,join:str|list=,through:p
 blend(*lines:body|pick|path|list,along:body|pick|path|list=,join:str|list=,strength:num|list=) body
 ruled(edges:body|pick,d:num,angle:num=,along:list=,other:bool=) body
 union(*bodies:body|shape|list) body|shape
+form(from:body|shape|list,h:num|list=,n:num|list=,faces:list=,sharp:list=) form
 load(name:str,layer:str=) body|shape|list
 table(name:str) list
 grid(nx:num,ny:num,dx:num,dy:num=) list
@@ -246,6 +253,33 @@ body.inside(x:num|list,y:num=,z:num=) bool
 body.dist(b:body|list) num
 body.overlap(b:body|list) num
 list.append(x:any) list
+
+form.at(x:num|list=,y:num=,z:num=,*sel:sel|bits,reach:num=) same
+form.rotate(axis:list,deg:num,*sel:sel|bits,at:list=) same
+form.scale(k:num|list,*sel:sel|bits,at:list=) same
+form.mirror(normal:list,at:list=) same
+form.pull(d:num|list,*sel:sel|bits) form
+form.inset(d:num,*sel:sel|bits) form
+form.loop(*sel:sel|bits,at:num=,parts:num=) form
+form.bridge(a:sel|bits,b:sel|bits,rings:num=) form
+form.fill(*sel:sel|bits) form
+form.delete(*sel:sel|bits) form
+form.weld(*sel:sel|bits,gap:num=) form
+form.sharp(k:num=,*sel:sel|bits) form
+form.relax(k:num=,*sel:sel|bits) form
+form.flatten(*sel:sel|bits,dir:list=) form
+form.finer() form
+form.symmetric(normal:list|bool=,at:list=) form
+form.union(*forms:form|list) form
+form.solid() body
+form.surface() body
+form.faces(*sel:sel|bits) bits
+form.edges(*sel:sel|bits) bits
+form.points(*sel:sel|bits) bits
+form.box() list
+form.size() list
+bits.count() num
+bits.center() list
 
 sketch.point(p:list) mark
 sketch.line(a:mark|list,b:mark|list,help:bool=) mark
@@ -460,7 +494,7 @@ pub enum Slot {
 pub fn assign(w: &Words, sig: &Sig, args: &[(Option<&str>, Ty)]) -> Result<Vec<Slot>, (String, String)> {
     let usage = || format!("usage: {}", sig.usage());
     // `side=back` where text is wanted.
-    let quotes = |p: &Param, ty: Ty| if sig.host && ty == Ty::SEL && p.ty.meets(Ty::STR) { "put the word in quotes".into() } else { usage() };
+    let quotes = |p: &Param, ty: Ty| if sig.host && ty == Ty::SEL && p.ty.meets(Ty::STR) { "put the word in quotes".into() } else if ty == Ty::FORM && p.ty.meets(Ty::BODY) { "make the form a body first: f.solid()".into() } else { usage() };
     let rest = sig.params.iter().position(|p| p.need == Need::Rest);
     let positional = rest.unwrap_or(sig.params.len());
     // Something else than True or False in the place of a switch such as `center` is one too many.
@@ -595,8 +629,8 @@ mod tests {
     #[test]
     fn table_parses_and_names_are_unique() {
         let mut seen = std::collections::HashSet::new();
-        // Only sketches and what is in them may use a name again.
-        for s in &CORE.sigs { assert!(seen.insert((s.recv == Ty::NEVER, if s.drawn() { s.recv.0 } else { 0 }, s.name)), "{} twice", s.name); }
+        // Only sketches, forms and what is in them may use a name again.
+        for s in &CORE.sigs { assert!(seen.insert((s.recv == Ty::NEVER, if s.drawn() || s.recv == Ty::FORM || s.recv == Ty::BITS { s.recv.0 } else { 0 }, s.name)), "{} twice", s.name); }
         assert!(CORE.sigs.len() > 80);
         assert_eq!(CORE.core_method("fillet").unwrap().usage(), "fillet(r, sel..., smooth=, to=, ease=, chain=, r=, len=, z=, ...)");
     }

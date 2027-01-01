@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 kern-math = { path = "../kern-math" }
+kern-form = { path = "../kern-form" }
 kern-script = { path = "../kern-script" }
 kern-mesh = { path = "../kern-mesh" }
 rayon = "1"
@@ -35,4 +36,5 @@ occt-approx.workspace = true
 occt-mesh.workspace = true
 
 [dev-dependencies]
+kern-form = { path = "../kern-form" }
 occt-gprop.workspace = true
