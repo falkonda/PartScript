@@ -242,6 +242,14 @@ fn try_fillet(cx: &Ctx, b: &Body, edges: &[usize], r: impl Fn(usize) -> f64, gro
 
 /// A round, or with `smooth` a blend that meets the faces without a jump in curvature.
 pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<Body> {
+    let t = Instant::now();
+    let told: Vec<String> = edges.iter().map(|(i, r)| crate::room::Room::of(b, *i).map_or("-".into(), |m| { let (l, s) = (m.unfolded(*r), m.standing(*r)); format!("{}{}{}", if crate::room::Room::free(b, *i) { "f" } else { "p" }, if l < *r { format!("FOLD<{:.3}", l / r) } else { "ok".into() }, if s < *r { format!(",OFF<{:.3}", s / r) } else { String::new() }) })).collect();
+    let (t1, t) = (t.elapsed(), Instant::now());
+    let n = fillet_(cx, b, edges, smooth);
+    eprintln!("ROOM {} {smooth} {:?} {:?} r={} {}", if n.is_ok() { "made" } else { "no" }, t1, t.elapsed(), edges[0].1, told.join(" "));
+    n
+}
+pub fn fillet_(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<Body> {
     firm(b)?;
     if let Some(found) = along_rounds(b, edges)? {
         // An earlier step has gone on around them, as around a block whose upright edges are round.
