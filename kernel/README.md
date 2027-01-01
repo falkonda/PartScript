@@ -46,6 +46,7 @@ repairs. On that revision [brep-conformance](https://github.com/springcraft-ai/b
 | `0043` | a ball with nothing but holes in it is the whole ball without them: it was read with a wrong volume |
 | `0044` | two bodies with thousands of edges in the same place are joined in little memory: a part joined with a turned copy of itself took 13 GB |
 | `0045` | an edge that runs into the pole of a ball or the tip of a cone does not turn round it: some turned a thousand million times, and to weigh the part took all memory there is |
+| `0046` | numbers without measure in a STEP file, such as a length of 1E+300, are refused and named: the search for a point on such an edge had no end |
 
 `setup.sh` fetches the public revision into `.kernel` (about 30 MB), applies the patches in order and
 compares the result with `expected-tree`, the git tree that was tested. `[patch]` in `Cargo.toml`
