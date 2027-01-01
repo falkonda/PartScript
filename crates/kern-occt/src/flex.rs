@@ -39,8 +39,9 @@ const ALIKE: f64 = 1e-11;
 /// Places closer to a plane than this lie in it.
 const ON: f64 = 1e-7;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Zone { Before, Within, After }
+/// Before the first plane, between the two, or behind the second one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Zone { Before, Within, After }
 
 /// Where every place goes.
 #[derive(Clone, Copy, Debug)]
@@ -354,37 +355,46 @@ fn inner(b: &Body, len: f64) -> Res<[f64; 2]> {
 /// A face in one of the planes counts as outside, which comes to the same.
 fn zone(b: &Aabb3, len: f64) -> Zone { if b.max.z <= ON { Zone::Before } else if b.min.z >= len - ON { Zone::After } else { Zone::Within } }
 
-/// The triangles of a body where they go, each side so short that it lies within `tol` of where it should.
-fn moved(m: &Mesh, w: &Bent, tol: f64) -> Mesh {
+/// The triangles of a body where they go, each side so short that it lies within `tol` of where it should, and the part that each of
+/// them belongs to. None of them goes through one of the planes.
+fn moved(m: &Mesh, w: &Bent, tol: f64) -> (Mesh, Vec<Zone>) {
     let (mut p, mut t) = (m.p.clone(), m.t.clone());
+    for h in [0.0, w.len] { split(&mut p, &mut t, |a, b| ((a.z - h).abs() > ON && (b.z - h).abs() > ON && (a.z < h) != (b.z < h)).then(|| (h - a.z) / (b.z - a.z))); }
     for _ in 0..14 {
-        let mut mids: HashMap<(u32, u32), Option<u32>> = HashMap::new();
-        for c in &t { for i in 0..3 { let (a, b) = (c[i], c[(i + 1) % 3]); mids.entry((a.min(b), a.max(b))).or_insert(None); } }
-        let far: Vec<(u32, u32)> = mids.par_iter().filter_map(|(k, _)| {
-            let (a, b) = (p[k.0 as usize], p[k.1 as usize]);
+        let far = split(&mut p, &mut t, |a, b| {
             let (x, y) = (w.point(a), w.point(b));
-            (1..8).any(|i| { let s = f64::from(i) / 8.0; w.point(a.lerp(b, s)).dist(x.lerp(y, s)) > tol }).then_some(*k)
-        }).collect();
-        if far.is_empty() || p.len() > 3_000_000 { break; }
-        for k in far { let n = p.len() as u32; p.push(p[k.0 as usize].lerp(p[k.1 as usize], 0.5)); mids.insert(k, Some(n)); }
-        let mut out = Vec::with_capacity(2 * t.len());
-        for c in &t {
-            let m = [0, 1, 2].map(|i| { let (a, b) = (c[i], c[(i + 1) % 3]); mids[&(a.min(b), a.max(b))] });
-            match m {
-                [None, None, None] => out.push(*c),
-                [Some(x), Some(y), Some(z)] => out.extend([[c[0], x, z], [x, c[1], y], [z, y, c[2]], [x, y, z]]),
-                _ => {
-                    // the side after which the others follow
-                    let i = (0..3).find(|i| m[*i].is_some() && m[(i + 2) % 3].is_none()).unwrap_or(0);
-                    let (a, b, d) = (c[i], c[(i + 1) % 3], c[(i + 2) % 3]);
-                    let Some(x) = m[i] else { continue };
-                    match m[(i + 1) % 3] { Some(y) => out.extend([[x, b, y], [a, x, y], [a, y, d]]), None => out.extend([[a, x, d], [x, b, d]]) }
-                }
+            (1..8).any(|i| { let s = f64::from(i) / 8.0; w.point(a.lerp(b, s)).dist(x.lerp(y, s)) > tol }).then_some(0.5)
+        });
+        if far == 0 || p.len() > 3_000_000 { break; }
+    }
+    let zones = t.iter().map(|c| w.zone(c.iter().map(|i| p[*i as usize].z).sum::<f64>() / 3.0)).collect();
+    (Mesh::new(p.into_iter().map(|p| w.point(p)).collect(), t), zones)
+}
+/// Divides the sides of triangles where `at` says so, and gives how many they were.
+fn split(p: &mut Vec<Vec3>, t: &mut Vec<[u32; 3]>, at: impl Fn(Vec3, Vec3) -> Option<f64> + Sync) -> usize {
+    let mut mids: HashMap<(u32, u32), Option<u32>> = HashMap::new();
+    for c in &*t { for i in 0..3 { let (a, b) = (c[i], c[(i + 1) % 3]); mids.entry((a.min(b), a.max(b))).or_insert(None); } }
+    let mut far: Vec<((u32, u32), f64)> = mids.par_iter().filter_map(|(k, _)| at(p[k.0 as usize], p[k.1 as usize]).map(|s| (*k, s))).collect();
+    if far.is_empty() { return 0; }
+    far.sort_unstable_by_key(|f| f.0);
+    for (k, s) in &far { let n = p.len() as u32; p.push(p[k.0 as usize].lerp(p[k.1 as usize], *s)); mids.insert(*k, Some(n)); }
+    let mut out = Vec::with_capacity(2 * t.len());
+    for c in &*t {
+        let m = [0, 1, 2].map(|i| { let (a, b) = (c[i], c[(i + 1) % 3]); mids[&(a.min(b), a.max(b))] });
+        match m {
+            [None, None, None] => out.push(*c),
+            [Some(x), Some(y), Some(z)] => out.extend([[c[0], x, z], [x, c[1], y], [z, y, c[2]], [x, y, z]]),
+            _ => {
+                // the side after which the others follow
+                let i = (0..3).find(|i| m[*i].is_some() && m[(i + 2) % 3].is_none()).unwrap_or(0);
+                let (a, b, d) = (c[i], c[(i + 1) % 3], c[(i + 2) % 3]);
+                let Some(x) = m[i] else { continue };
+                match m[(i + 1) % 3] { Some(y) => out.extend([[x, b, y], [a, x, y], [a, y, d]]), None => out.extend([[a, x, d], [x, b, d]]) }
             }
         }
-        t = out;
     }
-    Mesh::new(p.into_iter().map(|p| w.point(p)).collect(), t)
+    *t = out;
+    far.len()
 }
 
 /// The angle from which on the body would run into itself, if that is less than the one that is asked for.
@@ -403,7 +413,10 @@ fn crash(cx: &Ctx, b: &Body, f: &Flex) -> Res<Option<f64>> {
     let hits = |a: f64| -> bool {
         if a >= fold * (1.0 - 1e-9) { return true; }
         let w = Bent::new(&Flex { how: Bow::Bend { angle: a }, ..f.clone() });
-        kern_mesh::crossings(&moved(&m, &w, tol), &|| cx.cancel.is_cancelled()).is_ok_and(|l| !l.is_empty())
+        let (m, zones) = moved(&m, &w, tol);
+        // within one part nothing can meet, as long as the inside has a length and the bend is no full turn
+        let counts = |(x, y): &(u32, u32)| { let (x, y) = (zones[*x as usize], zones[*y as usize]); x != y || x == Zone::Within && a > TAU };
+        kern_mesh::crossings(&m, &|| cx.cancel.is_cancelled()).is_ok_and(|l| l.iter().any(counts))
     };
     if !hits(angle) { return Ok(None); }
     // from small angles on, and then closer
@@ -414,14 +427,22 @@ fn crash(cx: &Ctx, b: &Body, f: &Flex) -> Res<Option<f64>> {
     Ok(Some(hi))
 }
 
-/// The body afterwards, and how far its faces and edges are from the exact form at most, in millimetres.
-pub fn flex(cx: &Ctx, b: &Body, f: &Flex) -> Res<(Body, f64)> {
+/// A body that was bent, and what came of its faces.
+pub struct Flexed {
+    pub body: Body,
+    /// How far its faces and edges are from the exact form at most, in millimetres.
+    pub off: f64,
+    /// Every face is exactly what it has to be, and not a spline close to it.
+    pub exact: bool,
+    /// For each face the one that it was, by its place in the list.
+    pub from: Vec<(usize, Zone)>,
+}
+
+pub fn flex(cx: &Ctx, b: &Body, f: &Flex) -> Res<Flexed> {
     let sizes = [f.len].into_iter().chain(match f.how { Bow::Taper { x, y } => [x, y], Bow::Stretch { by } => [by, 1.0], _ => [1.0; 2] });
     if !sizes.into_iter().all(|k| k > 0.0 && k.is_finite()) { return Err(KernelError::failed("the length and the sizes have to be more than 0")); }
-    // it bends towards x, so the other way is the same with everything seen from behind
-    let mut f = f.clone();
-    if let Bow::Bend { angle } = f.how && angle < 0.0 { f.at = kern_math::Frame::new(f.at.origin(), f.at.z(), -f.at.x()).because(WHAT)?; f.how = Bow::Bend { angle: -angle }; }
-    match f.how { Bow::Bend { angle } | Bow::Twist { angle } if angle.abs() < 1e-9 => return Ok((b.clone(), 0.0)), Bow::Bend { angle } | Bow::Twist { angle } if !angle.is_finite() => return Err(KernelError::failed("the angle is not a number")), _ => {} }
+    let f = bends_to_x(f)?;
+    match f.how { Bow::Bend { angle } | Bow::Twist { angle } if angle.abs() < 1e-9 => return Ok(Flexed { body: b.clone(), off: 0.0, exact: true, from: (0..b.parts.faces.len()).map(|i| (i, Zone::Within)).collect() }), Bow::Bend { angle } | Bow::Twist { angle } if !angle.is_finite() => return Err(KernelError::failed("the angle is not a number")), _ => {} }
     let w = Bent::new(&f);
     let there = Transform::from_frame(&f.at);
     let local = change::transform(b, &there.inverse(), &names(b))?;
@@ -432,15 +453,21 @@ pub fn flex(cx: &Ctx, b: &Body, f: &Flex) -> Res<(Body, f64)> {
     let back = w.stay(f.hold).then(&there);
     if let Some(m) = local.mesh() {
         let tol = (1e-4 * m.size()).clamp(1e-4, 0.01);
-        return Ok((tri::of(Arc::new(moved(m, &w, tol).moved(&back)), b.face_tags.first().cloned().unwrap_or_default())?, tol));
+        return Ok(Flexed { body: tri::of(Arc::new(moved(m, &w, tol).0.moved(&back)), b.face_tags.first().cloned().unwrap_or_default())?, off: tol, exact: false, from: vec![(0, Zone::Within)] });
     }
+    // its faces are called by where they come from while it is bent: three numbers for each
+    let named = |b: &Body, name: &dyn Fn(usize) -> u32| -> Body { Body::new(b.shape.clone(), Parts::of(&b.shape), (0..b.face_tags.len()).map(|i| vec![name(i)]).collect(), b.edge_tags.clone()) };
+    let local = named(&local, &|i| 3 * i as u32);
     let z = local.bounds()?;
     let cuts: Vec<f64> = [0.0, f.len].into_iter().filter(|c| z.min.z < c - ON && z.max.z > c + ON).collect();
     let pieces = if cuts.is_empty() { local.clone() } else { score::divided(cx, &local, &cuts)? };
+    let lie: Vec<Zone> = pieces.faces()?.iter().map(|i| zone(&i.bounds, w.len)).collect();
+    let was: Vec<u32> = pieces.face_tags.iter().map(|t| t.iter().copied().find(|t| *t < 3 * b.face_tags.len() as u32).because(WHAT)).collect::<Res<_>>()?;
+    let pieces = named(&pieces, &|i| was[i] + lie[i] as u32);
     let plain = Unplaced::new(&pieces.shape).because(WHAT)?;
     let s = plain.shape();
     let key = |s: &Shape| ShapeKey(s.oriented(Orientation::Forward));
-    let zones: HashMap<ShapeKey, Zone> = { let p = Parts::of(s); if p.faces.len() != pieces.parts.faces.len() { return Err(KernelError::failed(WHAT)); } p.faces.iter().zip(pieces.faces()?).map(|(f, i)| (key(f.as_shape()), zone(&i.bounds, w.len))).collect() };
+    let zones: HashMap<ShapeKey, Zone> = { let p = Parts::of(s); if p.faces.len() != pieces.parts.faces.len() { return Err(KernelError::failed(WHAT)); } p.faces.iter().zip(&lie).map(|(f, z)| (key(f.as_shape()), *z)).collect() };
     let faces = all(s, ShapeEnum::Face);
     let made: Vec<(ShapeKey, Onto, f64)> = crate::fail::shared(|| faces.par_iter().map(|f| {
         if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
@@ -451,6 +478,11 @@ pub fn flex(cx: &Ctx, b: &Body, f: &Flex) -> Res<(Body, f64)> {
         Ok((key(f.as_shape()), on, off))
     }).collect::<Res<_>>())?;
     let mut off = made.iter().map(|m| m.2).fold(0.0, f64::max);
+    // a bend or a twist is never a polynomial, a taper always is one
+    let exact = match f.how {
+        Bow::Bend { .. } | Bow::Twist { .. } => known(&made, &zones),
+        _ => off < 1e-10 * 1f64.max(1e-2 * z.size().norm()),
+    };
     let mut m = Moving { most: 1.0f64.max(w.ends.iter().flatten().copied().fold(0.0, f64::max)).max(if let Bow::Stretch { by } = w.how { by } else { 1.0 }), to: Box::new(move |p| w.point(p)), faces: made.into_iter().map(|m| (m.0, m.1)).collect(), edges: HashMap::new() };
     for e in all(s, ShapeEnum::Edge) {
         let (c, _, a, b) = bt::curve(&Edge::from_shape_unchecked(e.clone()));
@@ -482,7 +514,14 @@ pub fn flex(cx: &Ctx, b: &Body, f: &Flex) -> Res<(Body, f64)> {
         let want = match w.how { Bow::Bend { .. } => x.volume * (1.0 - x.center.x / w.radius()), Bow::Twist { .. } => x.volume, Bow::Stretch { by } => x.volume * by, Bow::Taper { .. } => y.volume };
         if (y.volume - want).abs() > 1e-6 * y.area * 1f64.max(1e-2 * z.size().norm()) { note("flex: volume", &(y.volume, want)); return Err(KernelError::failed(WHAT)); }
     }
-    Ok((change::transform(&r, &back, &names(&r))?, off))
+    let mut from = vec![];
+    for t in &r.face_tags {
+        let own = t.iter().filter(|t| **t < 3 * b.face_tags.len() as u32).map(|t| (t / 3, t % 3)).min_by_key(|(_, z)| [1, 0, 2][*z as usize]).because(WHAT)?;
+        from.push((own.0 as usize, [Zone::Before, Zone::Within, Zone::After][own.1 as usize]));
+    }
+    let tags = from.iter().map(|(i, _)| b.face_tags[*i].clone()).collect();
+    let r = Body::new(r.shape.clone(), Parts::of(&r.shape), tags, r.edge_tags.clone());
+    Ok(Flexed { body: change::transform(&r, &back, &names(&r))?, off, exact, from })
 }
 /// Every step that its parts are named after, by the same name.
 fn names(b: &Body) -> Vec<(u32, u32)> { let mut v: Vec<u32> = b.face_tags.iter().chain(&b.edge_tags).flatten().copied().filter(|t| *t != score::KEPT).collect(); v.sort(); v.dedup(); v.into_iter().map(|t| (t, t)).collect() }
@@ -505,4 +544,48 @@ impl Bent {
         } }
         Ok(off)
     }
+}
+
+/// Where places go, and where they came from.
+#[derive(Clone, Copy, Debug)]
+pub struct Went { w: Bent, at: Transform, back: Transform }
+
+impl Went {
+    pub fn new(f: &Flex) -> Res<Self> {
+        let f = bends_to_x(f)?;
+        let w = Bent::new(&f);
+        let at = Transform::from_frame(&f.at);
+        Ok(Self { w, at, back: w.stay(f.hold).then(&at) })
+    }
+    pub fn there(&self, p: Vec3) -> Vec3 {
+        if self.nothing() { return p; }
+        self.back.point(self.w.point(self.at.inverse().point(p)))
+    }
+    fn nothing(&self) -> bool { matches!(self.w.how, Bow::Bend { angle } | Bow::Twist { angle } if angle.abs() < 1e-9) }
+    /// The place that went here. Where two parts could have come to the same place it is the one closer to the middle line.
+    pub fn back(&self, p: Vec3) -> Vec3 {
+        if self.nothing() { return p; }
+        let (w, q) = (&self.w, self.back.inverse().point(p));
+        let slim = |p: Vec3, z: f64| { let k = w.wide(z.clamp(0.0, w.len)); Vec3::new(p.x / k[0], p.y / k[1], p.z) };
+        let after = w.rigid(w.len).inverse().point(q) + Vec3::Z * w.len;
+        let within = match w.how {
+            Bow::Bend { .. } => { let r = w.radius(); let turn = q.z.atan2(r - q.x); let turn = if turn < -1e-9 { turn + TAU } else { turn }; Vec3::new(r - q.z.hypot(r - q.x), q.y, turn * r) }
+            Bow::Twist { .. } => w.rigid(q.z).inverse().point(q) + Vec3::Z * q.z,
+            Bow::Taper { .. } => slim(q, q.z),
+            Bow::Stretch { by } => Vec3::new(q.x, q.y, q.z / by),
+        };
+        let found = [(within, within.z >= -ON && within.z <= w.len + ON), (slim(q, 0.0), q.z <= ON), (slim(after, w.len), after.z >= w.len - ON)];
+        let best = found.iter().filter(|f| f.1).min_by(|a, b| a.0.x.hypot(a.0.y).total_cmp(&b.0.x.hypot(b.0.y))).map_or(within, |f| f.0);
+        self.at.point(best)
+    }
+}
+/// It bends towards x, so the other way is the same with everything seen from behind.
+fn bends_to_x(f: &Flex) -> Res<Flex> {
+    let mut f = f.clone();
+    if let Bow::Bend { angle } = f.how && angle < 0.0 { f.at = kern_math::Frame::new(f.at.origin(), f.at.z(), -f.at.x()).because(WHAT)?; f.how = Bow::Bend { angle: -angle }; }
+    Ok(f)
+}
+/// No face between the planes had to become a spline.
+fn known(made: &[(ShapeKey, Onto, f64)], zones: &HashMap<ShapeKey, Zone>) -> bool {
+    made.iter().all(|(k, on, _)| zones.get(k) != Some(&Zone::Within) || !matches!(basis_surface(&on.surface), OSurface::BSpline(_) | OSurface::LinearExtrusion(_)))
 }
