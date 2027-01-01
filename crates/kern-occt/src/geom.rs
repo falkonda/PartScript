@@ -49,10 +49,20 @@ fn rule(n: usize) -> Vec<(f64, f64)> {
     }).collect()
 }
 
-/// `n` equal parts so that none is longer than `step`.
+/// No face needs more parts than this for its turns. Its span comes out of a file, and a broken one may be a thousand million turns long.
+const MOST: f64 = 4096.0;
+
+/// Equal parts so that none is longer than `step`, or [`MOST`].
 fn cuts(a: f64, b: f64, step: f64, out: &mut Vec<f64>) {
-    let n = ((b - a) / step - 1e-9).ceil().max(1.0) as usize;
+    let n = ((b - a) / step - 1e-9).ceil().clamp(1.0, MOST) as usize;
     out.extend((0..=n).map(|i| a + (b - a) * i as f64 / n as f64));
+}
+
+/// The knots `k` of one period again and again, from `a` to `b`.
+fn turns(k: &[f64], a: f64, b: f64) -> Vec<f64> {
+    let period = k[k.len() - 1] - k[0];
+    let (from, to) = (((a - k[0]) / period).floor(), ((b - k[0]) / period).ceil().min(((a - k[0]) / period).floor() + MOST));
+    (from as i64..=to as i64).flat_map(|i| k[1..].iter().map(move |k| k + i as f64 * period)).collect()
 }
 
 /// `a`, `b` and the knots between them.
@@ -120,10 +130,7 @@ fn curve_breaks(c: &OCurve, a: f64, b: f64, out: &mut Vec<f64>) {
             let k = s.knots();
             // A periodic curve may be used beyond its first period.
             if s.is_periodic() && (a < k[0] - 1e-12 || b > k[k.len() - 1] + 1e-12) {
-                let period = k[k.len() - 1] - k[0];
-                let from = ((a - k[0]) / period).floor() as i64;
-                let to = ((b - k[0]) / period).ceil() as i64;
-                let all: Vec<f64> = (from..=to).flat_map(|i| k[1..].iter().map(move |k| k + i as f64 * period)).collect();
+                let all = turns(k, a, b);
                 knots(a, b, &all, out);
             } else { knots(a, b, k, out) }
             if let Some(w) = s.weights_opt() { graded(w, out, |t| c.d1(t).map_or(0.0, |r| of_vec(&r.d1).norm())); }
@@ -435,10 +442,7 @@ pub fn basis_surface(s: &OSurface) -> &OSurface { if let OSurface::RectangularTr
 fn surface_breaks(s: &OSurface, along_u: bool, a: f64, b: f64, out: &mut Vec<f64>) {
     let knots_of = |k: &[f64], periodic: bool, out: &mut Vec<f64>| {
         if periodic {
-            let (n, period) = (k.len(), k[k.len() - 1] - k[0]);
-            let (from, to) = (((a - k[0]) / period).floor() as i64, ((b - k[0]) / period).ceil() as i64);
-            let all: Vec<f64> = (from..=to).flat_map(|i| k[1..n].iter().map(move |k| k + i as f64 * period)).collect();
-            knots(a, b, &all, out)
+            knots(a, b, &turns(k, a, b), out)
         } else { knots(a, b, k, out) }
     };
     match (s, along_u) {
@@ -730,4 +734,24 @@ pub fn motion(l: &Location) -> Option<kern_math::Transform> {
     let [x, y, z] = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)].map(|(x, y, z)| turn(&OVec::new(x, y, z), &t));
     if x.cross(y).dist(z) > 1e-9 || (x.norm() - 1.0).abs() > 1e-9 { return None; }
     Some(kern_math::Transform::from_frame(&kern_math::Frame::new(put(&Pnt::new(0.0, 0.0, 0.0), &t), z, x)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A span comes out of a file. One of a thousand million turns asked for 135 GB, which ends a program.
+    #[test]
+    fn a_broken_span_takes_no_more_memory_than_a_good_one() {
+        for (a, b) in [(0.0, 5e9), (-1e300, 1e300), (0.0, f64::INFINITY), (f64::NEG_INFINITY, f64::INFINITY), (0.0, f64::NAN)] {
+            let mut out = Vec::new();
+            cuts(a, b, 0.5, &mut out);
+            assert!(out.len() <= MOST as usize + 1, "{a} to {b}: {}", out.len());
+            assert!(turns(&[0.0, 0.25, 1.0], a, b).len() <= 2 * (MOST as usize + 1), "{a} to {b}");
+        }
+        let mut out = Vec::new();
+        cuts(0.0, 2.0, 0.5, &mut out);
+        assert_eq!(out, [0.0, 0.5, 1.0, 1.5, 2.0]);
+        assert_eq!(turns(&[0.0, 0.25, 1.0], 0.5, 1.5), [0.25, 1.0, 1.25, 2.0, 2.25, 3.0]);
+    }
 }
