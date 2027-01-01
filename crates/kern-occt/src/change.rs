@@ -174,12 +174,12 @@ impl Spare {
 
     /// The largest scale in `0..1` at which `f` works, within a few percent; 0 if there is none.
     /// `None` if time ran out before one was found. It looks at `first`, and then halves; below
-    /// `WIDE` that was worked out before, and nothing much larger will do.
+    /// `WIDE` that was worked out before, and where a try takes long it stays at that.
     fn largest(&self, cx: &Ctx, first: f64, f: impl Fn(f64) -> bool) -> Res<Option<f64>> {
         let (mut lo, mut hi) = (0.0, 1.0);
         for k in 0..7 {
             let m = if k == 0 { first } else { 0.5 * (lo + hi) };
-            match self.attempt(cx, || f(m))? { Some(true) if k == 0 && m < WIDE => return Ok(Some(m)), Some(true) => lo = m, Some(false) => hi = m, None => return Ok((lo > 0.0).then_some(lo)) }
+            match self.attempt(cx, || f(m))? { Some(true) if k == 0 && m < WIDE && 5 * self.each.get() > SEARCH => return Ok(Some(m)), Some(true) => lo = m, Some(false) => hi = m, None => return Ok((lo > 0.0).then_some(lo)) }
         }
         Ok(Some(lo))
     }
@@ -280,8 +280,8 @@ pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<B
     let some = |e: &[usize]| cuts.iter().filter(|c| e.contains(&c.0)).copied().collect::<Vec<_>>();
     let top = v.iter().map(|i| r(*i)).fold(0.0, f64::max);
     let small = |spare: &Spare, [folds, ends]: [f64; 2]| {
-        // (a little before it folds the port gives up already)
-        let k = (0.85 * folds).min(0.99 * ends);
+        // (the port gives up a little before)
+        let k = 0.85 * folds.min(ends);
         let first = if k < WIDE { (below(k * top) / top).max(0.01) } else { WIDE };
         if first < WIDE { spare.each.set(Duration::ZERO); }
         no_fit(cx, b, &v, top, spare, if smooth { &SMOOTH } else { &ROUND }, first, |k| here(&v, k, grows).is_ok(), |i| here(&[i], 0.1, Grows::Unsure).is_ok())
