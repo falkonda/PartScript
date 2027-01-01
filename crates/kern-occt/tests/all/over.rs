@@ -110,3 +110,37 @@ fn a_ball_that_touches_nothing_is_refused() {
     let r = kern_script::Runner::new(kern_occt::Occt).run(&format!("{b}\nb.fillet(40,\"bore\",top)"), &Default::default());
     assert!(r.errors.iter().any(|d| format!("{d:?}").contains("does not fit")), "{:?}", r.errors);
 }
+
+/// What does not fit is said soon, with a size that does, and that one works.
+#[test]
+fn a_ball_that_folds_over_itself_is_refused_at_once() {
+    let (b, error) = ("b=box(60,40,12)\nb.fillet(5,near(60,40,6),to=2)", |r: &kern_script::Report<kern_occt::Body>| r.errors.iter().map(|e| e.to_string()).collect::<String>());
+    for r in ["2.5", "2.9", "5"] {
+        let begun = std::time::Instant::now();
+        let r = crate::common::run(&format!("{b}\nb.fillet({r},top)"));
+        let (e, took) = (error(&r), begun.elapsed().as_secs_f64());
+        let most = e.split("use r of at most ").nth(1).unwrap_or_else(|| panic!("{e}")).trim().to_string();
+        assert!(most.parse::<f64>().unwrap() > 2.0, "{e}");
+        assert!(took < 10.0, "{took} s");
+        assert!(crate::common::run(&format!("{b}\nb.fillet({most},top)")).ok(), "{most}");
+    }
+    // the corner opens to 2.58 where this ball touches it
+    assert!(grown(b, "b.fillet(2.3,top)") < 0.0);
+    // around a pocket, the other way round
+    let r = crate::common::run("t=box(40,30,9).at(0,0,4)\nt.fillet(5,Z,smooth=True)\nb=box(60,50,12)-t\nb.fillet(6,concave and not Z)");
+    assert!(error(&r).contains("use r of at most"), "{r}");
+}
+
+/// The edges of a sheet with its four sides folded over. The ball is higher than its wall, and small rounds lie beside it.
+#[test]
+fn a_wall_lower_than_the_ball_is_told_once() {
+    let mut o = kern_script::Options::default();
+    o.inputs.insert("hem.step".into(), include_bytes!("../data/hem.step").to_vec().into());
+    let run = |r: &str| kern_script::Runner::new(kern_occt::Occt).run(&format!("b=load(\"hem.step\")\nb.fillet({r},z=2,convex)"), &o);
+    let begun = std::time::Instant::now();
+    let r = run("3");
+    let (e, took) = (r.errors.iter().map(|e| e.to_string()).collect::<String>(), begun.elapsed().as_secs_f64());
+    let most = e.split("use r of at most ").nth(1).unwrap_or_else(|| panic!("{e}")).trim().to_string();
+    assert!(took < 20.0, "{took} s");
+    assert!(run(&most).ok(), "{most}");
+}

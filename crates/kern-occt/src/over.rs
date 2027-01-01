@@ -9,7 +9,6 @@ use crate::boolean::boolean;
 use crate::cleave::split;
 use crate::fail::{Explain, Res, note};
 use crate::geom::{Curve, CurveKind, Surf, SurfKind, at};
-use crate::grow::place;
 use crate::make;
 use crate::measure::{Skin, onwards};
 use kern_math::{Aabb3, Frame, Vec2, Vec3};
