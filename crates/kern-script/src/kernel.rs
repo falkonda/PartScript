@@ -181,6 +181,23 @@ pub enum Line<'a, B> { Edges(&'a B, &'a [usize]), Path(&'a Path) }
 #[derive(Clone, Copy, Debug)]
 pub struct Rail<'a, B> { pub line: Line<'a, B>, pub join: Join, pub full: f64 }
 
+/// What a guide line does to a shape on its way: all of it grows and turns with the line, or it is only stretched towards the line, or it only
+/// turns and keeps its size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Grow { #[default] Even, Toward, Turn }
+
+/// What is carried along or spanned: closed regions, which make solids, or lines, which make surfaces.
+#[derive(Clone, Copy, Debug)]
+pub enum Form<'a> { Shapes(&'a [Profile]), Lines(&'a [Path]) }
+
+/// A way, and what a shape does on it: lines that it follows, or a twist in radians and the size at the end, both spread evenly.
+#[derive(Clone, Copy, Debug)]
+pub struct Lead<'a> { pub way: &'a Path, pub guides: &'a [Path], pub grow: Grow, pub twist: f64, pub scale: f64 }
+
+/// A skin through several shapes that follows guide lines, or a middle line, or goes on from the last to the first one.
+#[derive(Clone, Copy, Debug)]
+pub struct Span<'a> { pub through: Form<'a>, pub guides: &'a [Path], pub grow: Grow, pub middle: Option<&'a Path>, pub ring: bool }
+
 /// How two faces meet at one place of an edge: how far apart they are, the angle between them in radians, and how much each of them
 /// bends square to the edge, as 1 / radius. Both have the same sign where they bend to the same side.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -384,6 +401,11 @@ pub trait Kernel: Send + Sync {
     fn carry(&self, cx: &Ctx, line: &Path, way: &Path) -> KResult<Self::Body>;
     /// The surface through lines, one after the other.
     fn stretch(&self, cx: &Ctx, lines: &[Path], ruled: bool) -> KResult<Self::Body>;
+
+    /// Carries one shape or line along a way and changes it as `by` says.
+    fn lead(&self, _cx: &Ctx, _form: &Form<'_>, _by: &Lead<'_>) -> KResult<Self::Body> { Err(KernelError::unsupported("this kernel cannot change a shape on its way")) }
+    /// Spans a skin that follows lines.
+    fn span(&self, _cx: &Ctx, _by: &Span<'_>) -> KResult<Self::Body> { Err(KernelError::unsupported("this kernel cannot follow guide lines")) }
 
     /// The soft surface of a cage: solids where it is closed, surfaces else, one for each part that hangs together.
     fn form(&self, _cx: &Ctx, _cage: &kern_form::Cage) -> KResult<Vec<Self::Body>> { Err(KernelError::unsupported("this kernel cannot make forms")) }

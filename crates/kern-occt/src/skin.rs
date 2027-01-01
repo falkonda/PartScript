@@ -30,6 +30,8 @@ fn thread(p: &Path) -> Res<Thread> {
 
 /// The pieces of a line as curves.
 pub fn curves(p: &Path) -> Res<Vec<Curve>> { Ok(thread(p)?.edges) }
+/// The edges of a wire as curves, in their order.
+pub fn along(w: &Wire) -> Res<Vec<Curve>> { all(w.as_shape(), ShapeEnum::Edge).into_iter().map(|e| Curve::of(&Edge::from_shape_unchecked(e)).because("the line cannot be built")).collect() }
 
 impl Thread {
     /// The sum of something along the line, given its places and their derivatives.
@@ -49,7 +51,7 @@ impl Thread {
 }
 
 /// One surface out of what the port built, with the area that it must have.
-fn surface(cx: &Ctx, s: &Shape, what: &str, area: Option<f64>) -> Res<Body> {
+pub(crate) fn surface(cx: &Ctx, s: &Shape, what: &str, area: Option<f64>) -> Res<Body> {
     let faces = all(s, ShapeEnum::Face);
     if faces.is_empty() { return Err(KernelError::failed(what)); }
     let v = crate::boolean::sheets(faces)?;
