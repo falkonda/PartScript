@@ -3,7 +3,7 @@
 //! sides again.
 use crate::body::{Body, Parts, all, children};
 use crate::boolean::{History, trace};
-use crate::fail::{Res, guard, note};
+use crate::fail::{Explain, Res, guard, note};
 use crate::geom::Curve;
 use crate::sweep::say;
 use kern_script::kernel::{By, Ctx, KernelError};
@@ -76,6 +76,17 @@ pub fn score(cx: &Ctx, b: &Body, faces: &[usize], by: &[By<'_, Body>]) -> Res<Bo
         if !bad.is_empty() { note("score", &bad); return Err(KernelError::failed(WHAT)); }
         Ok(r)
     })
+}
+
+/// All faces divided at these heights, until something joins them again. Without a line that divides, it is the body itself.
+pub(crate) fn divided(cx: &Ctx, b: &Body, heights: &[f64]) -> Res<Body> {
+    let planes: Vec<By<'_, Body>> = heights.iter().map(|z| kern_math::Frame::from_z(kern_math::Vec3::Z * *z, kern_math::Vec3::Z).map(By::Plane).because(WHAT)).collect::<Res<_>>()?;
+    let all: Vec<usize> = (0..b.parts.faces.len()).collect();
+    let r = score(cx, b, &all, &planes)?;
+    // (an edge that was marked before keeps the steps that it had then)
+    let old = |t: &Vec<u32>| b.edge_tags.iter().any(|o| o.contains(&KEPT) && o == t);
+    let tags = r.edge_tags.iter().map(|t| if t.contains(&KEPT) && !old(t) { t.iter().copied().filter(|f| *f != KEPT).collect() } else { t.clone() }).collect();
+    Ok(Body::new(r.shape.clone(), Parts::of(&r.shape), r.face_tags.clone(), tags))
 }
 
 fn ends(e: &Shape) -> KernelError {

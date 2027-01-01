@@ -14,6 +14,7 @@ pub mod file;
 mod geom;
 mod form;
 mod fit;
+mod flex;
 mod grow;
 mod heal;
 mod join;
@@ -47,6 +48,7 @@ mod worked;
 
 pub use ask::inside;
 pub use body::Body;
+pub use flex::{FINE, flex};
 pub use form::form;
 pub use meet::meet;
 pub use tri::Net;
@@ -56,7 +58,7 @@ pub use swell::{Course, Stand, courses};
 
 use fail::Res;
 use kern_math::{Aabb3, Frame, Transform, Vec3};
-use kern_script::kernel::{BoolOp, By, Chamfer, Ctx, EdgeInfo, FaceInfo, Format, Join, Law, Mass, MeshOp, Part, Path, Profile, Rail, Seam, Strip};
+use kern_script::kernel::{BoolOp, By, Chamfer, Ctx, EdgeInfo, FaceInfo, Flex, Format, Join, Law, Mass, MeshOp, Part, Path, Profile, Rail, Seam, Strip};
 
 /// How many threads the kernel itself may use, in the whole program; 0 means every core. Threads of the language are apart
 /// from these: give [`kern_script::Options`] a pool of the same size.
@@ -100,6 +102,7 @@ impl kern_script::Kernel for Occt {
     fn shell(&self, cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> { tri::plain(b)?; fail::stoppable(cx, || change::shell(cx, b, open, t)) }
     fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { tri::plain(b)?; fail::stoppable(cx, || if b.sheet { skin::offset(cx, b, d) } else { change::offset(cx, b, d) }) }
     fn scale(&self, _: &Ctx, b: &Body, at: Vec3, k: Vec3) -> Res<Body> { fail::guard("the body cannot be scaled", || if b.net.is_some() { tri::scale(b, at, k) } else { scale::scale(b, at, k) }) }
+    fn flex(&self, cx: &Ctx, b: &Body, f: &Flex) -> Res<Body> { fail::stoppable(cx, || fail::guard("the body cannot be bent so", || flex::flex(cx, b, f).map(|r| r.0))) }
     fn split(&self, cx: &Ctx, b: &Body, by: &By<'_, Body>) -> Res<[Vec<Body>; 2]> { fail::stoppable(cx, || if b.net.is_some() { tri::split(cx, b, by) } else { knife(by)?; cleave::split(cx, b, by) }) }
     fn score(&self, cx: &Ctx, b: &Body, faces: &[usize], by: &[By<'_, Body>]) -> Res<Body> { tri::plain(b)?; by.iter().try_for_each(knife)?; fail::stoppable(cx, || score::score(cx, b, faces, by)) }
     fn form(&self, cx: &Ctx, c: &kern_form::Cage) -> Res<Vec<Body>> { fail::stoppable(cx, || form::cage(cx, c)) }

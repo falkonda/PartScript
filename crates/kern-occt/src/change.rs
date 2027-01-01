@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 /// Only a solid has walls to work on.
 fn firm(b: &Body) -> Res<()> { if b.sheet { Err(KernelError::failed("a surface has no inside to work on").hint("make it solid first with .thicken(t) or sew(...)")) } else { Ok(()) } }
 
-fn trsf(t: &Transform) -> Res<Trsf> {
+pub(crate) fn trsf(t: &Transform) -> Res<Trsf> {
     let (x, y, z, o) = (t.vector(Vec3::X), t.vector(Vec3::Y), t.vector(Vec3::Z), t.point(Vec3::ZERO));
     // A plain move stays exact.
     if (x, y, z) == (Vec3::X, Vec3::Y, Vec3::Z) { return Ok(Trsf::translation(&ovec(o))); }
