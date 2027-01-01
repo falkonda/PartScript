@@ -1,4 +1,5 @@
 use crate::ast::{Def, Name};
+use crate::forming::{Chosen, Form};
 use crate::kernel::{Path, Profile};
 use crate::select::{Sel, What};
 use crate::shape::Elem;
@@ -58,6 +59,8 @@ pub enum Value {
     /// The number of a sketch, and something in it.
     Sketch(usize),
     Mark(usize, Mark),
+    Form(Arc<Form>),
+    Bits(Arc<Chosen>),
     /// Something of the host's.
     Thing(Thing),
     /// Stands for a result that an earlier, reported error made impossible.
@@ -83,6 +86,8 @@ impl Value {
             Value::Def(..) => Ty::NEVER,
             Value::Sketch(_) => Ty::SKETCH,
             Value::Mark(..) => Ty::MARK,
+            Value::Form(_) => Ty::FORM,
+            Value::Bits(_) => Ty::BITS,
             Value::Thing(t) => Ty::thing(t.kind),
             Value::Poison => Ty::ANY,
         }

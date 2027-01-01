@@ -135,6 +135,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "enum_dispatch"
+version = "0.3.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa18ce2bc66555b3218614519ac839ddb759a7d6720732f979ef8d13be147ecd"
+dependencies = [
+ "once_cell",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -208,6 +220,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kern-form"
+version = "0.4.0"
+dependencies = [
+ "kern-math",
+ "subdiv-kernels",
+]
+
+[[package]]
 name = "kern-math"
 version = "0.4.0"
 
@@ -229,6 +249,7 @@ dependencies = [
 name = "kern-occt"
 version = "0.4.0"
 dependencies = [
+ "kern-form",
  "kern-math",
  "kern-mesh",
  "kern-script",
@@ -259,6 +280,7 @@ dependencies = [
 name = "kern-script"
 version = "0.4.0"
 dependencies = [
+ "kern-form",
  "kern-math",
  "rayon",
 ]
@@ -1016,6 +1038,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "once_cell"
+version = "1.21.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1151,10 +1179,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "smallvec"
+version = "1.16.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6aa7f1a21ff270100763253ce249fb77ec7838eb9cf1607f9ce5c900478484e"
+
+[[package]]
 name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "subdiv-kernels"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01bf832528526070ae0ea910d4d50f3d816951adc131416f1334874f6900d8eb"
+dependencies = [
+ "enum_dispatch",
+ "rustc-hash",
+ "smallvec",
+ "thiserror",
+]
 
 [[package]]
 name = "syn"
@@ -1175,6 +1221,27 @@ checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
 dependencies = [
  "proc-macro2",
  "quote",
+ "unicode-ident",
+]
+
+[[package]]
+name = "thiserror"
+version = "2.0.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1dfcc3ba68cfafb6c61ba4d65260ba1bc77fc3491e9f6f29de85a9f48131259"
+dependencies = [
+ "thiserror-impl",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "2.0.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eadf10195abdb4749cc4199321ffc9da4ec62c481aa6d067817aa9ae5b730a15"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
  "unicode-ident",
 ]
 
