@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From fec1560f3683ed396382a89ff713471ed5e7b2f1 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 1 Jan 2027 06:06:24 +0000
 Subject: [PATCH 45/47] occt-io: an edge that runs into the pole of a ball does
