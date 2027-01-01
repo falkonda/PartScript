@@ -43,6 +43,7 @@ repairs. On that revision [brep-conformance](https://github.com/springcraft-ai/b
 | `0040` | sweeps along free curves need a third of the pieces, long ones are cut and joined several times faster, and flat faces with hundreds of holes get their triangles in half the time |
 | `0042` | springs, sweeps, lofts and rings get a grid of triangles: about a ninth as many, and thirty times as fast. The flanks of a cut thread are measured along their turns, not from turn to turn: an eighth of the triangles and of the time |
 | `0045` | an edge that runs into the pole of a ball or the tip of a cone does not turn round it: some turned a thousand million times, and to weigh the part took all memory there is |
+| `0046` | numbers without measure in a STEP file, such as a length of 1E+300, are refused and named: the search for a point on such an edge had no end |
 
 `setup.sh` fetches the public revision into `.kernel` (about 30 MB), applies the patches in order and
 compares the result with `expected-tree`, the git tree that was tested. `[patch]` in `Cargo.toml`

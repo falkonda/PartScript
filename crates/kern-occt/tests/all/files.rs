@@ -295,3 +295,30 @@ fn edges_that_run_into_the_pole_of_a_ball_do_not_turn_round_it() {
     near(m.area, 3.0 * std::f64::consts::PI * 12.7 * 12.7, 1e-3, "area");
     assert_eq!(Occt.check(&l[0]).unwrap(), Vec::<String>::new());
 }
+
+/// Sizes that nothing has: the search for a point on such an edge had no end. What names one is left out or read for what it says.
+#[test]
+fn numbers_without_measure_in_a_file_are_answered_soon() {
+    let file = |src: &str| {
+        let r = Runner::new(Occt).run(&format!("{src}\nexport(b,\"b.step\")"), &Options::default());
+        String::from_utf8(r.exports[0].bytes.clone()).unwrap()
+    };
+    let read = |text: &str| Occt.read(&kern_script::kernel::Ctx::new(0, Default::default()), text.as_bytes());
+    let (ball, block) = (file("b=sphere(10)-cylinder(3,30).at(0,0,-15)"), file("b=loft(rect(20,20),circle(8).at(0,0,30))"));
+    let t = std::time::Instant::now();
+    for wild in ["1.E+999", "1.E+300", "-1.E+30", "1.E+14"] {
+        // the radius of the bore
+        let text = ball.replace(",3.);", &format!(",{wild});")).replace(",3.0);", &format!(",{wild});"));
+        assert_ne!(text, ball);
+        assert!(read(&text).map_or(true, |l| l.is_empty()), "a radius of {wild}");
+        // one place
+        let at = block.find("-5.6568542494923").unwrap();
+        let text = format!("{}{wild}{}", &block[..at], &block[at + block[at..].find([',', ')']).unwrap()..]);
+        assert!(read(&text).map_or(true, |l| l.iter().all(|b| Occt.faces(b).unwrap().len() < 7)), "a place at {wild}");
+    }
+    // a direction says only where to, however long it is
+    let long = ball.replace("DIRECTION('',(0.,0.,1.0))", "DIRECTION('',(0.,0.,1.E+300))");
+    assert_ne!(long, ball);
+    near(read(&long).unwrap()[0].mass().unwrap().volume, read(&ball).unwrap()[0].mass().unwrap().volume, 1e-9, "volume");
+    assert!(t.elapsed().as_secs() < 60, "{:?}", t.elapsed());
+}
