@@ -140,7 +140,7 @@ wall = 2
 | `cone(r1,r2,h)` | bottom radius, top radius; either may be 0; `center=` and `axis=` as above |
 | `sphere(r)` or `sphere(d=)` | centred at the origin |
 | `torus(r1,r2)` | ring radius, tube radius; centred at the origin, around z or `axis=` |
-| `loft(shape,shape,...)` | skin through 2D shapes, each where it lies, as in `s.at(0,0,30)`; `ruled=True` for straight sides |
+| `loft(shape,shape,...)` | skin through 2D shapes, each where it lies, as in `s.at(0,0,30)`; `ruled=True` for straight sides. It can [follow lines](#along-guide-lines) too |
 | `load("name.step")` | the bodies of a file that the host offers. `.stl`, `.obj`, `.ply` and `.3mf` give a [mesh](#meshes), `.dxf` and `.svg` give [2D shapes](#flat-drawings) |
 
 Combining: `a+b` joins, `a-b` cuts, `a&b` keeps the common part. The right side may be a list
@@ -206,7 +206,7 @@ bodies.
 |---|---|
 | `.extrude(h)` | straight up; `-h` goes the other way, `center=True` half each way, `[x,y,z]` slanted. `twist=deg` turns it on the way up about its middle or `at=[x,y]`, for spiral vases and helical gears |
 | `.revolve(deg=,axis=,at=)` | about z: draw x as the radius and y as the height. With `axis=Y` it turns about an axis in its plane |
-| `.sweep(path)` | the shape, drawn flat around the origin or where the path starts, is put square to that start; `path.sweep(shape)` is the same |
+| `.sweep(path)` | the shape, drawn flat around the origin or where the path starts, is put square to that start; `path.sweep(shape)` is the same. It can [turn, grow and follow lines](#along-guide-lines) on its way |
 | `.fillet(r,sel...)` | rounds corners; all of them if no selector is given |
 | `.chamfer(d,sel...)` | cuts corners, `d` from the corner on both sides |
 | `.offset(d)` | grows by `d`, shrinks if negative |
@@ -239,6 +239,35 @@ tray=rect(40,20).fillet(4,left).chamfer(2,near(20,10))-circle(3)
 rim=(tray-tray.offset(-2)).extrude(6)
 oval=ellipse(10,5).extrude([0,2,5])
 half=rect(4,4).at(10,0).revolve(180,axis=Y)
+```
+
+### Along guide lines
+
+A sweep and a loft can be led on their way. All of this works for shapes, which give solids, and for paths, which give surfaces.
+
+| Argument | Result |
+|---|---|
+| `.sweep(way,twist=deg)` | the shape turns evenly about the way, by `deg` in all |
+| `.sweep(way,scale=k)` | it grows or shrinks evenly to `k` times its size at the end |
+| `.sweep(way,guides=line)` | its edge follows the line: where the line leaves the way, the shape grows, where the line winds around it, the shape turns. `guides=[a,b]` for two lines, such as one for the width and one for the height |
+| `.sweep(way,guides=line,grow=)` | what the line does: `"even"` (usual) turns and grows the whole shape alike, `"toward"` stretches it only towards the line, `"turn"` only turns it |
+| `loft(a,b,...,guides=)` | the skin runs through the lines, one or several. Each has to touch every shape |
+| `loft(a,b,...,middle=line)` | the shapes are carried along this line from one to the next, so that a bend stays round |
+| `loft(a,b,...,ring=True)` | goes on from the last shape to the first one and closes; takes at least 3 |
+
+A line starts at the edge of the shape, and it may have corners. One that misses a shape ends in an error that says which one and by how much.
+A closed way closes the sweep by itself.
+
+```kern
+bar=rect(10,10).sweep(path([0,0,0],[0,0,60]),twist=180,scale=0.5)
+print(bar.volume)
+edge=path([15,0,0],spline([19,0,25],[15,0,60],[6,0,80]))
+bottle=loft(circle(15),circle(15).at(0,0,60),circle(6).at(0,0,80),guides=[edge,edge.rotate(Z,180)])
+way=path([0,0,0],[0,0,80])
+vase=circle(10).sweep(way,guides=path([10,0,0],spline([16,0,30],[8,0,65],[12,0,80])))
+beam=rect(20,10).sweep(way,guides=path([10,0,0],[20,0,80]),grow="toward")
+elbow=loft(circle(8),rect(10,10).rotate(Y,90).at(40,0,40),middle=path([0,0,0],arc([40-40*cos(45),0,40*sin(45)],[40,0,40])))
+beads=loft([circle(5-i%2).rotate(X,90).at(30,0,0).rotate(Z,60*i) for i in range(6)],ring=True)
 ```
 
 ### Surfaces

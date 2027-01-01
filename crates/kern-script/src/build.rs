@@ -6,10 +6,10 @@ use crate::eval::{Ev, Eval, Halt, err};
 use crate::exec::{Fail, is_length, seats};
 use crate::drawing;
 use crate::flat;
-use crate::graph::{Field, HolePoint, HoleSpec, Lead, Op};
+use crate::graph::{Drawn, Field, HolePoint, HoleSpec, Lead, Op};
 use crate::hash::Hasher;
 use crate::hull;
-use crate::kernel::{Bend, BoolOp, EdgeInfo, EdgeKind, Join, Kernel, Law, MeshOp, Nurbs, Origin, Profile};
+use crate::kernel::{Bend, BoolOp, EdgeInfo, EdgeKind, Grow, Join, Kernel, Law, MeshOp, Nurbs, Origin, Path, Profile};
 use crate::select::{CORNERS, Ids, Sel, Topo, What, Word, axis, pick};
 use crate::shape::{self, Bad, Elem};
 use crate::sig::{Sig, Slot, Ty};
@@ -579,6 +579,39 @@ impl<K: Kernel> Eval<'_, K> {
         }).collect()
     }
 
+    /// `guides=` and `grow=`: lines that a shape follows, and what they do to it.
+    fn guides(&mut self, line: u32, b: &mut Bound, name: &str) -> Ev<(Vec<Arc<Path>>, Grow)> {
+        let mut lines = vec![];
+        let mut todo: Vec<Value> = b.take("guides").filter(|v| !matches!(v, Value::None)).into_iter().collect();
+        while let Some(v) = todo.pop() {
+            self.charge(line, 1)?;
+            match v {
+                Value::Path(p) => lines.push(p),
+                Value::List(l) => todo.extend(l.items.iter().rev().cloned()),
+                v => return err(line, format!("guides of {name} are paths, not {}", self.what(&v)), "guides=[path([5,0,0],[9,0,30])]"),
+            }
+        }
+        let grow = match b.take("grow") { None | Some(Value::None) => return Ok((lines, Grow::Even)), Some(v) => self.settle(line, v)? };
+        if lines.is_empty() { return err(line, "grow says what guide lines do, and there is none", "add guides=path([5,0,0],[9,0,30])"); }
+        let grow = match &grow {
+            Value::Str(s) if &**s == "even" => Grow::Even,
+            Value::Str(s) if &**s == "toward" => Grow::Toward,
+            Value::Str(s) if &**s == "turn" => Grow::Turn,
+            v => return err(line, match v { Value::Str(s) => format!("there is no grow \"{s}\""), v => format!("grow is a word, not {}", self.what(v)) }, "use \"even\", \"toward\" or \"turn\""),
+        };
+        Ok((lines, grow))
+    }
+
+    /// What a shape does on its way along a path, or nothing if it only goes along.
+    fn led(&mut self, line: u32, b: &mut Bound) -> Ev<Option<(Vec<Arc<Path>>, Grow, f64, f64)>> {
+        let (guides, grow) = self.guides(line, b, "sweep")?;
+        let twist = self.num_or(line, b, "twist", 0.0)?;
+        if !(twist.abs() <= MAX_TWIST) { return err(line, format!("a twist of {} degrees is too much", num(twist)), format!("use at most {MAX_TWIST}")); }
+        let scale = match self.opt_num(line, b, "scale")? { Some(x) => self.positive(line, x, "scale")?, None => 1.0 };
+        if !guides.is_empty() && (twist != 0.0 || scale != 1.0) { return err(line, "sweep got guides and a twist or scale", "a guide line already says how the shape turns and grows: take one of the two"); }
+        Ok((!guides.is_empty() || twist != 0.0 || scale != 1.0).then_some((guides, grow, twist.to_radians(), scale)))
+    }
+
     /// Edges of a body, or all open ones of it.
     fn edged(&mut self, line: u32, v: Value, name: &str) -> Ev<(Option<Sel<Ids>>, Vec<NodeId>)> {
         match v {
@@ -963,6 +996,11 @@ impl<K: Kernel> Eval<'_, K> {
             "helix" => { let (r, p, t) = (self.length(line, b, "r")?, self.opt_num(line, b, "pitch")?.unwrap_or(0.0), self.length(line, b, "turns")?); let g = self.opt_num(line, b, "grow")?.unwrap_or(0.0); Ok(Value::Path(Arc::new(bad(line, shape::helix(r, p, t, g))?))) }
             "loft" => {
                 let ruled = match b.take("ruled") { Some(v) => matches!(self.settle(line, v)?, Value::Bool(true)), None => false };
+                let (guides, grow) = self.guides(line, b, "loft")?;
+                let middle = match b.take("middle") { None | Some(Value::None) => None, Some(Value::Path(p)) => Some(p), Some(v) => return err(line, format!("middle of loft is {}, not a path", self.what(&v)), "middle=path([0,0,0],[5,0,30])") };
+                let ring = self.switch(line, b, "ring")?;
+                let led = !guides.is_empty() || middle.is_some() || ring;
+                if led && ruled { return err(line, "a loft with ruled=True has straight sides and follows no line", "leave ruled out"); }
                 let (mut profiles, mut lines) = (vec![], vec![]);
                 let mut todo: Vec<Value> = std::mem::take(&mut b.rest).into_iter().rev().collect();
                 while let Some(v) = todo.pop() {
@@ -972,9 +1010,11 @@ impl<K: Kernel> Eval<'_, K> {
                 if !lines.is_empty() {
                     if !profiles.is_empty() { return err(line, "loft got shapes and paths", "a surface goes through paths only: take s.outline() of a shape"); }
                     if lines.len() < 2 { return err(line, "loft needs at least 2 paths", "loft(path([0,0],[20,0]), path([0,0,30],[20,5,30]))"); }
+                    if led { return self.body(line, Op::Spanned { form: Drawn::Lines(lines), guides, grow, middle, ring }); }
                     return self.body(line, Op::Stretch { lines, ruled });
                 }
                 if profiles.len() < 2 { return err(line, "loft needs at least 2 shapes", "loft(rect(20,20), circle(5).at(0,0,30))"); }
+                if led { return self.body(line, Op::Spanned { form: Drawn::Shapes(profiles), guides, grow, middle, ring }); }
                 self.body(line, Op::Loft { profiles, ruled })
             }
             "sew" => {
@@ -1460,7 +1500,10 @@ impl<K: Kernel> Eval<'_, K> {
                     let back = if from.dist(at) < 1e-6 { -at } else { Vec3::ZERO };
                     Arc::new(shape::face_frame(at, dir).and_then(|f| shape::transform_path(p, &Transform::translation(back).then(&Transform::from_frame(&f)))).ok_or(Halt::Poison)?)
                 } else { p.clone() };
-                self.body(line, Op::Carry { line: p, way })
+                match self.led(line, b)? {
+                    Some((guides, grow, twist, scale)) => self.body(line, Op::Led { form: Drawn::Lines(vec![p]), way, guides, grow, twist, scale }),
+                    None => self.body(line, Op::Carry { line: p, way }),
+                }
             }
         }
     }
@@ -1535,7 +1578,10 @@ impl<K: Kernel> Eval<'_, K> {
                     let Some(q) = moved else { return err(line, "the start of the path has no direction", "check its first two points") };
                     Arc::new(q)
                 } else { p.clone() };
-                self.body(line, Op::Sweep { profile, path })
+                match self.led(line, b)? {
+                    Some((guides, grow, twist, scale)) => self.body(line, Op::Led { form: Drawn::Shapes(vec![profile]), way: path, guides, grow, twist, scale }),
+                    None => self.body(line, Op::Sweep { profile, path }),
+                }
             }
         }
     }

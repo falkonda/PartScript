@@ -333,6 +333,18 @@ impl Kernel for Recorder {
         })
     }
 
+    fn lead(&self, cx: &Ctx, form: &Form<'_>, by: &Lead<'_>) -> KResult<Solid> {
+        let mut s = match form { Form::Shapes(p) => self.sweep(cx, &p[0], by.way), Form::Lines(p) => self.carry(cx, &p[0], by.way) }?;
+        s.volume *= (1.0 + by.scale + by.scale * by.scale) / 3.0;
+        s.log = log(cx, "lead", (form, by), &[]);
+        Ok(s)
+    }
+    fn span(&self, cx: &Ctx, by: &Span<'_>) -> KResult<Solid> {
+        let mut s = match by.through { Form::Shapes(p) => self.loft(cx, p, false), Form::Lines(p) => self.stretch(cx, p, false) }?;
+        s.log = log(cx, "span", by, &[]);
+        Ok(s)
+    }
+
     fn pull(&self, cx: &Ctx, line: &Path, dir: Vec3) -> KResult<Solid> { self.op(cx, || { 
         let b = Aabb3::from_points(along(line));
         let mut s = sheet(cx, "pull", (line, dir), b.union(Aabb3 { min: b.min + dir, max: b.max + dir }));
