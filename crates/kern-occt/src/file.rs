@@ -2,6 +2,7 @@
 use crate::body::{Body, all, compound};
 use crate::fail::{Explain, Res, guard, note};
 use crate::geom::motion;
+use crate::merge::upright;
 use kern_math::{Aabb3, Transform};
 use kern_script::kernel::{Ctx, KernelError};
 use occt_topo::{Orientation, Shape, ShapeEnum};
@@ -47,8 +48,8 @@ struct Early<'a> {
     cx: &'a Ctx, eyes: &'a dyn Eyes,
     /// The number of each solid and surface, solids first.
     no: OnceLock<Vec<usize>>,
-    /// The bodies by the place in the file where each stands first.
-    made: Mutex<HashMap<usize, Body>>,
+    /// The bodies by the place in the file where each stands first, and the shapes they were made of.
+    made: Mutex<HashMap<usize, (Shape, Body)>>,
 }
 impl occt_io::StepEyes for Early<'_> {
     fn heard(&self, done: usize, of: usize) -> bool { self.eyes.heard(done, of); !self.cx.cancel.is_cancelled() }
@@ -66,8 +67,8 @@ impl occt_io::StepEyes for Early<'_> {
         let done = guard("a body cannot be read", || {
             let mut shape = shape.clone();
             if !first.at.is_identity() { shape.move_(&first.at); }
-            let body = Body::made(shape, self.cx.feature);
-            if let Ok(mut m) = self.made.lock() { m.insert(first.nth, body.clone()); }
+            let body = upright(Body::made(shape.clone(), self.cx.feature));
+            if let Ok(mut m) = self.made.lock() { m.insert(first.nth, (shape, body.clone())); }
             let (home, no) = (first.at.inverted(), self.no.get());
             let places: Vec<(usize, Transform)> = places.iter().filter_map(|p| Some((*no?.get(p.nth)?, motion(&p.at.multiplied(&home))?))).collect();
             self.eyes.ready(&body, &places);
@@ -97,7 +98,7 @@ pub fn read(cx: &Ctx, bytes: &[u8], eyes: &dyn Eyes) -> Res<Brought> {
         // a surface may come in several pieces
         let mut shapes: BTreeMap<usize, (bool, Vec<Shape>)> = BTreeMap::new();
         for p in r.pieces { shapes.entry(no[&p.nth]).or_insert((p.solid, vec![])).1.push(p.shape); }
-        let early: HashMap<usize, Body> = early.into_iter().filter_map(|(nth, b)| Some((*no.get(&nth)?, b))).collect();
+        let early: HashMap<usize, (Shape, Body)> = early.into_iter().filter_map(|(nth, b)| Some((*no.get(&nth)?, b))).collect();
         let mut lost: Vec<Lost> = r.lost.iter().map(|l| Lost { nth: no[&l.nth], solid: l.solid, faces: l.why.is_none().then_some(l.faces) }).collect();
         // Equal parts, such as the screws of an assembly, are looked at once. The others only stand elsewhere.
         let mut alike: BTreeMap<(usize, bool), Vec<(usize, bool, Vec<Shape>)>> = BTreeMap::new();
@@ -106,14 +107,20 @@ pub fn read(cx: &Ctx, bytes: &[u8], eyes: &dyn Eyes) -> Res<Brought> {
         let mut alike: Vec<Vec<(usize, bool, Vec<Shape>)>> = alike.into_values().collect();
         alike.sort_by_cached_key(|l| (std::cmp::Reverse(l[0].2.iter().map(|s| all(s, ShapeEnum::Face).len()).sum::<usize>()), l[0].0));
         let made: Vec<(usize, bool, Res<Body>)> = alike.into_par_iter().with_max_len(1).flat_map_iter(|l| {
-            let mut first: Option<Body> = None;
+            let mut first: Option<(Shape, Body)> = None;
             l.into_iter().map(|(nth, solid, mut v)| (nth, solid, guard("a body cannot be read", || {
                 if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
                 let shape = if v.len() == 1 { v.remove(0) } else { compound(v)? };
-                if let Some(b) = &first { return Ok(Body::like(b, shape, cx.feature)); }
+                if let Some((was, b)) = &first {
+                    if b.shape.is_same(was) { return Ok(Body::like(b, shape, cx.feature)); }
+                    // The body was changed after it had been read, so this one is moved from it.
+                    let mut to = b.shape.clone();
+                    to.move_(&shape.location().multiplied(&was.location().inverted()));
+                    return Ok(Body::like(b, to, cx.feature));
+                }
                 // (the reader has turned solids that are inside out already; measuring them exactly here would take longer than all the rest)
-                let b = match early.get(&nth) { Some(b) if b.shape.is_equal(&shape) => b.clone(), _ => Body::made(shape, cx.feature) };
-                first = Some(b.clone());
+                let b = match early.get(&nth) { Some((was, b)) if was.is_equal(&shape) => b.clone(), _ => upright(Body::made(shape.clone(), cx.feature)) };
+                first = Some((shape, b.clone()));
                 Ok(b)
             }))).collect::<Vec<_>>()
         }).collect();
