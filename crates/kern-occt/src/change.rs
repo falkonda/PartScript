@@ -17,7 +17,7 @@ use occt_fillet::{BlendSection, MakeChamfer, MakeFillet};
 use occt_gp::Trsf;
 use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
 use occt_topo::{Builder, Face, Shape, ShapeEnum, Vertex, top_exp};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::f64::consts::SQRT_2;
 use std::time::{Duration, Instant};
@@ -143,12 +143,18 @@ fn followed<T: Copy>(b: &Body, v: &[usize], of: impl Fn(usize) -> Option<T>, on:
 }
 
 /// How long to look for what would have worked, after something did not.
-const SEARCH: Duration = Duration::from_secs(2);
+const SEARCH: Duration = Duration::from_millis(1200);
+
+/// Where to look first if nothing is known about the size that fits.
+const WIDE: f64 = 0.9;
 
 /// Time for attempts that only make a message better. None starts that would probably end too late.
 struct Spare { end: Instant, each: Cell<Duration> }
 
 impl Spare {
+    /// Where nothing was tried yet, so that nobody knows how long it takes.
+    fn new() -> Self { Self { end: Instant::now() + SEARCH, each: Cell::new(Duration::ZERO) } }
+
     /// Runs `f`. The time it takes tells how long further attempts will take.
     fn after<T>(f: impl FnOnce() -> T) -> (T, Self) {
         let start = Instant::now();
@@ -167,13 +173,13 @@ impl Spare {
     }
 
     /// The largest scale in `0..1` at which `f` works, within a few percent; 0 if there is none.
-    /// `None` if time ran out before one was found.
-    fn largest(&self, cx: &Ctx, f: impl Fn(f64) -> bool) -> Res<Option<f64>> {
+    /// `None` if time ran out before one was found. It looks at `first`, and then halves; below
+    /// `WIDE` that was worked out before, and nothing much larger will do.
+    fn largest(&self, cx: &Ctx, first: f64, f: impl Fn(f64) -> bool) -> Res<Option<f64>> {
         let (mut lo, mut hi) = (0.0, 1.0);
         for k in 0..7 {
-            // Look near the wanted size first, then halve.
-            let m = if k == 0 { 0.9 } else { 0.5 * (lo + hi) };
-            match self.attempt(cx, || f(m))? { Some(true) => lo = m, Some(false) => hi = m, None => return Ok((lo > 0.0).then_some(lo)) }
+            let m = if k == 0 { first } else { 0.5 * (lo + hi) };
+            match self.attempt(cx, || f(m))? { Some(true) if k == 0 && m < WIDE => return Ok(Some(m)), Some(true) => lo = m, Some(false) => hi = m, None => return Ok((lo > 0.0).then_some(lo)) }
         }
         Ok(Some(lo))
     }
@@ -185,11 +191,11 @@ const ROUND: Words = Words { size: "a radius", most: "use r of at most", verb: "
 const SMOOTH: Words = Words { size: "a smooth round", ..ROUND };
 const CHAMFER: Words = Words { size: "a chamfer", most: "use at most", verb: "chamfer", done: "cut", apart: "chamfer them in several steps", early: "leave them out, or chamfer before the cut or join that made them" };
 
-/// Why the size `top` does not fit the edges `v`. `scaled` tries them at a part of it, and `alone`
+/// Why the size `top` does not fit the edges `v`. `scaled` tries them at a part of it, at `first` before others, and `alone`
 /// one of them with a small size.
-fn no_fit(cx: &Ctx, b: &Body, v: &[usize], top: f64, spare: &Spare, w: &Words, scaled: impl Fn(f64) -> bool, alone: impl Fn(usize) -> bool) -> Res<KernelError> {
+fn no_fit(cx: &Ctx, b: &Body, v: &[usize], top: f64, spare: &Spare, w: &Words, first: f64, scaled: impl Fn(f64) -> bool, alone: impl Fn(usize) -> bool) -> Res<KernelError> {
     let (these, size) = (if v.len() == 1 { "this edge".into() } else { format!("these {} edges", v.len()) }, crate::fail::short(top));
-    let found = spare.largest(cx, scaled)?;
+    let found = spare.largest(cx, first, scaled)?;
     let most = found.map_or(0.0, |k| below(k * top));
     if most > 0.0 { return Ok(KernelError::failed(format!("{} of {size} does not fit {these}", w.size)).hint(format!("{} {}", w.most, crate::fail::short(most)))); }
     // Not even a small one: name the edges that are to blame. One takes less time than all.
@@ -240,16 +246,14 @@ fn try_fillet(cx: &Ctx, b: &Body, edges: &[usize], r: impl Fn(usize) -> f64, gro
     }).map_err(|e| { note("fillet", &e.message); e.message })
 }
 
+/// How much of the radii `r` of these edges fits at most, as far as a ball that rolls along each of them tells: before the round folds over
+/// itself, seen a little further than asked, and before a face ends, which does not always hinder.
+fn fitting(b: &Body, v: impl Iterator<Item = usize>, r: impl Fn(usize) -> f64) -> [f64; 2] {
+    v.filter_map(|i| { let (r, m) = (r(i), crate::room::Room::of(b, i)?); Some([m.unfolded(1.3 * r) / r, m.standing(r) / r]) }).fold([1.3, 1.0], |a, b| [a[0].min(b[0]), a[1].min(b[1])])
+}
+
 /// A round, or with `smooth` a blend that meets the faces without a jump in curvature.
 pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<Body> {
-    let t = Instant::now();
-    let told: Vec<String> = edges.iter().map(|(i, r)| crate::room::Room::of(b, *i).map_or("-".into(), |m| { let (l, s) = (m.unfolded(*r), m.standing(*r)); format!("{}{}{}", if crate::room::Room::free(b, *i) { "f" } else { "p" }, if l < *r { format!("FOLD<{:.3}", l / r) } else { "ok".into() }, if s < *r { format!(",OFF<{:.3}", s / r) } else { String::new() }) })).collect();
-    let (t1, t) = (t.elapsed(), Instant::now());
-    let n = fillet_(cx, b, edges, smooth);
-    eprintln!("ROOM {} {smooth} {:?} {:?} r={} {}", if n.is_ok() { "made" } else { "no" }, t1, t.elapsed(), edges[0].1, told.join(" "));
-    n
-}
-pub fn fillet_(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<Body> {
     firm(b)?;
     if let Some(found) = along_rounds(b, edges)? {
         // An earlier step has gone on around them, as around a block whose upright edges are round.
@@ -274,23 +278,36 @@ pub fn fillet_(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<
     let port = |on: &Body, e: &[(usize, usize)], k: f64, grows: Grows| try_fillet(cx, on, &e.iter().map(|e| e.1).collect::<Vec<_>>(), |i| k * e.iter().find(|e| e.1 == i).map_or(0.0, |e| r(e.0)), grows, smooth, &lines);
     let here = |e: &[usize], k: f64, grows: Grows| eased(cx, b, &e.iter().map(|i| (*i, *i)).collect::<Vec<_>>(), k, grows, &port);
     let some = |e: &[usize]| cuts.iter().filter(|c| e.contains(&c.0)).copied().collect::<Vec<_>>();
-    if !smooth && crate::over::overruns(b, &cuts) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &|_, e| !crate::over::overruns(b, &some(e)))? { return Ok(b); }
-    let (first, mut spare) = Spare::after(|| here(&run, 1.0, grows));
+    let top = v.iter().map(|i| r(*i)).fold(0.0, f64::max);
+    let small = |spare: &Spare, [folds, ends]: [f64; 2]| {
+        // (a little before it folds the port gives up already)
+        let k = (0.85 * folds).min(0.99 * ends);
+        let first = if k < WIDE { (below(k * top) / top).max(0.01) } else { WIDE };
+        if first < WIDE { spare.each.set(Duration::ZERO); }
+        no_fit(cx, b, &v, top, spare, if smooth { &SMOOTH } else { &ROUND }, first, |k| here(&v, k, grows).is_ok(), |i| here(&[i], 0.1, Grows::Unsure).is_ok())
+    };
+    // A round that folds over itself is built all the same, and only then found to be broken. Between plain faces there are other ways.
+    if !smooth {
+        let k = fitting(b, v.iter().copied().filter(|i| crate::room::Room::free(b, *i)), r);
+        if k[0] < 0.98 { note("fillet", &format!("folds over itself from {} on", crate::fail::short(k[0] * top))); return Err(small(&Spare::new(), k)?); }
+    }
+    let dead = Dead::default();
+    if !smooth && crate::over::overruns(b, &cuts) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &dead, &|_, e| !crate::over::overruns(b, &some(e)))? { return Ok(b); }
+    let (first, mut spare) = Spare::after(|| if dies(&dead, &run) { Err(String::new()) } else { here(&run, 1.0, grows) });
     if let Ok(n) = first {
         // no part of a round is flat: such a face only closes a hole that the port was left with
         let bad = |n: &Body, e: &[usize]| patched(n, cx.feature) || crate::over::strays(b, n, &some(e), cx.feature);
-        if !smooth && bad(&n, &run) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &|n, e| !bad(n, e))? { return Ok(b); }
+        if !smooth && bad(&n, &run) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &dead, &|n, e| !bad(n, e))? { return Ok(b); }
         return told(n);
     }
     if run.len() > v.len() {
         // Where the edges that go on from them cannot be rounded, the chosen ones alone.
-        let (second, s) = Spare::after(|| here(&v, 1.0, grows));
+        let (second, s) = Spare::after(|| if dies(&dead, &v) { Err(String::new()) } else { here(&v, 1.0, grows) });
         if let Ok(b) = second { return told(b); }
         spare = s;
     }
-    if let Some(b) = past(cx, b, !smooth, &cuts, &v, grows, &port, &|_, _| true)? { return told(b); }
-    let top = v.iter().map(|i| r(*i)).fold(0.0, f64::max);
-    Err(no_fit(cx, b, &v, top, &spare, if smooth { &SMOOTH } else { &ROUND }, |k| here(&v, k, grows).is_ok(), |i| here(&[i], 0.1, Grows::Unsure).is_ok())?)
+    if let Some(b) = past(cx, b, !smooth, &cuts, &v, grows, &port, &dead, &|_, _| true)? { return told(b); }
+    Err(small(&spare, if cx.brief { [1.3, 1.0] } else { fitting(b, v.iter().copied(), r) })?)
 }
 
 fn bevel(b: &Body, i: usize, c: &Chamfer) -> Res<Cut> { Ok(Cut::Bevel(if c.face.is_some_and(|f| b.edges().is_ok_and(|e| e.get(i).is_some_and(|e| e.faces[0] != f))) { [c.d2, c.d1] } else { [c.d1, c.d2] })) }
@@ -349,32 +366,41 @@ fn kept(on: &Body, n: &Body, feature: u32) -> Res<bool> {
 }
 
 /// Groups of edges one after the other, as many at a time as go together. Those that do not go at all come back with what the others made.
-struct Steps<'a> { cx: &'a Ctx, b: &'a Body, port: Port<'a>, fine: &'a dyn Fn(&Body, &[usize]) -> bool, hard: Vec<usize> }
+struct Steps<'a> { cx: &'a Ctx, b: &'a Body, port: Port<'a>, fine: &'a dyn Fn(&Body, &[usize]) -> bool, hard: Vec<usize>, /** Whether a group that the port cannot do goes another way. */ other: &'a dyn Fn(&[usize]) -> bool, /** A group that goes no way at all, so that the others need not be tried, and whether the port itself gave up on it. */ never: Option<(usize, bool)> }
 
 impl Steps<'_> {
     fn go(&mut self, on: &Body, groups: &[(usize, Vec<usize>)], tried: bool) -> Res<Body> {
         if self.cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
+        let mut gave_up = false;
         if !tried {
             let e: Vec<usize> = groups.iter().flat_map(|g| g.1.iter().copied()).collect();
             let here = e.iter().map(|i| Ok(found(self.b, *i, on)?.map(|k| (*i, k)))).collect::<Res<Option<Vec<_>>>>()?;
-            if let Some(here) = here && let Ok(n) = eased(self.cx, on, &here, 1.0, Grows::Unsure, self.port) && (self.fine)(&n, &e) && kept(on, &n, self.cx.feature)? { return Ok(n); }
+            if let Some(here) = here {
+                match eased(self.cx, on, &here, 1.0, Grows::Unsure, self.port) { Ok(n) => if (self.fine)(&n, &e) && kept(on, &n, self.cx.feature)? { return Ok(n); }, Err(_) => gave_up = true }
+            }
         }
-        if let [one] = groups { self.hard.push(one.0); return Ok(on.clone()); }
+        if let [one] = groups { if (self.other)(&one.1) { self.hard.push(one.0); } else { self.never = Some((one.0, gave_up)); } return Ok(on.clone()); }
         let (x, y) = groups.split_at(groups.len() / 2);
         let on = self.go(on, x, false)?;
+        if self.never.is_some() { return Ok(on); }
         self.go(&on, y, false)
     }
 }
 
+/// Edges that touch each other and cannot be done in any way, as soon as such are known. Whatever else has them in it fails as well.
+type Dead = RefCell<Option<Vec<usize>>>;
+fn dies(dead: &Dead, e: &[usize]) -> bool { dead.borrow().as_ref().is_some_and(|d| d.iter().all(|i| e.contains(i))) }
+
 /// Strips that run over the end of a wall, which the port cannot build. `all` are the edges with those that go on smoothly from the
 /// chosen ones `v`. Groups of edges that the port can do are left to it, and without `own` there is nothing else.
-fn past(cx: &Ctx, b: &Body, own: bool, all: &[(usize, Cut)], v: &[usize], grows: Grows, port: Port, fine: &dyn Fn(&Body, &[usize]) -> bool) -> Res<Option<Body>> {
+fn past(cx: &Ctx, b: &Body, own: bool, all: &[(usize, Cut)], v: &[usize], grows: Grows, port: Port, dead: &Dead, fine: &dyn Fn(&Body, &[usize]) -> bool) -> Res<Option<Body>> {
     let tried = |on: &Body, e: &[(usize, Cut)]| guard("over", || crate::over::over(cx, b, on, e)).and_then(|n| sound(b, n, grows, 1e-6).map_err(|e| { note("over", &e); KernelError::failed("over") }));
     let stop = || if cx.cancel.is_cancelled() { Err(KernelError::cancelled()) } else { Ok(()) };
     let chosen: Vec<(usize, Cut)> = all.iter().filter(|e| v.contains(&e.0)).copied().collect();
     let tried = |on: &Body, e: &[(usize, Cut)]| if own { tried(on, e) } else { Err(KernelError::failed("over")) };
     let mut ways = vec![all.to_vec()];
     if chosen.len() < all.len() { ways.push(chosen); }
+    let mut never = dead.borrow().clone();
     for way in ways {
         stop()?;
         // edges that touch stay together
@@ -388,8 +414,15 @@ fn past(cx: &Ctx, b: &Body, own: bool, all: &[(usize, Cut)], v: &[usize], grows:
         }
         if groups.len() > 1 {
             let groups: Vec<(usize, Vec<usize>)> = groups.iter().map(|g| g.iter().map(|i| way[*i].0).collect()).enumerate().collect();
-            let mut s = Steps { cx, b, port, fine, hard: vec![] };
+            if groups.iter().any(|g| Some(&g.1) == never.as_ref()) { continue; }
+            let other = |g: &[usize]| tried(b, &way.iter().filter(|e| g.contains(&e.0)).copied().collect::<Vec<_>>()).is_ok();
+            let mut s = Steps { cx, b, port, fine, hard: vec![], other: &other, never: None };
             let on = s.go(b, &groups, true)?;
+            if let Some((g, gave_up)) = s.never {
+                never = Some(groups[g].1.clone());
+                if gave_up { dead.replace(never.clone()); }
+                continue;
+            }
             if s.hard.is_empty() { return Ok(Some(on)); }
             let hard: Vec<(usize, Cut)> = s.hard.iter().flat_map(|g| &groups[*g].1).filter_map(|i| way.iter().find(|e| e.0 == *i)).copied().collect();
             if hard.len() < way.len() && let Ok(n) = tried(&on, &hard) && kept(&on, &n, cx.feature)? { return Ok(Some(n)); }
@@ -446,7 +479,7 @@ pub fn swell(cx: &Ctx, b: &Body, edges: &[usize], law: &(dyn Fn(bool) -> Law + S
     if !big && !why.is_empty() { return Err(KernelError::failed(format!("a changing radius does not work here: {why}")).hint("choose other edges, or leave out to=")); }
     let times = |k: f64| move |closed: bool| { let l = law(closed); Law { at: l.at.iter().map(|p| [p[0], p[1] * k]).collect(), smooth: l.smooth } };
     let top = [false, true].iter().flat_map(|c| law(*c).at).map(|p| p[1]).fold(0.0, f64::max);
-    no_fit(cx, b, &v, top, &spare, &ROUND, |k| try_law(cx, b, &v, &times(k), grows).is_ok(), |i| try_law(cx, b, &[i], &times(0.1), Grows::Unsure).is_ok()).and_then(Err)
+    no_fit(cx, b, &v, top, &spare, &ROUND, WIDE, |k| try_law(cx, b, &v, &times(k), grows).is_ok(), |i| try_law(cx, b, &[i], &times(0.1), Grows::Unsure).is_ok()).and_then(Err)
 }
 
 fn try_chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)], k: f64, grows: Grows) -> Result<Body, String> {
@@ -488,21 +521,22 @@ pub fn chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)]) -> Res<Body> {
     };
     let here = |e: &[usize], k: f64, grows: Grows| eased(cx, b, &e.iter().map(|i| (*i, *i)).collect::<Vec<_>>(), k, grows, &port);
     let run: Vec<usize> = edges.iter().map(|e| e.0).collect();
-    if crate::over::turning(b, &cuts) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &|_, e| !crate::over::turning(b, &some(e)))? { return Ok(b); }
-    let (first, mut spare) = Spare::after(|| here(&run, 1.0, grows));
+    let dead = Dead::default();
+    if crate::over::turning(b, &cuts) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &dead, &|_, e| !crate::over::turning(b, &some(e)))? { return Ok(b); }
+    let (first, mut spare) = Spare::after(|| if dies(&dead, &run) { Err(String::new()) } else { here(&run, 1.0, grows) });
     if let Ok(n) = first {
         let bad = |n: &Body, e: &[usize]| crate::over::strays(b, n, &some(e), cx.feature);
-        if bad(&n, &run) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &|n, e| !bad(n, e))? { return Ok(b); }
+        if bad(&n, &run) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &dead, &|n, e| !bad(n, e))? { return Ok(b); }
         return Ok(n);
     }
     if edges.len() > v.len() {
-        let (second, s) = Spare::after(|| here(&v, 1.0, grows));
+        let (second, s) = Spare::after(|| if dies(&dead, &v) { Err(String::new()) } else { here(&v, 1.0, grows) });
         if let Ok(b) = second { return Ok(b); }
         spare = s;
     }
-    if let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &|_, _| true)? { return Ok(b); }
+    if let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &dead, &|_, _| true)? { return Ok(b); }
     let top = edges.iter().map(|e| e.1.d1.max(e.1.d2)).fold(0.0, f64::max);
-    Err(no_fit(cx, b, &v, top, &spare, &CHAMFER, |k| here(&run, k, grows).is_ok(), |i| here(&[i], 0.1, Grows::Unsure).is_ok())?)
+    Err(no_fit(cx, b, &v, top, &spare, &CHAMFER, WIDE, |k| here(&run, k, grows).is_ok(), |i| here(&[i], 0.1, Grows::Unsure).is_ok())?)
 }
 
 /// All faces moved by `d`, outwards if positive.
@@ -539,7 +573,7 @@ pub fn offset(cx: &Ctx, b: &Body, d: f64) -> Res<Body> {
     let one = |d: f64| moved(b, || grow::offset(b, d), || grown(b, d).map(|s| Body::made(s, cx.feature)), grows, margin);
     let (first, spare) = Spare::after(|| one(d));
     first.or_else(|e| {
-        let most = below(d.abs() * spare.largest(cx, |k| one(k * d).is_ok())?.unwrap_or(0.0));
+        let most = below(d.abs() * spare.largest(cx, WIDE, |k| one(k * d).is_ok())?.unwrap_or(0.0));
         let e = KernelError { message: format!("an offset of {} does not fit this body: {}", crate::fail::short(d), e.message), ..e };
         Err(if most > 0.0 { e.hint(format!("use {} at most", crate::fail::short(most.copysign(d)))) } else if e.hint.is_none() { e.hint("offset before adding rounds and details") } else { e })
     })
@@ -550,7 +584,7 @@ pub fn shell(cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> {
     let one = |t: f64| moved(b, || grow::shell(cx, b, open, t), || thick(cx, b, open, t), Grows::No, 1e-6);
     let (first, spare) = Spare::after(|| one(t));
     first.or_else(|e| {
-        let most = below(t * spare.largest(cx, |k| one(k * t).is_ok())?.unwrap_or(0.0));
+        let most = below(t * spare.largest(cx, WIDE, |k| one(k * t).is_ok())?.unwrap_or(0.0));
         let e = KernelError { message: format!("a wall of {} does not fit this body: {}", crate::fail::short(t), e.message), ..e };
         Err(if most > 0.0 { e.hint(format!("use a wall of at most {}", crate::fail::short(most))) } else if e.hint.is_none() { e.hint("shell before adding small details") } else { e })
     })
@@ -586,7 +620,7 @@ pub fn draft(cx: &Ctx, b: &Body, faces: &[usize], neutral: &Frame, angle: f64) -
         // Then no other angle would do.
         if e.hint.is_some() { return Err(e); }
         let deg = angle.to_degrees();
-        let found = spare.largest(cx, |k| one(k).is_ok())?;
+        let found = spare.largest(cx, WIDE, |k| one(k).is_ok())?;
         let most = below(deg.abs() * found.unwrap_or(0.0));
         let e = KernelError { message: format!("{} degrees do not fit this body: {}", crate::fail::short(deg), e.message), ..e };
         Err(e.hint(match found {
@@ -648,7 +682,7 @@ pub fn push(cx: &Ctx, b: &Body, faces: &[usize], d: f64) -> Res<Vec<Body>> {
     let (first, spare) = Spare::after(|| one(d));
     first.or_else(|e| {
         if e.kind == ErrorKind::Cancelled { return Err(e); }
-        let most = below(d.abs() * spare.largest(cx, |k| one(k * d).is_ok())?.unwrap_or(0.0));
+        let most = below(d.abs() * spare.largest(cx, WIDE, |k| one(k * d).is_ok())?.unwrap_or(0.0));
         let e = KernelError { message: format!("moving by {} does not fit this body: {}", crate::fail::short(d), e.message), ..e };
         Err(if most > 0.0 { e.hint(format!("use {} at most", crate::fail::short(most.copysign(d)))) } else { e })
     })
