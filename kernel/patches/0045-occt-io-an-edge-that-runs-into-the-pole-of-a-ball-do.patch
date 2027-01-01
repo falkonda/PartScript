@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From fec1560f3683ed396382a89ff713471ed5e7b2f1 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 1 Jan 2027 06:06:24 +0000
 Subject: [PATCH] occt-io: an edge that runs into the pole of a ball does not
@@ -8,25 +8,24 @@ At a pole every turn round the axis is the same point, so the speed of a foot be
 turned up to a thousand million times; whoever measured the face went over every turn. Such a span keeps to its feet, and an edge
 that ends in the pole of a ball or a cone ends where it was heading. Found with public examples of NIST.
 ---
- crates/occt-io/src/step_read.rs | 25 ++++++++++++++++++++++---
- 1 file changed, 22 insertions(+), 3 deletions(-)
+ crates/occt-io/src/step_read.rs | 24 +++++++++++++++++++++---
+ 1 file changed, 21 insertions(+), 3 deletions(-)
 
 diff --git a/crates/occt-io/src/step_read.rs b/crates/occt-io/src/step_read.rs
-index 07b858b..e0aabdc 100644
+index 7359a52..9205f14 100644
 --- a/crates/occt-io/src/step_read.rs
 +++ b/crates/occt-io/src/step_read.rs
-@@ -3043,6 +3043,8 @@ fn pcurve_with_speeds(
-         }
+@@ -3065,6 +3065,7 @@ fn pcurve_with_speeds(
      }
  
-+    let (uf, ul, vf, vl) = surf.bounds();
+     let (uf, ul, vf, vl) = surf.bounds();
 +    let wide = (ul - uf, vl - vf);
      // The two inner poles of a span.
      let inner = |a: Foot, b: Foot| -> (Pnt2d, Pnt2d) {
          let h = (b.t - a.t) / 3.0;
-@@ -3053,7 +3055,15 @@ fn pcurve_with_speeds(
-             let ahead = Pnt2d::new(f.uv.x() + 1e-3 * s.0 * (to.t - f.t), f.uv.y() + 1e-3 * s.1 * (to.t - f.t));
-             inside(surf, ahead).then_some(s)
+@@ -3081,7 +3082,15 @@ fn pcurve_with_speeds(
+                 _ => None,
+             }
          };
 -        let (s, e) = (speed(a, b).unwrap_or(chord), speed(b, a).unwrap_or(chord));
 +        // Beside a side of the surface that is a single point, such as the pole of a sphere, the foot of a curve that runs
@@ -41,7 +40,7 @@ index 07b858b..e0aabdc 100644
          (Pnt2d::new(a.uv.x() + h * s.0, a.uv.y() + h * s.1), Pnt2d::new(b.uv.x() - h * e.0, b.uv.y() - h * e.1))
      };
      let gap = |a: Foot, b: Foot, p: (Pnt2d, Pnt2d)| -> f64 {
-@@ -3183,9 +3193,18 @@ fn project_same_parameter_pcurve(
+@@ -3211,9 +3220,18 @@ fn project_same_parameter_pcurve(
          let uv = exact_foot(surf, uvs[k], &p);
          let far = |uv: Pnt2d| surf.d0(uv.x(), uv.y()).map_or(f64::INFINITY, |q| q.distance(&p));
          // Along a side that is a single point every place is the foot. The right one is where the edge was heading.
