@@ -255,8 +255,9 @@ impl Course {
     /// Goes along the way and looks where each plane cuts the guide line. Says where it failed.
     fn follow(&self, g: &Track, hits: &[f64]) -> Result<Vec<(f64, f64)>, (f64, f64)> {
         let n = 128.max(16 * self.at.len());
-        let mut out = vec![(0.0, hits[0])];
-        let mut w = hits[0];
+        // A line that lies a little beside the outline is not nearest to it exactly in the plane.
+        let mut w = self.through(g, &self.frame(0.0), hits[0]).filter(|w| (w - hits[0]).abs() * g.len() < 50.0 * MISS).unwrap_or(hits[0]);
+        let mut out = vec![(0.0, w)];
         let mut vs: Vec<f64> = (1..=n).map(|i| i as f64 / n as f64).chain(self.at.iter().copied().filter(|v| *v > 0.0)).collect();
         vs.sort_by(f64::total_cmp);
         vs.dedup();
@@ -265,7 +266,7 @@ impl Course {
             w = self.through(g, &s, w).ok_or((v, w))?;
             out.push((v, w));
         }
-        for (v, h) in self.at.iter().zip(hits) { if out.iter().any(|o| o.0 == *v && (o.1 - h).abs() * g.len() > 1e-6) { return Err((*v, *h)); } }
+        for (v, h) in self.at.iter().zip(hits) { if out.iter().any(|o| o.0 == *v && (o.1 - h).abs() * g.len() > 50.0 * MISS) { return Err((*v, *h)); } }
         if self.closed && (out[out.len() - 1].1 - out[0].1 - 1.0).abs() > 1e-7 { return Err((1.0, w)); }
         Ok(out)
     }
@@ -481,6 +482,21 @@ fn begin(t: &mut [Track], seen: &dyn Fn(usize, Vec3) -> Vec3, closed: bool) -> R
 
 /// Which parts of the lines belong together, where faces end, and which of these are corners in all of them. `hits` are the parts of each
 /// line that guide lines touch, in the order of the guide lines; the first one is the start of closed lines.
+/// Where a guide line is nearest to an outline, as a part of each, and how far apart they are there. One that touches a corner touches it
+/// exactly there, and not a hair beside it.
+fn touching(t: &Track, g: &Track) -> (f64, f64, f64) {
+    let (u, w, far) = crossing(t, g);
+    let p = t.d0(u);
+    let mut c = corners(t);
+    if !t.ring { c.extend([0.0, 1.0]); }
+    c.into_iter().filter(|c| t.d0(*c).dist(p) < 50.0 * MISS).filter_map(|c| {
+        let (q, mut w) = (t.d0(c), w);
+        for _ in 0..30 { let a = g.at(w, w); w += (q - a.p).dot(a.t) / g.len(); if !g.ring { w = w.clamp(0.0, 1.0); } }
+        let d = g.d0(w).dist(q);
+        (d < MISS).then_some((c, w, d))
+    }).min_by(|a, b| a.2.total_cmp(&b.2)).unwrap_or((u, w, far))
+}
+
 fn matched(t: &[Track], hits: &[Vec<f64>]) -> Res<(Vec<Mono>, Loop, Vec<f64>, Vec<f64>)> {
     let ring = t[0].ring;
     let n = t.len();
@@ -559,7 +575,7 @@ fn led(cx: &Ctx, form: &Form<'_>, by: &Lead<'_>) -> Res<Body> {
     let mut hits = vec![];
     for (name, g) in &mut list {
         if closed != g.ring { return Err(KernelError::failed(if closed { format!("the way closes, but guide line {name} does not") } else { format!("guide line {name} closes, but the way does not") })); }
-        let (u, mut w, far) = crossing(&one.lines[0], g);
+        let (u, mut w, far) = touching(&one.lines[0], g);
         if by.grow != Grow::Turn && far > MISS { return Err(KernelError::failed(format!("guide line {name} misses the shape by {} mm near {}", short(far), say(one.lines[0].d0(u)))).hint("let it begin on the outline of the shape")); }
         if by.grow == Grow::Turn {
             // It only has to go through the plane of the shape.
@@ -602,8 +618,10 @@ fn led(cx: &Ctx, form: &Form<'_>, by: &Lead<'_>) -> Res<Body> {
     for i in order {
         let Some((name, track)) = left[i].take() else { continue };
         let (u, w) = hits[i];
-        let along = Along::Planes(c.follow(&track, &[w]).map_err(|(v, w)| lost(&c, &track, name, v, w))?);
-        let miss = vec![if by.grow == Grow::Turn { Vec3::ZERO } else { track.d0(w) - c.lines[0].0[0].d0(u) }];
+        let places = c.follow(&track, &[w]).map_err(|(v, w)| lost(&c, &track, name, v, w))?;
+        let from = places[0].1;
+        let along = Along::Planes(places);
+        let miss = vec![if by.grow == Grow::Turn { Vec3::ZERO } else { track.d0(from) - c.lines[0].0[0].d0(u) }];
         c.guides.push(Guide { track, name, u, miss, along });
     }
     finish(cx, c, solid, what, "way")
@@ -727,7 +745,7 @@ fn spanned(cx: &Ctx, by: &Span<'_>) -> Res<Body> {
     let mut hits: Vec<Vec<(f64, f64)>> = vec![vec![]; n];
     for (name, l) in &mut list {
         if l.ring != by.ring { return Err(KernelError::failed(if by.ring { format!("the loft closes, but guide line {name} does not") } else { format!("guide line {name} closes, but the loft does not") })); }
-        let h: Vec<(f64, f64, f64)> = by_line[0].iter().map(|t| crossing(t, l)).collect();
+        let h: Vec<(f64, f64, f64)> = by_line[0].iter().map(|t| touching(t, l)).collect();
         // The worst one is told.
         if let Some(i) = (0..n).filter(|i| h[*i].2 > MISS).max_by(|a, b| h[*a].2.total_cmp(&h[*b].2)) { return Err(KernelError::failed(format!("guide line {name} misses shape {} by {} mm near {}", names[i], short(h[i].2), say(by_line[0][i].d0(h[i].0)))).hint("let it touch the outline of every shape")); }
         let back = if by.ring { let x = (1..n).filter(|i| (h[*i].1 - h[i - 1].1).rem_euclid(1.0) < 0.5).count(); 2 * x < n - 1 } else { h[0].1 > h[n - 1].1 };
@@ -793,6 +811,7 @@ fn spanned(cx: &Ctx, by: &Span<'_>) -> Res<Body> {
                 Along::Parts(Mono::through(&p, by.ring).because(what)?)
             }
         };
+        let w: Vec<f64> = if let Along::Planes(t) = &along { c.at.iter().zip(&w).map(|(v, w)| t.iter().find(|t| t.0 == *v).map_or(*w, |t| t.1)).collect() } else { w };
         let miss = (0..n).map(|j| { let p = track.d0(w[j]) - { let (t, m) = &c.lines[0]; t[j].d0(m[j].at(us[k], 0)) }; told(&(Vec3::ZERO, STAND), p) }).collect();
         c.guides.push(Guide { track, name, u: us[k], miss, along });
     }
