@@ -698,15 +698,15 @@ mod tests {
         let cx = Ctx::new(0, Cancel::new());
         let spare = |ms, each| Spare { end: Instant::now() + Duration::from_millis(ms), each: Cell::new(Duration::from_millis(each)) };
         // Enough time: seven steps come within a few percent.
-        let k = spare(60_000, 0).largest(&cx, |k| k < 0.7).unwrap().unwrap();
+        let k = spare(60_000, 0).largest(&cx, WIDE, |k| k < 0.7).unwrap().unwrap();
         assert!(k < 0.7 && k > 0.68, "{k}");
-        assert_eq!(spare(60_000, 0).largest(&cx, |_| false).unwrap(), Some(0.0));
+        assert_eq!(spare(60_000, 0).largest(&cx, WIDE, |_| false).unwrap(), Some(0.0));
         // An attempt that took too long before is not started again.
-        assert_eq!(spare(100, 200).largest(&cx, |_| panic!("no time for this")).unwrap(), None);
+        assert_eq!(spare(100, 200).largest(&cx, WIDE, |_| panic!("no time for this")).unwrap(), None);
         // What was found before time ran out still counts.
         let slow = |k: f64| { std::thread::sleep(Duration::from_millis(60)); k < 0.95 };
-        assert_eq!(spare(100, 0).largest(&cx, slow).unwrap(), Some(0.9));
+        assert_eq!(spare(100, 0).largest(&cx, WIDE, slow).unwrap(), Some(0.9));
         cx.cancel.cancel();
-        assert_eq!(spare(100, 0).largest(&cx, |_| true).unwrap_err().kind, ErrorKind::Cancelled);
+        assert_eq!(spare(100, 0).largest(&cx, WIDE, |_| true).unwrap_err().kind, ErrorKind::Cancelled);
     }
 }

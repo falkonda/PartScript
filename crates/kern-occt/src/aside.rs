@@ -3,7 +3,6 @@
 use crate::body::{Body, Parts, Tags, children};
 use crate::fail::{Explain, Res};
 use crate::geom::{Curve, Surf, SurfKind, at};
-use crate::grow::place;
 use crate::measure::Skin;
 use kern_math::{Aabb3, Vec2, Vec3};
 use kern_script::kernel::{BoolOp, Ctx, KernelError};
