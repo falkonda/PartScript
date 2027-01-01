@@ -221,6 +221,10 @@ body.thicken(t:num,center:bool=) body
 body.extend(d:num,*sel:sel) body
 body.match(to:body|pick|path,*sel:sel,join:str=,reach:num=,strength:num=) body
 body.untrim(*sel:sel) body
+body.bend(deg:num,axis:list=,to:list=,span:list=,at:list=,hold:str=) body
+body.twist(deg:num,axis:list=,span:list=,at:list=,hold:str=) body
+body.taper(k:num|list,axis:list=,to:list=,span:list=,at:list=,hold:str=) body
+body.stretch(k:num,axis:list=,span:list=,hold:str=) body
 body|pick.shell(t:num,*sel:sel) body
 body|pick.draft(deg:num,*sel:sel,pull:list=,at:list=) body
 body|pick.remove(*sel:sel) body
@@ -597,6 +601,7 @@ pub fn foreign(name: &str) -> Option<&'static str> {
         "translate" | "move" | "at" => "body.at(x,y,z)",
         "rotate" => "body.rotate(X,90)",
         "scale" => "body.scale(k)",
+        "flex" | "deform" => "b.bend(deg), b.twist(deg), b.taper(k) or b.stretch(k)",
         "mirror" => "body.mirror(X)",
         "linear_extrude" | "extrude" => "shape.extrude(h)",
         "rotate_extrude" | "revolve" => "shape.revolve(): x is the radius, y the height",

@@ -626,6 +626,14 @@ impl Kernel for Recorder {
             Ok(out)
         })
     }
+    fn flex(&self, cx: &Ctx, body: &Solid, how: &Flex) -> KResult<Solid> {
+        self.op(cx, || {
+            let mut out = body.clone();
+            if let Bow::Stretch { by } = how.how { out.volume *= by; }
+            out.log = log(cx, "flex", how, &[body]);
+            Ok(out)
+        })
+    }
     fn mesh(&self, cx: &Ctx, body: &Solid, op: &crate::kernel::MeshOp) -> KResult<Solid> { self.op(cx, || { let mut out = body.clone(); out.log = log(cx, "mesh", op, &[body]); Ok(out) }) }
     fn draft(&self, cx: &Ctx, body: &Solid, faces: &[usize], neutral: &Frame, angle: f64) -> KResult<Solid> {
         self.op(cx, || {

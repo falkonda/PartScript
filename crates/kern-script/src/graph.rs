@@ -5,7 +5,7 @@
 //! in the script, so a cached body carries the same ids as a freshly built one.
 use crate::ast::Name;
 use crate::hash::Hasher;
-use crate::kernel::{BoolOp, Grow, Join, Law, MeshOp, Path, Profile, Seg2, Seg3};
+use crate::kernel::{BoolOp, Bow, Grow, Hold, Join, Law, MeshOp, Path, Profile, Seg2, Seg3};
 use crate::select::{Ids, Sel, What};
 use crate::value::{Feat, NodeId};
 use kern_form::Cage;
@@ -88,6 +88,9 @@ pub enum Op {
     Offset(f64),
     /// Input: body. As many times as large along X, Y and Z, seen from `at`.
     Scale { at: Vec3, k: Vec3 },
+    /// Input: body. Bent, twisted, tapered or stretched along `axis`, between two heights along it or as a whole, about a line through `at` or through
+    /// the middle of the body.
+    Flex { axis: Vec3, side: Vec3, span: Option<[f64; 2]>, at: Option<Vec3>, how: Bow, hold: Hold },
     /// Makes a surface solid: so thick on the side its first face looks to, and on the other.
     Thicken(f64, f64),
     /// Joins surfaces along edges closer than this. All inputs are bodies.
@@ -252,6 +255,13 @@ impl Op {
             Op::Move(t) => { h.u64(12).f64(t.scale()); for v in [Vec3::X, Vec3::Y, Vec3::Z] { feed3(h, t.direction(v)); } feed3(h, t.point(Vec3::ZERO)); }
             Op::Offset(d) => { h.u64(13).f64(*d); }
             Op::Scale { at, k } => { h.u64(133); feed3(h, *at); feed3(h, *k); }
+            Op::Flex { axis, side, span, at, how, hold } => {
+                h.u64(147).u64(*hold as u64).u64(u64::from(span.is_some())).u64(u64::from(at.is_some()));
+                feed3(h, *axis); feed3(h, *side);
+                span.iter().flatten().for_each(|x| { h.f64(*x); });
+                at.iter().for_each(|v| feed3(h, *v));
+                match how { Bow::Bend { angle } => h.u64(0).f64(*angle), Bow::Twist { angle } => h.u64(1).f64(*angle), Bow::Taper { x, y } => h.u64(2).f64(*x).f64(*y), Bow::Stretch { by } => h.u64(3).f64(*by) };
+            }
             Op::Mesh(m) => {
                 let some = |h: &mut Hasher, v: Option<f64>| { h.u64(u64::from(v.is_some())).f64(v.unwrap_or(0.0)); };
                 h.u64(135);
@@ -339,6 +349,7 @@ impl Op {
             Op::Move(_) => "move",
             Op::Offset(_) => "offset",
             Op::Scale { .. } => "scale",
+            Op::Flex { how, .. } => match how { Bow::Bend { .. } => "bend", Bow::Twist { .. } => "twist", Bow::Taper { .. } => "taper", Bow::Stretch { .. } => "stretch" },
             Op::Section(_) => "section",
             Op::Mesh(MeshOp::Make { .. }) => "mesh",
             Op::Mesh(MeshOp::Repair { .. }) => "repair",
@@ -379,7 +390,7 @@ impl Op {
 
     /// The first input is a body whose features live on in the result.
     fn keeps_first(&self) -> bool {
-        matches!(self, Op::Offset(_) | Op::Mesh(_) | Op::Score { .. } | Op::Scale { .. } | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fit { .. } | Op::Untrim(_) | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
+        matches!(self, Op::Offset(_) | Op::Mesh(_) | Op::Score { .. } | Op::Scale { .. } | Op::Flex { .. } | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fit { .. } | Op::Untrim(_) | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
     }
 }
 

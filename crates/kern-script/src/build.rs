@@ -9,7 +9,7 @@ use crate::flat;
 use crate::graph::{Drawn, Field, HolePoint, HoleSpec, Lead, Op};
 use crate::hash::Hasher;
 use crate::hull;
-use crate::kernel::{Bend, BoolOp, EdgeInfo, EdgeKind, Grow, Join, Kernel, Law, MeshOp, Nurbs, Origin, Path, Profile};
+use crate::kernel::{Bend, BoolOp, Bow, EdgeInfo, EdgeKind, Grow, Hold, Join, Kernel, Law, MeshOp, Nurbs, Origin, Path, Profile};
 use crate::select::{CORNERS, Ids, Sel, Topo, What, Word, axis, pick};
 use crate::shape::{self, Bad, Elem};
 use crate::sig::{Sig, Slot, Ty};
@@ -1768,6 +1768,33 @@ impl<K: Kernel> Eval<'_, K> {
                     v => { let m = self.single(line, v, "what takes their place")?; let (t, s) = self.resolve(line, &Sel::Word(Word::All), m, What::Faces, &text)?; (None, Some(s), vec![m, t]) }
                 };
                 Ok(Value::Body(self.push_text(line, Op::Replace { sel, plane, by }, [vec![n, topo], more].concat(), text)?))
+            }
+            "bend" | "twist" | "taper" | "stretch" => {
+                let axis = self.direction(line, b, "axis", Vec3::Z)?;
+                let usual = if axis.cross(Vec3::X).norm() < 0.5 * axis.norm() { Vec3::Z } else { Vec3::X };
+                let side = if matches!(name, "bend" | "taper") { self.direction(line, b, "to", usual)? } else { usual };
+                if axis.cross(side).norm() < 1e-6 * axis.norm() * side.norm() { return err(line, "to= has to lead away from the axis", "such as b.bend(90,axis=Z,to=X)"); }
+                let at = match b.take("at") { Some(v) => Some(self.point(line, v, "a point")?), None => None };
+                let span = match b.take("span") {
+                    Some(v) => match self.numbers(line, v, "span")?[..] { [lo, hi] if hi - lo > tol::LINEAR => Some([lo, hi]), _ => return err(line, "span= needs two places along the axis, the lower one first", format!("such as b.{name}(…,span=[10,40])")) },
+                    None => None,
+                };
+                let hold = match b.take("hold") { None => Hold::Start, Some(Value::Str(s)) => match &*s { "start" => Hold::Start, "middle" => Hold::Middle, "end" => Hold::End, _ => return err(line, format!("hold=\"{s}\" is not known"), "use \"start\", \"middle\" or \"end\"") }, Some(_) => return err(line, "hold= says what stays where it is", "use \"start\", \"middle\" or \"end\"") };
+                let how = match name {
+                    "bend" | "twist" => {
+                        let deg = self.num_or(line, b, "deg", 0.0)?;
+                        if !(deg.abs() <= MAX_TWIST) { return err(line, format!("an angle of {} degrees is too much", num(deg)), format!("use at most {MAX_TWIST}")); }
+                        let angle = deg.to_radians();
+                        if name == "bend" { Bow::Bend { angle } } else { Bow::Twist { angle } }
+                    }
+                    "taper" => {
+                        let (x, y) = match b.take("k") { Some(Value::List(l)) => match self.numbers(line, Value::List(l), "k")?[..] { [x, y] => (x, y), _ => return err(line, "a taper needs one size or two", "such as b.taper(0.5), or b.taper([0.5,1]) to make it narrower in one direction only") }, Some(Value::Num(k)) => (k, k), _ => (1.0, 1.0) };
+                        if !(x >= 1e-3 && y >= 1e-3) { return err(line, "the size at the end has to be more than 0", "such as b.taper(0.5) for half as wide"); }
+                        Bow::Taper { x, y }
+                    }
+                    _ => Bow::Stretch { by: self.length(line, b, "k")? },
+                };
+                Ok(Value::Body(self.push_text(line, Op::Flex { axis, side, span, at, how, hold }, vec![n], text)?))
             }
             "score" => {
                 let how = "such as b.score(circle(5),top) for a circle on the top, or b.score(Z,side,pos=5)";

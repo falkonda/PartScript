@@ -147,6 +147,8 @@ upright ones, keeps the size at z=0 and narrows upwards; holes widen. `.remove(f
 or round away and closes the gap. `b.replace(c.faces(bottom),top)` lets the top of `b` end at that face.
 `b.score(circle(5),top)` divides faces along a line, also `b.score(Z,front,pos=5)`; the parts can be
 selected alone, such as for `.offset(2,area=[70,80])`.
+`b.bend(90)` `b.twist(45)` `b.taper(0.5)` `b.stretch(1.5)` change a finished body along z, or `axis=X`, between two planes `span=[20,60]`
+(its ends without it); `to=X` is the side it bends to, `hold="middle"` or `"end"` what stays.
 
 **Selectors** choose edges and faces; different kinds narrow, equal kinds add, and `and` `or`
 `not` work: `top` `bottom` `left` `right` `front` `back`; edges along `X` `Y` `Z`; `line` `circle`

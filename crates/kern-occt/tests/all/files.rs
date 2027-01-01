@@ -254,3 +254,44 @@ fn bodies_are_seen_while_the_file_is_read() {
     met.sort_unstable();
     assert_eq!(met, r.pieces.iter().map(|p| (p.nth, p.body.id())).collect::<Vec<_>>());
 }
+
+/// Half a ball in two pieces whose edges are splines from pole to pole, as some programs write them. At a pole every turn round the
+/// axis is the same point: the edges went round it by up to a thousand million turns, and to weigh the part took all memory there is.
+#[test]
+fn edges_that_run_into_the_pole_of_a_ball_do_not_turn_round_it() {
+    use std::fmt::Write;
+    // (away from the axis, along it), as a public example has them
+    let arc = [(0.0, -12.7), (1.540629909, -12.7), (4.742783297, -12.110249304), (8.971180957, -9.457699738), (11.976165926, -5.205256067), (13.065677286, 0.0),
+        (11.976165926, 5.205256067), (8.971180957, 9.457699738), (4.742783297, 12.110249304), (1.540629909, 12.7), (0.0, 12.7)];
+    let rough = [(0.0, -12.7), (1.651768787, -12.7), (4.991462284, -12.038731482), (9.212751514, -9.214036789), (12.039107209, -4.986593645), (13.03044138, 9.954e-6),
+        (12.039102089, 4.986615749), (9.212734553, 9.214059526), (4.991441647, 12.038738622), (1.651757741, 12.7), (0.0, 12.7)];
+    let knots = ["0.,0.116593576411525,0.24010687077535,0.368703409012711,0.5,0.631296590987289,0.75989312922465,0.883406423588475,1.",
+        "0.,0.125000325430504,0.250000385043143,0.375000304875805,0.500000186355838,0.625000154096977,0.750000277779834,0.875000510451675,1."];
+    let mut d = String::from("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\nENDSEC;\nDATA;
+#1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n#2=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));\n#3=(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT());
+#4=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-3),#1,'distance_accuracy_value','');\n#5=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#4)) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2,#3)) REPRESENTATION_CONTEXT('',''));
+#6=CARTESIAN_POINT('',(0.,0.,0.));\n#7=DIRECTION('',(0.,0.,-1.));\n#8=DIRECTION('',(0.877582561890374,-0.479425538604201,0.));\n#9=AXIS2_PLACEMENT_3D('',#6,#7,#8);\n#10=SPHERICAL_SURFACE('',#9,12.7);
+#11=DIRECTION('',(0.,1.,0.));\n#12=DIRECTION('',(1.,0.,0.));\n#13=AXIS2_PLACEMENT_3D('',#6,#11,#12);\n#14=PLANE('',#13);
+#15=CARTESIAN_POINT('',(6.8E-16,0.,-12.7));\n#16=CARTESIAN_POINT('',(-1.8E-14,0.,12.7));\n#17=VERTEX_POINT('',#15);\n#18=VERTEX_POINT('',#16);\n");
+    for (k, (side, line, knots)) in [((0.877582561890374, -0.479425538604201), arc, knots[0]), ((1.0, 0.0), rough, knots[1]), ((-1.0, 0.0), rough, knots[1])].into_iter().enumerate() {
+        let n = 100 * (k + 1);
+        for (i, (r, z)) in line.into_iter().enumerate() { writeln!(d, "#{}=CARTESIAN_POINT('',({:?},{:?},{z:?}));", n + i, r * side.0, r * side.1).unwrap(); }
+        let inner: String = (1..10).map(|i| format!("#{},", n + i)).collect();
+        writeln!(d, "#{}=B_SPLINE_CURVE_WITH_KNOTS('',3,(#15,{inner}#16),.UNSPECIFIED.,.F.,.U.,(4,1,1,1,1,1,1,1,4),({knots}),.UNSPECIFIED.);\n#{}=EDGE_CURVE('',#17,#18,#{},.T.);", n + 20, n + 21, n + 20).unwrap();
+    }
+    let mut faces = Vec::new();
+    for (k, (on, there, back)) in [(10, 221, 121), (10, 121, 321), (14, 321, 221)].into_iter().enumerate() {
+        let n = 400 + 10 * k;
+        writeln!(d, "#{n}=ORIENTED_EDGE('',*,*,#{there},.T.);\n#{}=ORIENTED_EDGE('',*,*,#{back},.F.);\n#{}=EDGE_LOOP('',(#{n},#{}));\n#{}=FACE_OUTER_BOUND('',#{},.T.);\n#{}=ADVANCED_FACE('',(#{}),#{on},.T.);",
+            n + 1, n + 2, n + 1, n + 3, n + 2, n + 4, n + 3).unwrap();
+        faces.push(format!("#{}", n + 4));
+    }
+    writeln!(d, "#500=CLOSED_SHELL('',({}));\n#501=MANIFOLD_SOLID_BREP('',#500);\n#502=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#501),#5);\nENDSEC;\nEND-ISO-10303-21;", faces.join(",")).unwrap();
+    if let Some(f) = std::env::var_os("KEEP") { std::fs::write(f, &d).unwrap() }
+    let l = Occt.read(&kern_script::kernel::Ctx::new(0, Default::default()), d.as_bytes()).unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(l.len(), 1);
+    let m = l[0].mass().unwrap();
+    near(m.volume, std::f64::consts::TAU / 3.0 * 12.7f64.powi(3), 1e-3, "volume");
+    near(m.area, 3.0 * std::f64::consts::PI * 12.7 * 12.7, 1e-3, "area");
+    assert_eq!(Occt.check(&l[0]).unwrap(), Vec::<String>::new());
+}
