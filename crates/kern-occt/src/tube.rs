@@ -90,8 +90,8 @@ fn within(k: &[f64], a: f64, b: f64, ring: bool) -> Vec<f64> {
 /// What a lid lies in: a place and its normal, looking out.
 pub type Lid = (Vec3, Vec3);
 
-/// The solid, or the surface where `lids` is none and the way does not close. `vs` are the places along the way where faces end.
-pub fn build(cx: &Ctx, flow: &dyn Flow, vs: &[f64], knots: &[f64], closed: bool, lids: Option<[Lid; 2]>, what: &str) -> Res<Body> {
+/// The solid, or only the surface. A solid has lids where the way does not close. `vs` are the places along the way where faces end.
+pub fn build(cx: &Ctx, flow: &dyn Flow, vs: &[f64], knots: &[f64], closed: bool, solid: bool, lids: Option<[Lid; 2]>, what: &str) -> Res<Body> {
     let loops = flow.loops();
     let rows = vs.len();
     let mut faces: Vec<Shape> = vec![];
@@ -219,7 +219,7 @@ pub fn build(cx: &Ctx, flow: &dyn Flow, vs: &[f64], knots: &[f64], closed: bool,
             }).collect::<Res<Vec<_>>>()?;
             faces.push(profile::face(&f, &wires)?.into_shape());
         }
-    } else if !closed || !loops[0].ring {
+    } else if !solid {
         return crate::skin::surface(cx, &compound(faces)?, what, None);
     }
     let b = if closed && loops.len() > 1 {

@@ -229,6 +229,18 @@ fn a_turbine_blade() {
     on(&b, (0..=8).map(|i| back(12.5 * f64::from(i))));
 }
 
+/// A line that is rounded to a ten thousandth touches the sharp corner of a shape only nearly.
+#[test]
+fn a_hair_beside_the_corner() {
+    let cut = |p: Vec3| v((p.x * 1e4).round() / 1e4, (p.y * 1e4).round() / 1e4, p.z);
+    let (turn, chord) = (|z: f64| 0.0087266 * z, |z: f64| 20.0 - 0.13333 * z);
+    let secs: Vec<Profile> = (0..3).map(|i| { let z = 30.0 * f64::from(i); let (s, c) = turn(z).sin_cos(); wing(at(v(0.0, 0.0, z), Vec3::Z, v(c, s, 0.0)), chord(z)) }).collect();
+    let g = [-0.4, 0.6].map(|k| spline((0..3).map(|i| { let z = 30.0 * f64::from(i); let (s, c) = turn(z).sin_cos(); cut(v(k * chord(z) * c, k * chord(z) * s, z)) }).collect()));
+    for g in [&g[..1], &g[1..], &g[..]] { sound(&loft(&span(&secs, g)).unwrap(), None); }
+    let way = lines(&[Vec3::ZERO, v(0.0, 0.0, 60.0)]);
+    for (x, y) in [(5.00003, 4.99996), (4.9997, 5.0002)] { sound(&sweep(&rect(high(0.0), 10.0, 10.0), &Lead { way: &way, guides: &[lines(&[v(x, y, 0.0), v(8.0, 8.0, 60.0)])], grow: Grow::Even, twist: 0.0, scale: 1.0 }).unwrap(), None); }
+}
+
 #[test]
 fn corners_and_guide_lines() {
     // A box that is pulled out at one corner: straight lines stay straight, each height has the outline of four corners.

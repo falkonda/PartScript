@@ -847,7 +847,7 @@ fn finish(cx: &Ctx, c: Course, solid: bool, what: &str, way: &str) -> Res<Body> 
     vs.dedup_by(|a, b| (*a - *b).abs() < 1e-7);
     let lid = |v: f64, sign: f64| -> Res<(Vec3, Vec3)> { let s = c.stage(v).because(what)?; let o = c.plain(&s, &c.mids); Ok((o + s.d.on(o - s.c) + s.t, s.n * sign)) };
     let lids = if solid && !c.closed { Some([lid(0.0, -1.0)?, lid(1.0, 1.0)?]) } else { None };
-    let b = tube::build(cx, &c, &vs, &knots, c.closed, lids, what)?;
+    let b = tube::build(cx, &c, &vs, &knots, c.closed, solid, lids, what)?;
     // Every guide line lies on it, unless it only turns the shape.
     if c.grow != Grow::Turn { for g in &c.guides {
         let mut worst = (0.0f64, Vec3::ZERO);
