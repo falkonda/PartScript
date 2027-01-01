@@ -1,8 +1,8 @@
 From fec1560f3683ed396382a89ff713471ed5e7b2f1 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 1 Jan 2027 06:06:24 +0000
-Subject: [PATCH] occt-io: an edge that runs into the pole of a ball does not
- turn round it
+Subject: [PATCH 45/47] occt-io: an edge that runs into the pole of a ball does
+ not turn round it
 
 At a pole every turn round the axis is the same point, so the speed of a foot beside it says nothing. Spans took it over and
 turned up to a thousand million times; whoever measured the face went over every turn. Such a span keeps to its feet, and an edge
