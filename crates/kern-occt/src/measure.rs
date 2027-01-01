@@ -690,7 +690,7 @@ pub fn measure(body: &Body, weight: &Worked<Res<Weight>>) -> Res<Info> {
         let sides = [e.sides.first().map_or(0, |s| s.face), e.sides.get(1).or(e.sides.first()).map_or(0, |s| s.face)];
         let inner = e.sides.iter().any(|s| weight.faces[s.face].1.contains(&s.wire));
         let Some(c) = &curves[i] else { return EdgeInfo { kind: EdgeKind::Other, bounds: edge_box[i], len: 0.0, mid: edge_box[i].center(), bend: Bend::Smooth, inner, faces: sides, origin, also } };
-        let kind = match c.kind {
+        let kind = match c.seen() {
             CurveKind::Line { d, .. } => EdgeKind::Line { dir: d },
             CurveKind::Circle { at, r } => EdgeKind::Circle { center: at.o, axis: at.z, r },
             _ => EdgeKind::Other,

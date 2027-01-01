@@ -320,3 +320,25 @@ fn a_surface_is_trimmed() {
     let k = Occt.pull(&cx(), &lines(&[v(15.0, -5.0, -1.0), v(15.0, 5.0, -1.0)]), v(0.0, 0.0, 6.0)).unwrap();
     assert!(Occt.split(&cx(), &l, &By::Faces(&k, &[0])).err().unwrap().message.starts_with("the surface ends inside"));
 }
+
+/// Some programs write a round wall as a spline and straight or round edges as splines, too. What lies there is seen all the same.
+#[test]
+fn a_spline_that_is_round_is_seen_as_round() {
+    use kern_script::kernel::{EdgeKind, Nurbs, Seg3};
+    let arc = |z: f64, r: f64, squash: f64| Path { segs: vec![Seg3::Nurbs(Nurbs::oval(v(7.0, 3.0, z), v(r, 0.0, 0.0), v(0.0, r * squash, 0.0), 0.3, 2.0))] };
+    let b = Occt.stretch(&cx(), &[arc(0.0, 5.0, 1.0), arc(20.0, 5.0, 1.0)], true).unwrap();
+    let l = &kern_occt::show::lies(&b).unwrap()[0];
+    let kern_occt::show::Sits::Cylinder { o, axis, r } = l.sits else { panic!("{:?}", l.sits) };
+    assert!((r - 5.0).abs() < 1e-9 && axis.z.abs() > 1.0 - 1e-12 && (o.x - 7.0).hypot(o.y - 3.0) < 1e-9, "{:?}", l.sits);
+    let e = Occt.edges(&b).unwrap();
+    let (round, straight) = (e.iter().filter(|e| matches!(e.kind, EdgeKind::Circle { r, .. } if (r - 5.0).abs() < 1e-9)).count(), e.iter().filter(|e| matches!(e.kind, EdgeKind::Line { dir } if dir.z.abs() > 1.0 - 1e-9)).count());
+    assert_eq!((round, straight), (2, 2));
+    // the outside of a pipe is not hollow, the inside is, whichever way its surface was made
+    let f = Occt.stretch(&cx(), &[arc(20.0, 5.0, 1.0), arc(0.0, 5.0, 1.0)], true).unwrap();
+    assert_ne!(l.hollow, kern_occt::show::lies(&f).unwrap()[0].hollow);
+    // what is only nearly round stays what it is, and so does what gets narrower
+    for (a, c) in [(arc(0.0, 5.0, 1.001), arc(20.0, 5.0, 1.001)), (arc(0.0, 5.0, 1.0), arc(20.0, 4.99, 1.0))] {
+        let b = Occt.stretch(&cx(), &[a, c], true).unwrap();
+        assert!(matches!(kern_occt::show::lies(&b).unwrap()[0].sits, kern_occt::show::Sits::Other));
+    }
+}
