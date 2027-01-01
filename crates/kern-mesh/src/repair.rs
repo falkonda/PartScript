@@ -49,17 +49,26 @@ pub fn repair(m: &Mesh, ways: &Ways, stop: Stop<'_>) -> Res<Mended> {
     let start = m.joined();
     if start.is_empty() { return Err(No::why("there are no triangles in it")); }
     let before = check(&start, stop)?;
+    if before.fine() && (!ways.loose || without_dirt(&start).1 == 0) { return Ok(Mended { mesh: start, after: before.clone(), before, ..Mended::default() }); }
+    // First only corners that are the same to the last digit are one: joining more tears fine lines. If something is left then, a mesh that
+    // somebody rounded may come out better the other way.
+    let one = tried(&start, before.clone(), ways, &[-1.0, 0.0, 1e-5, 1e-4, 4e-4], stop);
+    let all = ways.holes.is_none();
+    let wrong = |d: &Mended| { let r = &d.after; (all && !r.closed, r.crossing + r.crowded + r.doubled + r.empty + r.turned + if all { r.holes } else { 0 }) };
+    match &one { Err(No::Stopped) => return one, Ok(d) if wrong(d).1 == 0 => return one, _ => {} }
+    let two = match tried(&start, before, ways, &[0.0, 1e-5, 1e-4, 4e-4], stop) { Err(No::Stopped) => return Err(No::Stopped), r => r };
+    match (one, two) { (Ok(a), Ok(b)) => Ok(if wrong(&b) < wrong(&a) { b } else { a }), (Ok(a), _) | (_, Ok(a)) => Ok(a), (e, _) => e }
+}
+fn tried(start: &Mesh, before: Report, ways: &Ways, welds: &[f64], stop: Stop<'_>) -> Res<Mended> {
     let mut d = Mended { before, ..Mended::default() };
-    let (mut now, loose) = if ways.loose { without_dirt(&start) } else { (start.clone(), 0) };
+    let (mut now, loose) = if ways.loose { without_dirt(start) } else { (start.clone(), 0) };
     d.loose = loose;
-    if d.before.fine() && loose == 0 { d.mesh = start; d.after = d.before.clone(); return Ok(d); }
     let size = now.size();
 
     let limit = ways.holes.unwrap_or(f64::INFINITY);
     let mut best: Option<Mesh> = None;
     let mut holes = 0;
-    // first only what is the same to the last digit. Less strict is better for a mesh that somebody rounded, and worse for one with fine lines in it
-    for weld in [-1.0, 0.0, 1e-5, 1e-4, 4e-4] {
+    for weld in welds.iter().copied() {
         go(stop)?;
         let o = meshrepair::Options { fill_holes: false, weld_tolerance: weld * size, remove_t_vertex_by_flip: true, remove_non_manifold_vertex: false, ..meshrepair::Options::print_ready() };
         let mut x = cooked(meshrepair::repair(&raw(&now), &o).0);
