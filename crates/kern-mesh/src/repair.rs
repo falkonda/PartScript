@@ -104,7 +104,7 @@ fn tried(start: &Mesh, before: Report, ways: &Ways, welds: &[f64], stop: Stop<'_
         for round in 0..8 {
             if score == [0; 3] || first.pairs > KNOT { break; }
             let mut x = without_slivers(&now, 1e-7 * size);
-            if score[0] > 0 || round > 0 && round % 3 == 0 {
+            if score[0] > 0 || round > 0 && (round % 3 == 0 || score[2] > 0) {
                 // what was cut has corners that no longer lie where they should to the last digit; on a grid they do again
                 let k = [0.0, 0.0, 1e-9, 1e-8, 1e-7, 1e-6, 3e-6, 1e-5][round];
                 if k > 0.0 { x = snapped(&x, k * size); }
