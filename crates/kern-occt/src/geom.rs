@@ -468,8 +468,12 @@ fn surface_breaks(s: &OSurface, along_u: bool, a: f64, b: f64, out: &mut Vec<f64
 impl Surf {
     pub fn of(f: &Face) -> Res<Self> {
         let (s, l) = bt::surface(f);
-        let raw = s.because("a face has no surface")?;
-        let trsf = placed(&l);
+        Ok(Self::new(s.because("a face has no surface")?, placed(&l)))
+    }
+    /// A surface where it was made.
+    pub fn bare(raw: HSurface) -> Self { Self::new(raw, None) }
+
+    fn new(raw: HSurface, trsf: Option<Trsf>) -> Self {
         let t = trsf.as_ref();
         let scale = t.map_or(1.0, |t| t.scale_factor().abs());
         let axes = |p: &Ax3| Axes::of(p.location(), p.x_direction(), p.y_direction(), p.direction(), t);
@@ -481,7 +485,7 @@ impl Surf {
             OSurface::Torus(c) => (SurfKind::Torus { major: c.major_radius() * scale, minor: c.minor_radius() * scale }, axes(c.position())),
             _ => (SurfKind::Other, Axes { o: Vec3::ZERO, x: Vec3::X, y: Vec3::Y, z: Vec3::Z }),
         };
-        Ok(Self { kind, at, raw, trsf, wide: OnceLock::new(), fast: OnceLock::new() })
+        Self { kind, at, raw, trsf, wide: OnceLock::new(), fast: OnceLock::new() }
     }
 
     /// A circle turned about an axis in its own plane, in the form of a torus: its place, both radii, and how

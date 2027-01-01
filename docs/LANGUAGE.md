@@ -789,6 +789,36 @@ low,high=c.split(Z,5)
 low.hole(2,at=[8,8],depth=3)
 ```
 
+### Bending, twisting, tapering and stretching
+
+These change a finished body between two planes. What lies outside of the planes goes along as it is.
+
+| | |
+|---|---|
+| `.bend(deg,axis=,to=,span=,at=,hold=)` | bends it by an angle towards `to`. The line through its middle keeps its length, so a bar keeps its volume |
+| `.twist(deg,axis=,span=,at=,hold=)` | turns the end of it against its beginning, anticlockwise when one looks against the axis |
+| `.taper(k,axis=,to=,span=,at=,hold=)` | `k` times as wide at its end. `k` may be a list: the first factor counts along `to`, the second one across it |
+| `.stretch(k,axis=,span=,hold=)` | `k` times as long between the planes |
+
+- `axis` is the direction along the body, z without it; `to` is x, or z if the axis is x.
+- `span=[20,60]` are the places of the two planes along the axis. Without it they are at the ends of the body.
+- `at` is a point of the line that keeps its length, or that a twist or a taper goes around. It is the middle of the box around the body without it.
+  With a point on the inside of a bar its inside keeps its length and the rest gets longer.
+- `hold` says which part stays where it is: `"start"`, `"middle"` or `"end"`. For a taper it is the plane where the width does not change.
+- What can be exact is exact: a flat side becomes a cylinder when it is bent, a round bar a ring, and a tapered cylinder a cone.
+  Everything else becomes a smooth surface, at most 0.00001 mm off.
+- A body that would run into itself is not bent, and the message says from which angle on that is so.
+
+```kern
+b=box(10,20,100)
+hook=b.bend(90,span=[30,70])
+screw=b.twist(180)
+leg=b.taper(0.5,span=[50,100])
+blade=b.taper([0.3,1])
+long=b.stretch(1.5,span=[40,60],hold="middle")
+clip=box(80,10,2).bend(-120,axis=X,at=[0,0,2],hold="middle")
+```
+
 ## Meshes
 
 A mesh is a body that is only triangles: a scan, or a file for a printer. `load("scan.stl")` reads one, also from

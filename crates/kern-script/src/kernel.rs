@@ -315,6 +315,31 @@ pub struct Part<'a, B> {
     pub bodies: &'a [B],
 }
 
+/// What bends, twists, tapers or stretches a body between two planes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flex {
+    /// Its z runs along the body and begins at the first plane. It bends towards x, and what lies on z keeps its length.
+    pub at: Frame,
+    /// From the first plane to the second one.
+    pub len: f64,
+    pub how: Bow,
+    pub hold: Hold,
+}
+/// Angles in radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Bow {
+    Bend { angle: f64 },
+    /// Right-handed about z.
+    Twist { angle: f64 },
+    /// So many times as wide at the second plane, along x and along y.
+    Taper { x: f64, y: f64 },
+    /// So many times as long.
+    Stretch { by: f64 },
+}
+/// What stays where it is. For a taper it is the plane where the width does not change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hold { #[default] Start, Middle, End }
+
 /// Every operation in `docs/DESIGN.md`. `Body` is one connected solid (or sheet).
 pub trait Kernel: Send + Sync {
     type Body: Clone + Send + Sync;
@@ -362,6 +387,8 @@ pub trait Kernel: Send + Sync {
     /// Moves every place away from `at`, so that the body is `k` times as large along X, Y and Z. All factors are more than 0.
     /// The parts and their names stay. Circles become ellipses where the factors differ.
     fn scale(&self, cx: &Ctx, body: &Self::Body, at: Vec3, k: Vec3) -> KResult<Self::Body>;
+    /// Bends, twists, tapers or stretches a body between two planes. What lies outside of them goes along as it is.
+    fn flex(&self, _cx: &Ctx, _body: &Self::Body, _how: &Flex) -> KResult<Self::Body> { Err(KernelError::unsupported("this kernel cannot bend bodies")) }
     /// Tilts faces so the body gets narrower along `neutral.z` for a positive `angle`; the
     /// section in the frame's xy plane stays.
     fn draft(&self, cx: &Ctx, body: &Self::Body, faces: &[usize], neutral: &Frame, angle: f64) -> KResult<Self::Body>;
@@ -453,4 +480,34 @@ pub trait Kernel: Send + Sync {
 
     /// Approximate memory use in bytes, for the cache and the memory limit.
     fn size(&self, body: &Self::Body) -> usize;
+}
+
+/// The planes of a [`Flex`] for some bodies: at the heights `span` along `axis`, or around all of the bodies, and the line through `at`, or through
+/// their middle.
+#[allow(clippy::too_many_arguments)]
+pub fn laid<K: Kernel>(k: &K, cx: &Ctx, bodies: &[K::Body], axis: Vec3, side: Vec3, span: Option<[f64; 2]>, at: Option<Vec3>, how: Bow, hold: Hold) -> KResult<Flex> {
+    let lost = || KernelError::failed("the body has no direction to be bent along").hint("use X, Y, Z or [x,y,z], and another one for the side");
+    let f = Frame::new(Vec3::ZERO, axis, side).ok_or_else(lost)?;
+    let b = reach(k, cx, bodies, &f)?;
+    let o = at.map_or(b.center(), |p| f.to_local(p));
+    let [lo, hi] = span.unwrap_or([b.min.z, b.max.z]);
+    if hi - lo <= 1e-6 { return Err(KernelError::failed("there is no room between the two planes")); }
+    if lo >= b.max.z - 1e-7 || hi <= b.min.z + 1e-7 { return Err(KernelError::failed("the body does not reach between the two planes").hint(format!("along this direction it lies between {} and {}", short(b.min.z), short(b.max.z)))); }
+    let at = Frame::new(f.to_world(Vec3::new(o.x, o.y, lo)), f.z(), f.x()).ok_or_else(lost)?;
+    Ok(Flex { at, len: hi - lo, how, hold })
+}
+fn short(x: f64) -> String { let s = format!("{x:.3}"); s.trim_end_matches('0').trim_end_matches('.').to_string() }
+
+/// The box around bodies in a frame.
+pub fn reach<K: Kernel>(k: &K, cx: &Ctx, bodies: &[K::Body], f: &Frame) -> KResult<Aabb3> {
+    let along = |v: Vec3| [v.x, v.y, v.z].into_iter().filter(|x| x.abs() > 1e-12).count() == 1;
+    let straight = along(f.x()) && along(f.y()) && along(f.z());
+    let there = Transform::from_frame(f).inverse();
+    bodies.iter().try_fold(Aabb3::EMPTY, |a, b| {
+        if straight { let x = k.bounds(b)?; return Ok(a.union(Aabb3::from_points([f.to_local(x.min), f.to_local(x.max)]))); }
+        let mut names: Vec<(u32, u32)> = k.faces(b)?.iter().flat_map(|i| std::iter::once(i.origin.feature).chain(i.also.iter().copied())).chain(k.edges(b)?.iter().flat_map(|i| std::iter::once(i.origin.feature).chain(i.also.iter().copied()))).map(|t| (t, t)).collect();
+        names.sort();
+        names.dedup();
+        Ok(a.union(k.bounds(&k.transform(cx, b, &there, &names)?)?))
+    })
 }
