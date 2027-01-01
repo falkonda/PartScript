@@ -65,7 +65,7 @@ fn volumes_agree_with_sums_by_hand() {
         let was = Occt.mass(&b).unwrap().volume;
         let want = if c.want == 0.0 { was } else { c.want };
         let f = laid(&Occt, &cx(), std::slice::from_ref(&b), Vec3::Z, Vec3::X, c.span, c.at, c.how, Hold::Start).unwrap();
-        let kern_occt::Flexed { body: r, off, exact, .. } = kern_occt::flex(&cx(), &b, &f).unwrap_or_else(|e| panic!("{}: {}", c.name, e.message));
+        let kern_occt::Flexed { body: r, off, exact, .. } = kern_occt::flexed(&cx(), &b, &f).unwrap_or_else(|e| panic!("{}: {}", c.name, e.message));
         let v = Occt.mass(&r).unwrap().volume;
         let bytes = Occt.write(&cx(), Format::Step, &[Part { name: "b", bodies: std::slice::from_ref(&r) }]).unwrap();
         let back = Occt.read(&cx(), &bytes).unwrap();
@@ -82,7 +82,7 @@ fn volumes_agree_with_sums_by_hand() {
 fn flexed(src: &str, how: Bow, span: Option<[f64; 2]>, hold: Hold) -> (Body, kern_script::kernel::Flex, Result<kern_occt::Flexed, String>) {
     let b = bodies(src, "b").remove(0);
     let f = laid(&Occt, &cx(), std::slice::from_ref(&b), Vec3::Z, Vec3::X, span, None, how, hold).unwrap();
-    let r = kern_occt::flex(&cx(), &b, &f).map_err(|e| e.message.to_string());
+    let r = kern_occt::flexed(&cx(), &b, &f).map_err(|e| e.message.to_string());
     (b, f, r)
 }
 

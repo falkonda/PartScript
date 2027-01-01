@@ -48,7 +48,7 @@ mod worked;
 
 pub use ask::inside;
 pub use body::Body;
-pub use flex::{FINE, Flexed, Went, Zone, flex};
+pub use flex::{FINE, Flexed, Went, Zone};
 pub use form::form;
 pub use meet::meet;
 pub use tri::Net;
@@ -71,6 +71,10 @@ pub fn swell(cx: &Ctx, b: &Body, e: &[usize], law: &(dyn Fn(bool) -> Law + Sync)
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Occt;
 
+/// Bends, twists, tapers or stretches a body, and says how exact that is and what each face was.
+pub fn flexed(cx: &Ctx, b: &Body, f: &kern_script::kernel::Flex) -> fail::Res<Flexed> { fail::stoppable(cx, || fail::guard("the body cannot be bent so", || flex::flex(cx, b, f))) }
+/// The angle from which on a body would run into itself when it is bent, in radians, if that is less than what is asked for.
+pub fn too_far(cx: &Ctx, b: &Body, f: &kern_script::kernel::Flex) -> fail::Res<Option<f64>> { fail::stoppable(cx, || fail::guard("the body cannot be bent so", || flex::too_far(cx, b, f))) }
 impl kern_script::Kernel for Occt {
     type Body = Body;
 
@@ -102,7 +106,7 @@ impl kern_script::Kernel for Occt {
     fn shell(&self, cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> { tri::plain(b)?; fail::stoppable(cx, || change::shell(cx, b, open, t)) }
     fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { tri::plain(b)?; fail::stoppable(cx, || if b.sheet { skin::offset(cx, b, d) } else { change::offset(cx, b, d) }) }
     fn scale(&self, _: &Ctx, b: &Body, at: Vec3, k: Vec3) -> Res<Body> { fail::guard("the body cannot be scaled", || if b.net.is_some() { tri::scale(b, at, k) } else { scale::scale(b, at, k) }) }
-    fn flex(&self, cx: &Ctx, b: &Body, f: &Flex) -> Res<Body> { fail::stoppable(cx, || fail::guard("the body cannot be bent so", || flex::flex(cx, b, f).map(|r| r.body))) }
+    fn flex(&self, cx: &Ctx, b: &Body, f: &Flex) -> Res<Body> { flexed(cx, b, f).map(|r| r.body) }
     fn split(&self, cx: &Ctx, b: &Body, by: &By<'_, Body>) -> Res<[Vec<Body>; 2]> { fail::stoppable(cx, || if b.net.is_some() { tri::split(cx, b, by) } else { knife(by)?; cleave::split(cx, b, by) }) }
     fn score(&self, cx: &Ctx, b: &Body, faces: &[usize], by: &[By<'_, Body>]) -> Res<Body> { tri::plain(b)?; by.iter().try_for_each(knife)?; fail::stoppable(cx, || score::score(cx, b, faces, by)) }
     fn form(&self, cx: &Ctx, c: &kern_form::Cage) -> Res<Vec<Body>> { fail::stoppable(cx, || form::cage(cx, c)) }

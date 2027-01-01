@@ -589,3 +589,8 @@ fn bends_to_x(f: &Flex) -> Res<Flex> {
 fn known(made: &[(ShapeKey, Onto, f64)], zones: &HashMap<ShapeKey, Zone>) -> bool {
     made.iter().all(|(k, on, _)| zones.get(k) != Some(&Zone::Within) || !matches!(basis_surface(&on.surface), OSurface::BSpline(_) | OSurface::LinearExtrusion(_)))
 }
+/// The angle from which on a body would run into itself when it is bent, in radians, if that is less than what is asked for.
+pub fn too_far(cx: &Ctx, b: &Body, f: &Flex) -> Res<Option<f64>> {
+    let f = bends_to_x(f)?;
+    crash(cx, &change::transform(b, &Transform::from_frame(&f.at).inverse(), &names(b))?, &f)
+}
