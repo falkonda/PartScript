@@ -306,6 +306,26 @@ impl Curve {
         v
     }
 
+    /// What it really is: a spline that runs straight or around a place is a line or a circle, too. Some programs write nothing else.
+    pub fn seen(&self) -> CurveKind {
+        if !matches!(self.kind, CurveKind::Other) || !(self.b - self.a).is_finite() { return self.kind; }
+        let mut l: Vec<Vec3> = self.breaks().windows(2).flat_map(|w| (0..4).map(move |i| w[0] + (w[1] - w[0]) * f64::from(i) / 4.0)).map(|t| self.d0(t)).collect();
+        l.push(self.d0(self.b));
+        let o = l[0];
+        let Some(far) = l.iter().map(|p| *p - o).max_by(|a, b| a.norm2().total_cmp(&b.norm2())).filter(|f| f.norm() > 1e-6) else { return self.kind };
+        let Some(d) = far.normalized() else { return self.kind };
+        if l.iter().all(|p| (*p - o).cross(d).norm() < 1e-6) { return if l.windows(2).all(|w| (w[1] - w[0]).dot(d) > 0.0) { CurveKind::Line { o, d } } else { self.kind }; }
+        // the circle through three of its places
+        let (p, q) = (l[l.len() / 3] - o, l[2 * l.len() / 3] - o);
+        let z = p.cross(q);
+        let Some(n) = z.normalized() else { return self.kind };
+        let c = o + (z.cross(p) * q.norm2() + q.cross(z) * p.norm2()) * (0.5 / z.norm2());
+        let r = c.dist(o);
+        if !l.iter().all(|p| ((*p - c).norm() - r).abs() < 1e-6 && (*p - c).dot(n).abs() < 1e-6) { return self.kind; }
+        let x = (o - c) * (1.0 / r);
+        CurveKind::Circle { at: Axes { o: c, x, y: n.cross(x), z: n }, r }
+    }
+
     pub fn is_full(&self) -> bool { matches!(self.kind, CurveKind::Circle { .. } | CurveKind::Ellipse { .. }) && self.b - self.a > TAU - 1e-9 }
 
     pub fn length(&self) -> f64 {
@@ -640,6 +660,41 @@ impl Surf {
         let (u0, u1, v0, v1) = self.raw.bounds();
         let m = self.normal(0.5 * (u0 + u1), 0.5 * (v0 + v1))?;
         Some(if m.dot(n) < 0.0 { -n } else { n })
+    }
+
+    /// Axis, radius, and whether the normal leads away from the axis, if a free-form surface is really a cylinder. Programs without
+    /// cylinders write round walls and bends this way.
+    pub fn round(&self) -> Option<(Vec3, Vec3, f64, bool)> {
+        if !matches!(self.kind, SurfKind::Other) { return None; }
+        let (u0, u1, v0, v1) = self.raw.bounds();
+        if ![u0, u1, v0, v1].iter().all(|x| x.abs() < 1e99) { return None; }
+        // four steps between two knots each, as every piece has a formula of its own
+        let steps = |a: f64, b: f64, mut l: Vec<f64>| -> Vec<f64> {
+            l.retain(|x| *x > a && *x < b);
+            l.extend([a, b]);
+            l.sort_by(f64::total_cmp);
+            let mut v: Vec<f64> = l.windows(2).filter(|w| w[1] > w[0]).flat_map(|w| (0..4).map(move |i| w[0] + (w[1] - w[0]) * (f64::from(i) + 0.5) / 4.0)).collect();
+            v.extend([a, b]);
+            v
+        };
+        let (us, vs) = (steps(u0, u1, self.u_breaks(u0, u1)), steps(v0, v1, self.v_breaks(v0, v1)));
+        let mut l: Vec<(Vec3, Vec3)> = Vec::with_capacity(us.len() * vs.len());
+        let (o, n) = (self.d0(us[0], vs[0]), self.normal(us[0], vs[0])?);
+        // most free-form surfaces are soon found to be none
+        let mut axis: Option<Vec3> = None;
+        for &u in &us { for &v in &vs {
+            let m = self.normal(u, v)?;
+            if let Some(a) = axis && m.dot(a).abs() > 1e-3 { return None; }
+            if axis.is_none() && let c = n.cross(m) && c.norm() > 0.02 { axis = c.normalized(); }
+            l.push((self.d0(u, v), m));
+        } }
+        let axis = l.iter().map(|q| n.cross(q.1)).max_by(|a, b| a.norm2().total_cmp(&b.norm2())).filter(|c| c.norm() > 1e-3)?.normalized()?;
+        let across = |v: Vec3| v - axis * v.dot(axis);
+        let (p, m) = l.iter().max_by(|a, b| (a.1 - n).norm2().total_cmp(&(b.1 - n).norm2()))?;
+        let r = across(*p - o).dot(*m - n) / (*m - n).norm2();
+        let c = across(o - n * r);
+        let sound = r.abs() > 1e-6 && l.iter().all(|(p, m)| m.dot(axis).abs() < 1e-6 && (across(*p) - c - *m * r).norm() < 1e-6);
+        sound.then(|| (c, axis, r.abs(), r > 0.0))
     }
 
     /// For two forms of one surface: their faces look the same way. `turned` if one face is used

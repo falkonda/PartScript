@@ -135,7 +135,11 @@ fn sits(s: &Surf, turned: bool, p: Vec3) -> (Sits, bool) {
         }
         SurfKind::Sphere { r } => (Sits::Sphere { o, r }, out(0.0, 0.0).dot(s.at.x) < 0.0),
         SurfKind::Torus { major, minor } => (Sits::Torus { o, axis: z, major, minor }, out(0.0, 0.0).dot(s.at.x) < 0.0),
-        SurfKind::Other => match s.flat() { Some(n) => (Sits::Plane { o: p, n: if turned { -n } else { n } }, false), None => (Sits::Other, false) },
+        SurfKind::Other => match (s.flat(), s.round()) {
+            (Some(n), _) => (Sits::Plane { o: p, n: if turned { -n } else { n } }, false),
+            (None, Some((o, axis, r, away))) => (Sits::Cylinder { o, axis, r }, away == turned),
+            _ => (Sits::Other, false),
+        },
     }
 }
 
