@@ -31,6 +31,7 @@ mod patch;
 mod plate;
 mod profile;
 mod rail;
+mod room;
 mod reach;
 mod ruled;
 mod scale;
