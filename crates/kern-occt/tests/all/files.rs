@@ -4,7 +4,9 @@ use kern_occt::Occt;
 use kern_script::{Kernel, Options, Runner};
 use std::collections::HashMap;
 
-const PARTS: [&str; 9] = [
+const PARTS: [&str; 10] = [
+    // A free curve that closes, turned: the wall was missing, as both of its ends are one place.
+    "b=poly([13,-5],spline([12,-2],[8,-3],[9,-7],[12,-7],[13,-5])).on(XZ).revolve(90,axis=X)",
     "b=box(60,40,20)\nb.fillet(5,Z)\nb.shell(2,top)",
     "b=box(30,30,10)\nb.hole(4,csink=[8,90])\nb.chamfer(1,top,outer)",
     "b=sphere(10)-cylinder(3,30).at(0,0,-15)",
@@ -321,4 +323,37 @@ fn numbers_without_measure_in_a_file_are_answered_soon() {
     assert_ne!(long, ball);
     near(read(&long).unwrap()[0].mass().unwrap().volume, read(&ball).unwrap()[0].mass().unwrap().volume, 1e-9, "volume");
     assert!(t.elapsed().as_secs() < 60, "{:?}", t.elapsed());
+}
+
+/// A wall around a free form whose knots go on beyond its ends, as some programs write what closes, and whose rims begin elsewhere than it
+/// does. The wall came inside out, and a public example weighed 2 % too much.
+#[test]
+fn a_closed_wall_with_knots_beyond_its_ends() {
+    use std::fmt::Write;
+    let ring = [(10.0, 0.0), (8.0, 9.0), (0.0, 7.0), (-6.0, 8.0), (-11.0, 0.0), (-7.0, -8.0), (0.0, -12.0), (9.0, -7.0)];
+    let (all, ones) = ((-3..=11).map(|k| format!("{k}.")).collect::<Vec<_>>().join(","), ["1"; 15].join(","));
+    for from in [0, 3, 6] {
+        let mut d = String::from("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\nENDSEC;\nDATA;
+#1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n#2=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));\n#3=(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT());
+#4=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-3),#1,'distance_accuracy_value','');\n#5=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#4)) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2,#3)) REPRESENTATION_CONTEXT('',''));
+#6=CARTESIAN_POINT('',(0.,0.,0.));\n#7=CARTESIAN_POINT('',(0.,0.,20.));\n#8=DIRECTION('',(0.,0.,1.));\n#9=DIRECTION('',(0.,0.,-1.));\n#10=DIRECTION('',(1.,0.,0.));
+#11=AXIS2_PLACEMENT_3D('',#6,#9,#10);\n#12=AXIS2_PLACEMENT_3D('',#7,#8,#10);\n#13=PLANE('',#11);\n#14=PLANE('',#12);\n");
+        let eleven = |n: usize, r: usize| (0..11).map(|i| format!("#{}", n + (i + r) % 8)).collect::<Vec<_>>().join(",");
+        for (n, z, r) in [(100, 0.0, 0), (200, 20.0, from)] {
+            for (i, (x, y)) in ring.iter().enumerate() { writeln!(d, "#{}=CARTESIAN_POINT('',({x:?},{y:?},{z:?}));", n + i).unwrap(); }
+            // where the rim begins
+            let p = [0, 1, 2].map(|i| ring[(i + r) % 8]);
+            writeln!(d, "#{}=CARTESIAN_POINT('',({:?},{:?},{z:?}));\n#{}=VERTEX_POINT('',#{});", n + 10, (p[0].0 + 4.0 * p[1].0 + p[2].0) / 6.0, (p[0].1 + 4.0 * p[1].1 + p[2].1) / 6.0, n + 11, n + 10).unwrap();
+            writeln!(d, "#{}=B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.T.,.F.,({ones}),({all}),.UNSPECIFIED.);\n#{}=EDGE_CURVE('',#{},#{},#{},.T.);", n + 12, eleven(n, r), n + 13, n + 11, n + 11, n + 12).unwrap();
+            writeln!(d, "#{}=ORIENTED_EDGE('',*,*,#{},.T.);\n#{}=ORIENTED_EDGE('',*,*,#{},.F.);\n#{}=EDGE_LOOP('',(#{}));\n#{}=EDGE_LOOP('',(#{}));", n + 14, n + 13, n + 15, n + 13, n + 16, n + 14, n + 17, n + 15).unwrap();
+        }
+        writeln!(d, "#300=B_SPLINE_SURFACE_WITH_KNOTS('',3,1,({}),.UNSPECIFIED.,.T.,.F.,.F.,({ones}),(2,2),({all}),(0.,1.),.UNSPECIFIED.);", (0..11).map(|i| format!("(#{},#{})", 100 + i % 8, 200 + i % 8)).collect::<Vec<_>>().join(",")).unwrap();
+        writeln!(d, "#301=FACE_BOUND('',#116,.T.);\n#302=FACE_BOUND('',#217,.T.);\n#303=ADVANCED_FACE('',(#301,#302),#300,.T.);\n#304=FACE_OUTER_BOUND('',#117,.T.);\n#305=ADVANCED_FACE('',(#304),#13,.T.);\n#306=FACE_OUTER_BOUND('',#216,.T.);\n#307=ADVANCED_FACE('',(#306),#14,.T.);
+#308=CLOSED_SHELL('',(#303,#305,#307));\n#309=MANIFOLD_SOLID_BREP('',#308);\n#310=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#309),#5);\nENDSEC;\nEND-ISO-10303-21;").unwrap();
+        let l = Occt.read(&kern_script::kernel::Ctx::new(0, Default::default()), d.as_bytes()).unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(l.len(), 1);
+        assert_eq!(Occt.check(&l[0]).unwrap(), Vec::<String>::new(), "a rim from {from}");
+        let lid = Occt.faces(&l[0]).unwrap().iter().find(|f| matches!(f.kind, kern_script::kernel::FaceKind::Flat { .. })).unwrap().area;
+        near(l[0].mass().unwrap().volume, 20.0 * lid, 1e-7, "volume");
+    }
 }

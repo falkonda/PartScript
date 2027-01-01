@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 1 Jan 2027 09:42:18 +0000
-Subject: [PATCH] occt-io: numbers without measure in a STEP file are refused
+Subject: [PATCH 46/47] occt-io: numbers without measure in a STEP file are
+ refused
 
 A length of 1E+300 or 1E+999 kept the search for a point on its edge busy without an end, and weights that differ by as much
 cut a curve into millions of pieces. Such an entity is refused and named like any other broken one; the rest of the file is
@@ -12,7 +13,7 @@ read. Ratios of a direction may be as large as they like: they say only where it
  2 files changed, 52 insertions(+), 29 deletions(-)
 
 diff --git a/crates/occt-io/src/step_read.rs b/crates/occt-io/src/step_read.rs
-index e0aabdc..38d7c1a 100644
+index 9205f14..9520044 100644
 --- a/crates/occt-io/src/step_read.rs
 +++ b/crates/occt-io/src/step_read.rs
 @@ -84,6 +84,20 @@ pub struct StepLost {
