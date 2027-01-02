@@ -206,8 +206,8 @@ impl<'a> Aside<'a> {
     }
 
     /// Puts everything back into what became of the plain body, whose new faces belong to `feature`. Holes that the new faces run
-    /// into are cut once more. An error if something else is in the way.
-    pub fn back(&self, cx: &Ctx, n: &Body, feature: u32) -> Res<Body> {
+    /// into are cut once more. `true` if so. An error if something else is in the way.
+    pub fn back(&self, cx: &Ctx, n: &Body, feature: u32) -> Res<(Body, bool)> {
         let mut plugs = vec![];
         let mut off: Vec<&Vec<usize>> = vec![];
         for v in &self.off { if self.clear(n, v, feature)? { off.push(v); } else { plugs.push(self.plug(v)?.filter(|_| self.lids.is_empty()).because("a round reaches something that is not a hole")?); } }
@@ -216,10 +216,10 @@ impl<'a> Aside<'a> {
             // nothing else may have changed
             let v = |b: &Body| Ok::<_, KernelError>(b.mass()?.volume);
             let (x, y) = (v(&n.1)? - v(self.from)?, (v(&n.0)? - v(&self.plain)?) * if self.turned { -1.0 } else { 1.0 });
-            return if (x - y).abs() > 1e-9 * v(&self.plain)?.max(v(self.from)?) { Err(KernelError::failed(WHAT)) } else { Ok(n.1) };
+            return if (x - y).abs() > 1e-9 * v(&self.plain)?.max(v(self.from)?) { Err(KernelError::failed(WHAT)) } else { Ok((n.1, false)) };
         }
         let mut v = crate::boolean::boolean(cx, BoolOp::Difference, &[&n.1], &plugs.iter().collect::<Vec<_>>())?;
-        if v.len() == 1 { Ok(v.remove(0)) } else { Err(KernelError::failed("a round takes the body apart")) }
+        if v.len() == 1 { Ok((v.remove(0), true)) } else { Err(KernelError::failed("a round takes the body apart")) }
     }
 
     fn put<'b>(&self, n: &'b Body, off: &[&Vec<usize>]) -> Res<(&'b Body, Body)> {

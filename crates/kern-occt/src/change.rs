@@ -79,8 +79,8 @@ fn one(s: &Shape, what: &str) -> Res<Shape> {
 #[derive(Clone, Copy, PartialEq)]
 enum Grows { Yes, No, Unsure }
 
-/// Closed, not inside out, inside the old box unless it may grow, and changed the right way.
-fn sound(old: &Body, new: Body, grows: Grows, margin: f64) -> Result<Body, String> {
+/// [`sound`] without the port's own check of all faces.
+fn closed(old: &Body, new: Body, grows: Grows, margin: f64) -> Result<Body, String> {
     let text = |e: KernelError| e.message;
     let (a, b) = (old.mass().map_err(text)?.volume, new.mass().map_err(text)?.volume);
     if new.parts.open_edges() > 0 { return Err(format!("{} open edges", new.parts.open_edges())); }
@@ -89,6 +89,13 @@ fn sound(old: &Body, new: Body, grows: Grows, margin: f64) -> Result<Body, Strin
     if grows == Grows::Yes && b < a + e || grows == Grows::No && b > a - e { return Err(format!("volume {a} became {b}")); }
     let (x, y) = (old.bounds().map_err(text)?.inflate(margin), new.bounds().map_err(text)?);
     if !(x.contains(y.min) && x.contains(y.max)) { return Err(format!("box {x:?} became {y:?}")); }
+    Ok(new)
+}
+
+/// Closed, not inside out, inside the old box unless it may grow, and changed the right way.
+fn sound(old: &Body, new: Body, grows: Grows, margin: f64) -> Result<Body, String> {
+    let text = |e: KernelError| e.message;
+    let new = closed(old, new, grows, margin)?;
     let (a, crossed) = crate::ask::analyzed(&new).map_err(text)?;
     if crossed || !a.is_valid_shape().map_err(|e| format!("{e:?}"))? { return Err(format!("the port's own check: {:?}", crate::ask::check(&new))); }
     Ok(merge(new))
@@ -337,15 +344,32 @@ fn patched(n: &Body, feature: u32) -> bool { n.parts.faces.iter().zip(&n.face_ta
 /// What the port makes of some edges. Each stands with its number in the body that was asked for and in the one here.
 type Port<'a> = &'a dyn Fn(&Body, &[(usize, usize)], f64, Grows) -> Result<Body, String>;
 
-/// The port alone, or else with everything set aside that the edges have nothing to do with.
+/// A body with more faces than this is worth being made small first.
+const LARGE: usize = 48;
+
+/// The port alone, or else with everything set aside that the edges have nothing to do with. On a large body the other way round: the
+/// port looks at every face many times.
 fn eased(cx: &Ctx, b: &Body, e: &[(usize, usize)], k: f64, grows: Grows, port: Port) -> Result<Body, String> {
+    let chosen = e.iter().map(|e| e.1).collect::<Vec<_>>();
+    let aside = |a: &Aside| {
+        let on = e.iter().map(|e| Some((e.0, a.edge(e.1)?))).collect::<Option<Vec<_>>>().because("aside")?;
+        let n = port(&a.plain, &on, k, if a.turned { Grows::Unsure } else { grows }).map_err(KernelError::failed)?;
+        a.back(cx, &n, cx.feature)
+    };
+    if b.parts.faces.len() >= LARGE && b.tidy() {
+        let quick = guard("aside", || {
+            let Some(a) = Aside::of(b, &chosen)?.filter(|a| a.plain.parts.faces.len() * 2 < b.parts.faces.len()) else { return Ok(None) };
+            // (the port's own check was there already for everything that is new)
+            let (n, whole) = aside(&a)?;
+            if whole { sound(b, n, grows, 1e-6).map(Some).map_err(KernelError::failed) } else { closed(b, n, grows, 1e-6).map(Some).map_err(KernelError::failed) }
+        });
+        match quick { Ok(Some(n)) => return Ok(n), Ok(None) => {} Err(e) => note("aside first", &e.message) }
+    }
     port(b, e, k, grows).or_else(|why| {
         if cx.cancel.is_cancelled() { return Err(why); }
         guard("aside", || {
-            let Some(a) = Aside::of(b, &e.iter().map(|e| e.1).collect::<Vec<_>>())? else { return Ok(None) };
-            let on = e.iter().map(|e| Some((e.0, a.edge(e.1)?))).collect::<Option<Vec<_>>>().because("aside")?;
-            let n = port(&a.plain, &on, k, if a.turned { Grows::Unsure } else { grows }).map_err(KernelError::failed)?;
-            sound(b, a.back(cx, &n, cx.feature)?, grows, 1e-6).map(Some).map_err(KernelError::failed)
+            let Some(a) = Aside::of(b, &chosen)? else { return Ok(None) };
+            sound(b, aside(&a)?.0, grows, 1e-6).map(Some).map_err(KernelError::failed)
         }).unwrap_or_else(|e| { note("aside", &e.message); None }).ok_or(why)
     })
 }
