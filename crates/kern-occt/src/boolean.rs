@@ -124,7 +124,14 @@ pub fn swept(shape: &Shape) -> Res<()> {
 }
 
 /// It may stand on another thread than the one that asked for it, so it looks for itself whether it is still wanted.
-fn run(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body]) -> Res<Vec<Body>> { stoppable(cx, || run_all(cx, op, a, b, true)) }
+fn run(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body]) -> Res<Vec<Body>> {
+    stoppable(cx, || run_all(cx, op, a, b, true).or_else(|e| {
+        // With free-form faces it can work the other way round, where the order says nothing anyway.
+        let free = |l: &[&Body]| l.iter().any(|b| !b.parts.faces.iter().all(crate::measure::elementary));
+        if e.kind != ErrorKind::Failed || matches!(op, Operation::Cut) || a.len() != 1 || b.len() != 1 || !(free(a) || free(b)) { return Err(e); }
+        run_all(cx, op, b, a, true).map_err(|n| if n.kind == ErrorKind::Cancelled { n } else { e })
+    }))
+}
 
 pub fn run_all(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body], alone: bool) -> Res<Vec<Body>> {
     if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
@@ -135,7 +142,7 @@ pub fn run_all(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body], alone: bool) -
     if alone && let [big] = a {
         let air = 1.5 * from.iter().map(|b| coarse(b)).fold(3e-7, f64::max);
         match guard(what, || near(cx, op, big, b)) {
-            Ok(Some(r)) if coarse(&r) <= air => match possible(op, a, b, std::slice::from_ref(&r), 0.0) { Ok(()) => return Ok(vec![r]), Err(e) => note("only near faces", &e) },
+            Ok(Some(r)) if coarse(&r) <= air && !flawed(&r) => match possible(op, a, b, std::slice::from_ref(&r), 0.0).and_then(|()| proven(op, a, b, std::slice::from_ref(&r))) { Ok(()) => return Ok(vec![r]), Err(e) => note("only near faces", &e) },
             Ok(_) => {}
             Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
             Err(e) => note("only near faces", &e.message),
@@ -165,14 +172,20 @@ pub fn run_all(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body], alone: bool) -
             note(name, &(e, gap));
             if !new || possible(op, a, b, &out, gap).is_err() || !out.iter().all(|b| crate::ask::check(b).is_ok_and(|v| v.is_empty())) { return Err(KernelError::failed(what)); }
         }
+        if let Err(e) = proven(op, a, b, &out) { note(name, &e); return Err(KernelError::failed(what)); }
         match if new { miss(&from) } else { None } {
             Some(d) => cx.remark(format!("faces miss each other by {d}, so the result is slightly off"), HINT),
             None if exact.is_err() => cx.remark(format!("faces nearly touch, so the edges between them are off by up to {} mm", short(gap.max(1e-4))), HINT),
             None => {}
         }
+        if !sheet && out.iter().any(flawed) && !from.iter().any(|b| flawed(b)) { cx.remark("the solid has a flaw where faces only just touch, and other programs may not take it", "let the bodies overlap a little more, or a little less"); }
         Ok(out)
     }).map_err(|e| match miss_of(&e, &from) { Some(d) => KernelError::failed(format!("{}: faces miss each other by {d}", e.message)).hint(HINT), None => e })
 }
+
+/// Whether a solid with free-form faces has a flaw that its volume does not tell. Others had none in all tests, and the look at a plate with
+/// a thousand holes takes longer than to drill them.
+fn flawed(b: &Body) -> bool { !b.parts.faces.iter().all(crate::measure::elementary) && !crate::ask::check(b).is_ok_and(|v| v.is_empty()) }
 
 /// Faces that miss each other by a hair are the likely reason for a failure without another one.
 fn miss_of(e: &KernelError, from: &[&Body]) -> Option<String> { if e.kind == ErrorKind::Failed && e.hint.is_none() { miss(from) } else { None } }
@@ -220,6 +233,36 @@ fn possible(op: Operation, a: &[&Body], b: &[&Body], out: &[Body], gap: f64) -> 
             let y = whole.inflate(room);
             if !(y.contains(x.min) && y.contains(x.max)) { return Err(format!("{x:?} has got lost from {whole:?}")); }
         }
+    }
+    Ok(())
+}
+
+/// Holds places in space against a result with free-form faces. Where a line between two such faces is missed, whole pieces stay that should
+/// have gone, or go that should have stayed, and neither the volume nor the look at the solid tells it.
+fn proven(op: Operation, a: &[&Body], b: &[&Body], out: &[Body]) -> Result<(), String> {
+    let all = || a.iter().chain(b).copied();
+    if all().any(|b| b.sheet || b.net.is_some()) || all().all(|b| b.parts.faces.iter().all(crate::measure::elementary)) { return Ok(()); }
+    let word = |e: KernelError| e.message;
+    let whole = |l: &[&Body]| l.iter().try_fold(Aabb3::EMPTY, |x, b| b.bounds().map(|b| x.union(b))).map_err(word);
+    let (x, y) = (whole(a)?, whole(b)?);
+    let room = match op { Operation::Fuse => x.union(y), Operation::Cut => x, _ => Aabb3 { min: Vec3::new(x.min.x.max(y.min.x), x.min.y.max(y.min.y), x.min.z.max(y.min.z)), max: Vec3::new(x.max.x.min(y.max.x), x.max.y.min(y.max.y), x.max.z.min(y.max.z)) } };
+    // places that are spread evenly, the same ones each time
+    let part = |mut i: usize, n: usize| { let (mut f, mut r) = (1.0, 0.0); while i > 0 { f /= n as f64; r += f * (i % n) as f64; i /= n; } r };
+    let spread = |b: &Aabb3, n: usize| -> Vec<Vec3> { let s = b.max - b.min; (1..=n).map(|i| b.min + Vec3::new(s.x * part(i, 2), s.y * part(i, 3), s.z * part(i, 5))).collect() };
+    let mut at = spread(&room, 48);
+    for r in out.iter().take(12) { at.extend(spread(&r.bounds().map_err(word)?, 4)); }
+    let odd = |at: &[Vec3]| -> Result<Vec<bool>, String> {
+        let within = |l: &[&Body]| -> Result<Vec<bool>, String> {
+            l.iter().try_fold(vec![false; at.len()], |v, b| crate::ask::inside(b, at).map(|w| v.into_iter().zip(w).map(|(a, b)| a || b).collect())).map_err(word)
+        };
+        let (p, q, r) = (within(a)?, within(b)?, within(&out.iter().collect::<Vec<_>>())?);
+        Ok((0..at.len()).map(|i| r[i] != match op { Operation::Fuse => p[i] || q[i], Operation::Cut => p[i] && !q[i], _ => p[i] && q[i] }).collect())
+    };
+    // One place can be told wrongly, or lie on a wall. With all its neighbours it cannot.
+    let d = 1e-3 * (room.max - room.min).norm();
+    for (p, _) in at.iter().zip(odd(&at)?).filter(|(_, o)| *o) {
+        let near = [Vec3::new(d, 0.3 * d, -0.2 * d), Vec3::new(-d, 0.2 * d, 0.3 * d), Vec3::new(0.3 * d, d, 0.2 * d), Vec3::new(-0.2 * d, -d, 0.3 * d), Vec3::new(0.2 * d, -0.3 * d, d), Vec3::new(0.3 * d, 0.2 * d, -d)].map(|v| *p + v);
+        if odd(&near)?.iter().all(|o| *o) { return Err(format!("the place {:.3} {:.3} {:.3} is on the wrong side", p.x, p.y, p.z)); }
     }
     Ok(())
 }
