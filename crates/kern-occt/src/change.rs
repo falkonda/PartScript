@@ -15,7 +15,7 @@ use crate::parting;
 use crate::swell::{self, Stop};
 use crate::tilt;
 use kern_math::{Frame, Transform, Vec3};
-use kern_script::kernel::{Bend, By, Chamfer, Ctx, EdgeInfo, EdgeKind, ErrorKind, FaceKind, KernelError, Law, Parting, Strip, Wall, Walls};
+use kern_script::kernel::{Ball, Bend, By, Chamfer, Ctx, EdgeInfo, EdgeKind, ErrorKind, FaceKind, KernelError, Law, Parting, Strip, Wall, Walls};
 use occt_fillet::{BlendSection, MakeChamfer, MakeFillet};
 use occt_gp::Trsf;
 use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
@@ -764,6 +764,20 @@ pub fn part(cx: &Ctx, b: &Body, faces: &[usize], how: &Parting<'_, Body>) -> Res
         let e = KernelError { message: format!("{} degrees do not fit this body: {}", crate::fail::short(deg), e.message), ..e };
         Err(e.hint(if most > 0.0 { format!("make the larger angle {} at most", crate::fail::short(most)) } else { "draft before adding rounds and small details".into() }))
     })
+}
+
+/// A round from face to face, over what lies between them.
+pub fn roll(cx: &Ctx, b: &Body, from: &[usize], to: &[usize], ball: Ball<'_>) -> Res<Body> {
+    firm(b)?;
+    let what = "the round does not fit between these faces";
+    if let Ball::Radius(r) = ball && !(r > 0.0 && r.is_finite()) { return Err(KernelError::failed("a round needs a radius above 0")); }
+    if let Some(i) = from.iter().find(|i| to.contains(i)) { return Err(KernelError::failed(format!("the face at {} is on both sides of the round", grow::say(b.faces()?[*i].mid))).hint("choose two different faces")); }
+    let (v, said) = guard(what, || crate::span::span(cx, b, from, to, ball))?;
+    let [n] = <[Body; 1]>::try_from(v).map_err(|_| KernelError::failed("the body would come apart under the round"))?;
+    let size = b.bounds()?.size().norm();
+    let n = sound(b, n, Grows::Unsure, size).map_err(|e| { note("between", &e); KernelError::failed(what) })?;
+    if let Some(s) = said { cx.remark(s, "choose the two sides as well to say which"); }
+    Ok(n)
 }
 
 /// The body without some faces. Those around them grow until it is closed again.

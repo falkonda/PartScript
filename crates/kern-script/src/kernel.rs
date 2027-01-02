@@ -228,6 +228,11 @@ pub struct Parting<'a, B> {
     pub ledges: Option<bool>,
 }
 
+/// What makes the ball as large as it is that rolls from face to face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ball<'a> { Radius(f64), /// It touches these faces too, and they vanish under it.
+    Over(&'a [usize]) }
+
 /// How the radius of a round changes along a smooth run of edges.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Law {
@@ -443,6 +448,9 @@ pub trait Kernel: Send + Sync {
     /// Tilts faces so the body gets narrower along `neutral.z` for a positive `angle`; the
     /// section in the frame's xy plane stays.
     fn draft(&self, cx: &Ctx, body: &Self::Body, faces: &[usize], neutral: &Frame, angle: f64) -> KResult<Self::Body>;
+    /// A round from some faces to others that they do not touch. It covers whatever lies between them. Over a face, both may be left
+    /// out: then they are its two long sides.
+    fn roll(&self, _cx: &Ctx, _body: &Self::Body, _from: &[usize], _to: &[usize], _ball: Ball<'_>) -> KResult<Self::Body> { Err(KernelError::unsupported("this kernel cannot make a round from face to face")) }
     /// Tilts faces to both sides of a parting line.
     fn part(&self, _cx: &Ctx, _body: &Self::Body, _faces: &[usize], _how: &Parting<'_, Self::Body>) -> KResult<Self::Body> { Err(KernelError::unsupported("this kernel cannot tilt faces from a line")) }
 

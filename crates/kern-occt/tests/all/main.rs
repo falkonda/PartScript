@@ -36,5 +36,6 @@ mod inertia;
 mod shapes;
 mod sheets;
 mod skin;
+mod span;
 mod form;
 mod flex;

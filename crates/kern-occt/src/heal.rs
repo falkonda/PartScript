@@ -30,16 +30,18 @@ pub const WHAT: &str = "the faces around cannot close the gap";
 /// A surface that goes on beyond a face, with the side the material is on: `turned` as for a face.
 struct Sheet { surf: Surf, turned: bool, raw: HSurface, /// The face it goes on from; none for a new one.
     of: Option<usize>, /// The old face a new one stands for.
-    like: Option<usize> }
+    like: Option<usize>, /// It is a strip that is used as it is.
+    strip: Option<Strip> }
 
 impl Sheet {
     fn of(f: &Face, of: Option<usize>) -> Res<Self> {
         let raw = bt::surface_transformed(f).ok().flatten().because("a face has no surface")?;
-        Ok(Self { surf: Surf::of(f)?, turned: f.as_shape().orientation() == Orientation::Reversed, raw, of, like: None })
+        Ok(Self { surf: Surf::of(f)?, turned: f.as_shape().orientation() == Orientation::Reversed, raw, of, like: None, strip: None })
     }
 
     /// As far as it goes, or as far as the box needs.
     fn face(&self, b: &Aabb3) -> Option<Face> {
+        if let Some(s) = &self.strip { return Some(s.face.clone()); }
         let a = &self.surf.at;
         let corners = (0..8).map(|i| Vec3::new(if i & 1 == 0 { b.min.x } else { b.max.x }, if i & 2 == 0 { b.min.y } else { b.max.y }, if i & 4 == 0 { b.min.z } else { b.max.z }));
         let span = |d: Vec3| corners.clone().map(|p| (p - a.o).dot(d)).fold((f64::INFINITY, f64::NEG_INFINITY), |s, x| (s.0.min(x), s.1.max(x)));
@@ -144,9 +146,21 @@ impl History for Split<'_> {
 /// A surface that takes the place of faces. It looks the way they did, or as the one that it is `like`, whose name it takes over.
 pub struct New { pub face: Face, pub like: Option<usize> }
 
+/// A new face that is as large as it has to be, and turned so that it looks out of the material.
+#[derive(Clone)]
+pub struct Strip { pub face: Face, /// It takes away what is before it, or else fills up what is behind it.
+    pub cuts: bool, /// Where it has to become a face of the body.
+    pub here: std::sync::Arc<dyn Fn(Vec3) -> bool + Send + Sync>, /// How far across it a place lies, from 0 to 1.
+    pub across: std::sync::Arc<dyn Fn(Vec3) -> f64 + Send + Sync> }
+
 /// The body without the faces `gone`. `new` are surfaces that may take their place. With `grows` nothing that was full becomes empty, or
 /// the other way round.
-pub fn heal(cx: &Ctx, b: &Body, gone: &[usize], new: &[New], grows: Option<bool>) -> Res<Vec<Body>> {
+pub fn heal(cx: &Ctx, b: &Body, gone: &[usize], new: &[New], grows: Option<bool>) -> Res<Vec<Body>> { healed(cx, b, gone, new, &[], &[], grows) }
+
+/// The body with `strips` in the place of the faces `gone`, or of all that they cover if none are given. The faces `beside` may go on.
+pub fn strips(cx: &Ctx, b: &Body, gone: &[usize], strips: &[Strip], beside: &[usize]) -> Res<Vec<Body>> { healed(cx, b, gone, &[], strips, beside, strips.first().map(|s| !s.cuts)) }
+
+fn healed(cx: &Ctx, b: &Body, gone: &[usize], new: &[New], strips: &[Strip], beside: &[usize], grows: Option<bool>) -> Res<Vec<Body>> {
     let n = b.parts.faces.len();
     let mut off = vec![false; n];
     for i in gone { *off.get_mut(*i).because("internal error: no such face")? = true; }
@@ -156,6 +170,10 @@ pub fn heal(cx: &Ctx, b: &Body, gone: &[usize], new: &[New], grows: Option<bool>
         let [x, y] = &e.sides[..] else { continue };
         for (x, y) in [(x.face, y.face), (y.face, x.face)] { if off[x] && !off[y] && !around.contains(&y) { around.push(y); } }
     }
+    let (room, mut more) = (b.bounds()?, beside.to_vec());
+    // what cannot go on is only needed beside a gap
+    more.retain(|i| b.face(*i).ok().and_then(|f| Sheet::of(f, None).ok()).is_some_and(|s| s.face(&room).is_some()));
+    for i in &more { if !off[*i] && !around.contains(i) { around.push(*i); } }
     around.sort_unstable();
     let mut sheets: Vec<Sheet> = vec![];
     for i in &around {
@@ -176,13 +194,15 @@ pub fn heal(cx: &Ctx, b: &Body, gone: &[usize], new: &[New], grows: Option<bool>
         if along < 0.0 { s.turned = !s.turned; }
         sheets.push(s);
     }
+    for s in strips { sheets.push(Sheet { strip: Some(s.clone()), ..Sheet::of(&s.face, None)? }); }
     let whole = b.bounds()?;
     let near = gone.iter().filter_map(|i| b.faces().ok()?.get(*i).map(|f| f.bounds)).fold(Aabb3::EMPTY, |a, b| a.union(b));
+    let near = strips.iter().filter_map(|s| Skin::of(&s.face).ok()).flat_map(|s| s.spots()).fold(near, |a, p| a.union(Aabb3 { min: p.1, max: p.1 }));
     let (small, large) = (near.size().norm(), whole.size().norm());
     let mut last: Option<KernelError> = None;
     // Every face that stays has to be seen in the end. Only a new face may swallow one, such as the wall of a step that
     // goes level, and only where it cannot be helped.
-    for keep in if new.is_empty() { &[true][..] } else { &[true, false] } {
+    for keep in if new.is_empty() && (strips.is_empty() || !gone.is_empty()) { &[true][..] } else { &[true, false] } {
         for room in [0.1 * small + 1e-3 * large, 2.0 * small + 1e-3 * large, 1.5 * large, 8.0 * large] {
             if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
             // where faces only moved, nothing but what lies beside them may be swallowed
@@ -253,6 +273,22 @@ fn within(cx: &Ctx, b: &Body, off: &[bool], sheets: &[Sheet], room: &Aabb3, keep
         }
     }
     let was: Vec<bool> = was.into_iter().map(|w| w.unwrap_or(false)).collect();
+    // where a strip has to lie there is material behind it and none before it
+    let mut forced: Vec<(usize, usize)> = vec![];
+    let (mut whole, mut gaps) = (false, vec![]);
+    for p in &list {
+        let Some(s) = p.sheets.iter().find_map(|k| sheets[*k].strip.as_ref()) else { continue };
+        if p.skin || was[p.behind] != was[p.before] { continue; }
+        let Some((at, ..)) = middle(&Face::from_shape_unchecked(p.face.oriented(Orientation::Forward))) else { continue };
+        if !(s.here)(at) { continue; }
+        let way = if p.may.behind { (p.behind, p.before) } else { (p.before, p.behind) };
+        if was[p.behind] != s.cuts { gaps.push(way); continue; }
+        forced.push(way);
+        let to: Vec<f64> = all(&p.face, ShapeEnum::Edge).into_iter().filter_map(|e| Curve::of(&Edge::from_shape_unchecked(e))).map(|c| (s.across)(c.d0(0.5 * (c.a + c.b)))).collect();
+        whole |= to.iter().any(|x| *x < 1e-4) && to.iter().any(|x| *x > 1.0 - 1e-4);
+    }
+    // what is never whole has gaps to fill everywhere, such as a step that is deeper than the round
+    let grows = if !whole && !gaps.is_empty() { forced.extend(gaps); None } else { grows };
     // faces that stay have to stay somewhere; where one would vanish, its largest piece is held
     let mut held: Vec<usize> = vec![];
     for _ in 0..12 {
@@ -265,6 +301,7 @@ fn within(cx: &Ctx, b: &Body, off: &[bool], sheets: &[Sheet], room: &Aabb3, keep
             if !p.may.before { net.add(p.before, p.behind, NEVER); }
         }
         for h in &held { let p = &list[*h]; let (x, y) = if was[p.behind] { (p.behind, p.before) } else { (p.before, p.behind) }; net.add(s, x, NEVER); net.add(y, t, NEVER); }
+        for (x, y) in &forced { net.add(s, *x, NEVER); net.add(*y, t, NEVER); }
         let full = net.full(s, t);
         if full[t] || full[0] { return Err(KernelError::failed(WHAT)); }
         let on: Vec<&Piece> = list.iter().filter(|p| full[p.behind] != full[p.before]).collect();

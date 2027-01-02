@@ -50,6 +50,7 @@ pub mod show;
 mod skin;
 mod sheet;
 mod spline;
+mod span;
 mod stamp;
 mod sweep;
 mod swell;
@@ -71,7 +72,7 @@ pub use swell::{Course, Stand, courses};
 
 use fail::Res;
 use kern_math::{Aabb3, Frame, Transform, Vec3};
-use kern_script::kernel::{BoolOp, By, Chamfer, Ctx, EdgeInfo, FaceInfo, Flex, Form, Format, Join, Law, Lead, Mass, MeshOp, Part, Parting, Path, Profile, Rail, Seam, Span, Strip, Wall, Walls};
+use kern_script::kernel::{Ball, BoolOp, By, Chamfer, Ctx, EdgeInfo, FaceInfo, Flex, Form, Format, Join, Law, Lead, Mass, MeshOp, Part, Parting, Path, Profile, Rail, Seam, Span, Strip, Wall, Walls};
 
 /// How many threads the kernel itself may use, in the whole program; 0 means every core. Threads of the language are apart
 /// from these: give [`kern_script::Options`] a pool of the same size.
@@ -142,6 +143,7 @@ impl kern_script::Kernel for Occt {
     fn push(&self, cx: &Ctx, b: &Body, f: &[usize], d: f64) -> Res<Vec<Body>> { tri::plain(b)?; fail::stoppable(cx, || change::push(cx, b, f, d)) }
     fn draft(&self, cx: &Ctx, b: &Body, f: &[usize], neutral: &Frame, angle: f64) -> Res<Body> { tri::plain(b)?; fail::stoppable(cx, || change::draft(cx, b, f, neutral, angle)) }
     fn part(&self, cx: &Ctx, b: &Body, f: &[usize], how: &Parting<'_, Body>) -> Res<Body> { tri::plain(b)?; knife(&how.by)?; fail::stoppable(cx, || change::part(cx, b, f, how)) }
+    fn roll(&self, cx: &Ctx, b: &Body, from: &[usize], to: &[usize], ball: Ball<'_>) -> Res<Body> { tri::plain(b)?; fail::stoppable(cx, || change::roll(cx, b, from, to, ball)) }
     fn mesh(&self, cx: &Ctx, b: &Body, op: &MeshOp) -> Res<Body> { fail::stoppable(cx, || tri::work(cx, b, op)) }
     fn transform(&self, _: &Ctx, b: &Body, t: &Transform, relabel: &[(u32, u32)]) -> Res<Body> { fail::guard("the body cannot be moved", || change::transform(b, t, relabel)) }
     fn faces(&self, b: &Body) -> Res<Vec<FaceInfo>> { Ok(b.faces()?.to_vec()) }
