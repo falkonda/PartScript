@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
+pub mod hollow;
 pub mod push;
 pub mod thick;
 
@@ -322,9 +323,10 @@ impl Net {
     /// Point of a smooth edge after the move, also a little beyond its ends.
     fn rail(&self, e: usize, uses: &[Vec<(usize, usize)>], t: f64) -> Option<Vec3> {
         let c = self.e[e].curve.as_ref()?;
-        let f = uses[e].iter().map(|u| u.0).find(|f| !self.f[*f].open).or(uses[e].first().map(|u| u.0))?;
+        let sides = || uses[e].iter().map(|u| u.0);
+        let f = sides().find(|f| self.f[*f].ride.is_some()).or(sides().find(|f| !self.f[*f].open)).or(sides().next())?;
         let p = c.beyond(t);
-        if let Some((by, wider, a)) = self.ride(uses[e].iter().map(|u| u.0)) { return Some(p + by + push::away(&a, p) * wider); }
+        let p = self.ride(sides()).map_or(p, |(by, wider, a)| p + by + push::away(&a, p) * wider);
         let near = self.e[e].on.iter().find(|q| q.face == f).map_or(Vec2::ZERO, |q| q.at((t - c.a) / (c.b - c.a)));
         let (h, n) = self.height(f, p, near);
         Some(p + n * (self.f[f].d - h))
@@ -368,7 +370,13 @@ impl Net {
         let fits = |q: Vec3| here.iter().all(|(f, _, uv)| (self.height(*f, q, *uv).0 - self.f[*f].d).abs() < slack);
         if ride.is_some() && fits(start) { return Ok(start); }
         if let [(n, fs)] = &kinds[..] {
-            if ride.is_some() { return Err("faces that go over smoothly would move differently"); }
+            if ride.is_some() {
+                // A round that went along and got another radius too.
+                let (f, _, uv) = here.iter().find(|h| self.f[h.0].ride.is_some()).ok_or("a round has lost its corner")?;
+                let (h, n) = self.height(*f, start, *uv);
+                let q = start + n * (self.f[*f].d - h);
+                return if fits(q) { Ok(q) } else { Err("faces that go over smoothly would move differently") };
+            }
             if fs.iter().any(|f| (self.f[*f].d - self.f[fs[0]].d).abs() > 1e-12) { return Err("faces that go over smoothly would move differently"); }
             let near = here.iter().find(|h| h.0 == fs[0]).map_or(Vec2::ZERO, |h| h.2);
             return Ok(start + *n * (self.f[fs[0]].d - self.height(fs[0], start, near).0));
@@ -593,10 +601,11 @@ impl Net {
 
     fn used_up(&self, f: usize) -> bool { self.radius(f).is_some_and(|r| r + self.f[f].side * self.f[f].d < TINY) }
 
-    /// Takes out a face of which all edges have shrunk to one corner.
+    /// Takes out a face of which all edges have shrunk to one corner. A ball may have a pole there.
     fn collapse(&mut self, f: usize) -> bool {
         let e: Vec<usize> = self.f[f].loops.iter().flat_map(|l| &l.run).map(|r| r.0).collect();
-        if e.is_empty() || e.iter().any(|e| self.e[*e].sort != Sort::Real || self.e[*e].a == self.e[*e].b || self.ends(*e).0 != self.ends(*e).1) { return false; }
+        let Some(here) = e.first().map(|e| self.ends(*e).0) else { return false };
+        if e.iter().any(|e| match self.e[*e].sort { Sort::Real => self.e[*e].a == self.e[*e].b || self.ends(*e) != (here, here), Sort::Tip => self.ends(*e).0 != here, _ => true }) { return false; }
         self.f[f].gone = true;
         e.iter().all(|e| self.drop_edge(*e))
     }
@@ -835,8 +844,10 @@ impl Moved {
     fn new(b: &Body, d: &[f64], open: &[usize]) -> Result<Self, Stop> { Self::of(b, Net::of(b, d, open)?) }
 
     /// `old` is the net of `b`, in which faces may have got other surfaces.
-    pub fn of(b: &Body, old: Net) -> Result<Self, Stop> {
-        let mut net = old.clone();
+    pub fn of(b: &Body, old: Net) -> Result<Self, Stop> { let net = old.clone(); Self::with(b, old, net) }
+
+    /// `net` is `old` with rounds that went along, whose first places `old` keeps.
+    pub fn with(b: &Body, old: Net, mut net: Net) -> Result<Self, Stop> {
         let q = net.settle()?;
         let uses = net.uses();
         let mut m = Self { corners: vec![None; net.v.len()], edges: vec![None; net.e.len()], faces: vec![None; net.f.len()], q, net, old };
@@ -1159,166 +1170,3 @@ pub fn offset(b: &Body, d: f64) -> Res<Body> {
     m.body(b, None)
 }
 
-/// Walls of thickness `t` inwards from all faces but the `open` ones.
-pub fn shell(cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> {
-    // Old edges may get a place on new faces: work on a copy.
-    let copy = occt_brepbuilder2::modifier::Copy::new(&b.shape, false).because(WHAT)?.shape().because(WHAT)?.clone();
-    let parts = Parts::of(&copy);
-    if parts.faces.len() != b.parts.faces.len() || parts.edges.len() != b.parts.edges.len() { return Err(KernelError::failed(WHAT)); }
-    let b = &Body::new(copy, parts, b.face_tags.clone(), b.edge_tags.clone());
-    let d: Vec<f64> = (0..b.parts.faces.len()).map(|i| if open.contains(&i) { 0.0 } else { -t }).collect();
-    let m = Moved::new(b, &d, open).map_err(stopped)?;
-    if let Some(p) = m.crowded(b)? { return Err(KernelError::failed(format!("the walls would meet near {}", say(p)))); }
-    let own: Tags = smallvec![cx.feature];
-    let mut faces: Vec<(Shape, Tags)> = vec![];
-    for (i, f) in b.parts.faces.iter().enumerate() { if !open.contains(&i) { faces.push((f.as_shape().clone(), b.face_tags[i].clone())); } }
-    for (i, f) in m.faces.iter().enumerate() { if let Some(f) = f && !open.contains(&i) { faces.push((f.oriented(if m.net.f[i].turned { Orientation::Forward } else { Orientation::Reversed }).into_shape(), own.clone())); } }
-    let mut edges: Vec<(Edge, Tags)> = b.parts.edges.iter().zip(&b.edge_tags).map(|(e, t)| (e.edge.clone(), t.clone())).collect();
-    let known = b.parts.edge_index();
-    edges.extend(m.edges.iter().flatten().filter(|x| known.get(x.edge.as_shape()).is_none()).map(|x| (x.edge.clone(), own.clone())));
-    let mut r = Rims { m: &m, b, old: &m.old, ties: HashMap::new(), faces: vec![] };
-    for f in open { r.around(*f)?; }
-    faces.extend(r.faces.into_iter().map(|f| (f, own.clone())));
-    edges.extend(r.ties.into_values().map(|e| (e, own.clone())));
-    solid(faces, edges)
-}
-
-/// The faces that close the wall around an opening.
-struct Rims<'a> { m: &'a Moved, b: &'a Body, old: &'a Net, /// Edges from old to new corners, by old and new corner.
-    ties: HashMap<(usize, usize), Edge>, faces: Vec<Shape> }
-
-impl<'a> Rims<'a> {
-    fn old_edge(&self, e: usize) -> Res<&'a Edge> { Ok(&self.b.parts.edges[self.old.e[e].old.because("an opening has a seam")?].edge) }
-
-    fn old_corner(&self, v: usize) -> Res<Vertex> {
-        for (i, e) in self.old.e.iter().enumerate() { if e.old.is_some() && (e.a == v || e.b == v) { let (a, b) = top_exp::vertices(self.old_edge(i)?, false); return Ok(if e.a == v { a } else { b }); } }
-        Err(KernelError::failed("an opening has a loose corner"))
-    }
-
-    /// The edge from an old corner to its new place.
-    fn tie(&mut self, v: usize) -> Res<Edge> {
-        let r = self.m.net.root(v);
-        if let Some(e) = self.ties.get(&(v, r)) { return Ok(e.clone()); }
-        let (a, b) = (self.old_corner(v)?, self.m.corners[r].clone().because("an opening has lost a corner")?);
-        let (p, q) = (self.old.v[v].0, self.m.q[r]);
-        let e = profile::edge(profile::line(p, q)?, &a, &b, 0.0, p.dist(q))?;
-        self.ties.insert((v, r), e.clone());
-        Ok(e)
-    }
-
-    fn around(&mut self, f: usize) -> Res<()> {
-        let uses = self.old.uses();
-        let loops = self.old.f[f].loops.clone();
-        if loops.len() != self.m.net.f[f].loops.len() { return Err(KernelError::failed("something that stands in an opening would come loose")); }
-        for l in loops {
-            let new = self.m.net.f[f].loops.iter().find(|n| n.id == l.id).because("an opening has lost an outline")?.run.clone();
-            let kept = new.iter().all(|(e, _)| self.m.edges[*e].as_ref().is_some_and(|m| self.b.parts.edges.iter().any(|x| x.edge.as_shape().is_same(m.edge.as_shape()))));
-            if kept { continue; }
-            let wide: Vec<bool> = l.run.iter().map(|(e, _)| uses[*e].iter().any(|u| u.0 != f && self.old.f[u.0].open)).collect();
-            // A round at the opening that is thicker than the wall.
-            let soft: Vec<bool> = l.run.iter().map(|(e, _)| self.old.e[*e].smooth && new.iter().any(|n| n.0 == *e)).collect();
-            if soft.iter().all(|s| *s) { if wide.contains(&true) { return Err(KernelError::failed("two openings go over into each other")); } self.straight(f, &l.run)?; continue; }
-            if soft.contains(&true) { return Err(KernelError::unsupported("an opening has both rounded and sharp edges").hint("round all edges of the opening or none")); }
-            let (made, was): (&Moved, &Net) = (self.m, self.old);
-            let kept_edges = &self.b.parts.edges;
-            let old = |r: &Turned| -> Res<Edge> { Ok(turned(&kept_edges[was.e[r.0].old.because("an opening has a seam")?].edge, r.1)) };
-            let fresh = |r: &Turned| -> Res<Edge> { Ok(turned(&made.edges[r.0].as_ref().because("an opening has lost an edge")?.edge, !r.1)) };
-            if !wide.contains(&true) {
-                let (a, b) = (profile::close(&l.run.iter().map(old).collect::<Res<Vec<_>>>()?)?, profile::close(&new.iter().rev().map(fresh).collect::<Res<Vec<_>>>()?)?);
-                self.flat(f, if l.outer { vec![a, b] } else { vec![b, a] })?;
-                continue;
-            }
-            if !matches!(self.old.f[f].surf.kind, SurfKind::Plane) { return Err(KernelError::unsupported("openings side by side must be flat").hint("open them one after the other")); }
-            // Between two neighbouring openings the wall ends in a band along the remaining edges.
-            let n = l.run.len();
-            for i in (0..n).filter(|i| !wide[*i] && wide[(i + n - 1) % n]) {
-                let len = (0..n).take_while(|k| !wide[(i + k) % n]).count();
-                let part: Vec<Turned> = (0..len).map(|k| l.run[(i + k) % n]).collect();
-                let (before, after) = (l.run[(i + n - 1) % n].0, l.run[(i + len) % n].0);
-                let (Some(x), Some(_)) = (new.iter().position(|r| r.0 == before), new.iter().position(|r| r.0 == after)) else { return Err(KernelError::failed("the edge between two openings is used up")) };
-                let inner: Vec<Turned> = (1..new.len()).map(|k| new[(x + k) % new.len()]).take_while(|r| r.0 != after).collect();
-                let end = |r: &Turned, last: bool| { let e = &self.old.e[r.0]; if r.1 != last { e.b } else { e.a } };
-                let (v, w) = (end(&part[0], false), end(&part[len - 1], true));
-                let mut e: Vec<Edge> = part.iter().map(old).collect::<Res<_>>()?;
-                let back: Vec<Edge> = inner.iter().rev().map(fresh).collect::<Res<_>>()?;
-                e.push(self.tie(w)?);
-                e.extend(back);
-                e.push(turned(&self.tie(v)?, true));
-                self.flat(f, vec![profile::close(&e)?])?;
-            }
-        }
-        Ok(())
-    }
-
-    /// A rim in the surface of the opening.
-    fn flat(&mut self, f: usize, wires: Vec<occt_topo::Wire>) -> Res<()> {
-        let (s, l) = bt::surface(&self.b.parts.faces[f]);
-        let face = Builder.make_face_loc(s, &l, 1e-7);
-        for w in wires { Builder.add(face.as_shape(), w.as_shape()).because(WHAT)?; }
-        self.faces.push(face.oriented(if self.old.f[f].turned { Orientation::Reversed } else { Orientation::Forward }).into_shape());
-        Ok(())
-    }
-
-    /// Where a round goes over into the opening the wall is cut straight through.
-    fn straight(&mut self, f: usize, run: &[Turned]) -> Res<()> {
-        let old = self.old;
-        let x = &old.f[f];
-        if !matches!(x.surf.kind, SurfKind::Plane) { return Err(KernelError::unsupported("an opening with rounded edges must be flat")); }
-        let (up, back) = (x.out, x.turned);
-        for (e, t) in run {
-            let edge = self.old_edge(*e)?.clone();
-            let made = self.m.edges[*e].clone().because("an opening has lost an edge")?;
-            let c = self.old.e[*e].curve.clone().because(WHAT)?;
-            let (a, b) = (self.old.e[*e].a, self.old.e[*e].b);
-            let (ta, tb) = (self.tie(a)?, self.tie(b)?);
-            // As walked with the opening on the left.
-            let against = *t != back;
-            let (p, d) = c.d1(c.a);
-            let d = if against { -d } else { d };
-            let deep = self.old.v[a].0.dist(self.m.q[self.m.net.root(a)]);
-            let walk = |first: &Edge, other: &Edge, start: &Edge, end: &Edge| vec![turned(first, against), turned(end, false), turned(other, !against), turned(start, true)];
-            let (start, end) = if against { (&tb, &ta) } else { (&ta, &tb) };
-            let mut wire = walk(&edge, &made.edge, start, end);
-            match c.kind {
-                CurveKind::Line { .. } => {
-                    let n = up.cross(d).normalized().because(WHAT)?;
-                    let s: HSurface = Arc::new(Surface::Plane(Plane::new(Ax3::new(pnt(p), dir(n)?, dir(d)?).because(WHAT)?)));
-                    let face = Builder.make_face(Some(s), 1e-7);
-                    Builder.add(face.as_shape(), profile::close(&wire)?.as_shape()).because(WHAT)?;
-                    self.faces.push(face.into_shape());
-                }
-                CurveKind::Circle { at, r } => {
-                    // Height 0 at the opening, growing into the part.
-                    let z = -up;
-                    let s: HSurface = Arc::new(Surface::Cylinder(CylindricalSurface::new(Ax3::new(pnt(at.o), dir(z)?, dir(p - at.o)?).because(WHAT)?, r).because(WHAT)?));
-                    let face = Builder.make_face(Some(s.clone()), 1e-7);
-                    let zero = Location::default();
-                    let sign = if at.x.cross(at.y).dot(z) > 0.0 { 1.0 } else { -1.0 };
-                    let line = |u: f64, v: f64, x: f64, y: f64| -> Res<HCurve2d> { Ok(Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(u, v), Dir2d::new(x, y).because(WHAT)?)))) };
-                    for (e, c0, v) in [(&edge, c.a, 0.0), (&made.edge, made.c.a, deep)] {
-                        let len = c.b - c.a;
-                        Builder.update_edge_pcurve(e, Some(line(-sign * c0, v, sign, 0.0)?), Some(&s), &zero, 1e-7).because(WHAT)?;
-                        Builder.range_on_surface(e, Some(&s), &zero, c0, c0 + len).because(WHAT)?;
-                    }
-                    let u = sign * (c.b - c.a);
-                    let outside = up.cross(d).dot(p - at.o) > 0.0;
-                    if a == b {
-                        // Which side of the seam comes first follows from the way the edge runs.
-                        let low = u.min(0.0);
-                        let (hi, lo) = (line(low + TAU, 0.0, 0.0, 1.0)?, line(low, 0.0, 0.0, 1.0)?);
-                        Builder.update_edge_pcurves(&ta, Some(hi), Some(lo), Some(&s), &zero, 1e-7).because(WHAT)?;
-                    } else {
-                        for (e, u) in [(&ta, 0.0), (&tb, u)] { Builder.update_edge_pcurve(e, Some(line(u, 0.0, 0.0, 1.0)?), Some(&s), &zero, 1e-7).because(WHAT)?; }
-                    }
-                    for e in [&ta, &tb] { Builder.range_on_surface(e, Some(&s), &zero, 0.0, deep).because(WHAT)?; }
-                    // In a face turned forward the loop runs the other way if the outside is at the axis.
-                    if !outside { wire = wire.iter().rev().map(|e| turned(e, e.as_shape().orientation() != Orientation::Reversed)).collect(); }
-                    Builder.add(face.as_shape(), profile::close(&wire)?.as_shape()).because(WHAT)?;
-                    self.faces.push(face.oriented(if outside { Orientation::Forward } else { Orientation::Reversed }).into_shape());
-                }
-                _ => return Err(KernelError::unsupported("a rounded opening with free-form edges").hint("round the opening after making the shell")),
-            }
-        }
-        Ok(())
-    }
-}

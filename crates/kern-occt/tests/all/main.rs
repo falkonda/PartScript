@@ -30,6 +30,7 @@ mod text;
 mod together;
 mod ways;
 mod heal;
+mod hollow;
 mod inertia;
 mod shapes;
 mod sheets;

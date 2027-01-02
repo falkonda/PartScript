@@ -14,7 +14,7 @@ use crate::over::Cut;
 use crate::swell::{self, Stop};
 use crate::tilt;
 use kern_math::{Frame, Transform, Vec3};
-use kern_script::kernel::{Bend, By, Chamfer, Ctx, EdgeInfo, EdgeKind, ErrorKind, FaceKind, KernelError, Law, Strip};
+use kern_script::kernel::{Bend, By, Chamfer, Ctx, EdgeInfo, EdgeKind, ErrorKind, FaceKind, KernelError, Law, Strip, Wall, Walls};
 use occt_fillet::{BlendSection, MakeChamfer, MakeFillet};
 use occt_gp::Trsf;
 use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
@@ -672,14 +672,31 @@ pub fn offset(cx: &Ctx, b: &Body, d: f64) -> Res<Body> {
     })
 }
 
-pub fn shell(cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> {
+/// A hollow body. Each face has a wall of its own, which may also grow outwards.
+pub fn hollow(cx: &Ctx, b: &Body, w: &Walls) -> Res<Body> {
     firm(b)?;
-    let one = |t: f64| moved(b, || grow::shell(cx, b, open, t), || thick(cx, b, open, t), Grows::No, 1e-6);
-    let (first, spare) = Spare::after(|| one(t));
+    let all = || std::iter::once(&w.wall).chain(w.own.iter().map(|o| &o.1));
+    if all().any(|w| !(w.inside >= 0.0 && w.outside >= 0.0 && (w.inside + w.outside).is_finite())) { return Err(KernelError::failed("a wall cannot be thinner than nothing")); }
+    let (plain, out) = (w.own.is_empty() && w.wall.outside == 0.0, all().map(|w| w.outside).fold(0.0, f64::max));
+    let said = RefCell::new(vec![]);
+    let one = |k: f64| {
+        let scaled = |w: &Wall| Wall { inside: k * w.inside, outside: k * w.outside };
+        let own: Vec<(usize, Wall)> = w.own.iter().map(|o| (o.0, scaled(&o.1))).collect();
+        let w = Walls { open: w.open, wall: scaled(&w.wall), own: &own };
+        let own_way = || grow::hollow::hollow(cx, b, &w).map(|(b, s)| { *said.borrow_mut() = s; b });
+        let port = || if plain { thick(cx, b, w.open, w.wall.inside) } else { Err(KernelError::failed("the walls cannot be built")) };
+        moved(b, own_way, port, if out == 0.0 { Grows::No } else { Grows::Unsure }, if out == 0.0 { 1e-6 } else { 1e3 * out })
+    };
+    let (first, spare) = Spare::after(|| one(1.0));
+    for s in said.take() { cx.remark(s, "that is how a wall can go over from one face into the next"); }
     first.or_else(|e| {
-        let most = below(t * spare.largest(cx, WIDE, |k| one(k * t).is_ok())?.unwrap_or(0.0));
-        let e = KernelError { message: format!("a wall of {} does not fit this body: {}", crate::fail::short(t), e.message), ..e };
-        Err(if most > 0.0 { e.hint(format!("use a wall of at most {}", crate::fail::short(most))) } else if e.hint.is_none() { e.hint("shell before adding small details") } else { e })
+        if e.kind == ErrorKind::Cancelled { return Err(e); }
+        // a wall that cannot go over into the next one does not get better by being thin
+        if e.hint.is_some() { return Err(e); }
+        let t = all().map(|w| w.inside + w.outside).fold(0.0, f64::max);
+        let most = below(t * spare.largest(cx, WIDE, |k| one(k).is_ok())?.unwrap_or(0.0));
+        let e = KernelError { message: format!("{} {} does not fit this body: {}", if w.own.is_empty() { "a wall of" } else { "walls of up to" }, crate::fail::short(t), e.message), ..e };
+        Err(if most > 0.0 { e.hint(if w.own.is_empty() { format!("use a wall of at most {}", crate::fail::short(most)) } else { format!("make all walls thinner, the thickest at most {}", crate::fail::short(most)) }) } else { e.hint("shell before adding small details") })
     })
 }
 

@@ -70,7 +70,7 @@ pub use swell::{Course, Stand, courses};
 
 use fail::Res;
 use kern_math::{Aabb3, Frame, Transform, Vec3};
-use kern_script::kernel::{BoolOp, By, Chamfer, Ctx, EdgeInfo, FaceInfo, Flex, Form, Format, Join, Law, Lead, Mass, MeshOp, Part, Path, Profile, Rail, Seam, Span, Strip};
+use kern_script::kernel::{BoolOp, By, Chamfer, Ctx, EdgeInfo, FaceInfo, Flex, Form, Format, Join, Law, Lead, Mass, MeshOp, Part, Path, Profile, Rail, Seam, Span, Strip, Wall, Walls};
 
 /// How many threads the kernel itself may use, in the whole program; 0 means every core. Threads of the language are apart
 /// from these: give [`kern_script::Options`] a pool of the same size.
@@ -120,7 +120,8 @@ impl kern_script::Kernel for Occt {
     fn swell(&self, cx: &Ctx, b: &Body, e: &[usize], law: &Law) -> Res<Body> { tri::plain(b)?; fail::stoppable(cx, || change::swell(cx, b, e, &|_| law.clone())) }
     fn chamfer(&self, cx: &Ctx, b: &Body, e: &[(usize, Chamfer)]) -> Res<Body> { tri::plain(b)?; fail::stoppable(cx, || change::chamfer(cx, b, e)) }
     fn alone(&self, cx: &Ctx, b: &Body, e: &[(usize, Strip)]) -> Res<Body> { tri::plain(b)?; fail::stoppable(cx, || change::alone(cx, b, e)) }
-    fn shell(&self, cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> { tri::plain(b)?; fail::stoppable(cx, || change::shell(cx, b, open, t)) }
+    fn shell(&self, cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> { self.hollow(cx, b, &Walls { open, wall: Wall { inside: t, outside: 0.0 }, own: &[] }) }
+    fn hollow(&self, cx: &Ctx, b: &Body, w: &Walls<'_>) -> Res<Body> { tri::plain(b)?; fail::stoppable(cx, || change::hollow(cx, b, w)) }
     fn offset(&self, cx: &Ctx, b: &Body, d: f64) -> Res<Body> { tri::plain(b)?; fail::stoppable(cx, || if b.sheet { skin::offset(cx, b, d) } else { change::offset(cx, b, d) }) }
     fn scale(&self, _: &Ctx, b: &Body, at: Vec3, k: Vec3) -> Res<Body> { fail::guard("the body cannot be scaled", || if b.net.is_some() { tri::scale(b, at, k) } else { scale::scale(b, at, k) }) }
     fn flex(&self, cx: &Ctx, b: &Body, f: &Flex) -> Res<Body> { flexed(cx, b, f).map(|r| r.body) }

@@ -357,6 +357,19 @@ pub enum Bow {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Hold { #[default] Start, Middle, End }
 
+/// How thick a wall is: so much inwards from the face that is there, and so much outwards.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wall { pub inside: f64, pub outside: f64 }
+/// What becomes of the faces of a hollow body.
+#[derive(Clone, Copy, Debug)]
+pub struct Walls<'a> {
+    /// Without a wall. If there are none, the result has a closed void.
+    pub open: &'a [usize],
+    /// All faces that have none of their own.
+    pub wall: Wall,
+    pub own: &'a [(usize, Wall)],
+}
+
 /// Every operation in `docs/DESIGN.md`. `Body` is one connected solid (or sheet).
 pub trait Kernel: Send + Sync {
     type Body: Clone + Send + Sync;
@@ -399,6 +412,11 @@ pub trait Kernel: Send + Sync {
     fn alone(&self, _cx: &Ctx, _body: &Self::Body, _edges: &[(usize, Strip)]) -> KResult<Self::Body> { Err(KernelError::unsupported("this kernel cannot stop a round where the edge goes on smoothly")) }
     /// Walls grow inward from the present faces. Without open faces the result has a closed void.
     fn shell(&self, cx: &Ctx, body: &Self::Body, open: &[usize], thickness: f64) -> KResult<Self::Body>;
+    /// Like `shell`, with another wall for some faces, and walls that may grow outwards too. What goes over smoothly from a face with
+    /// a wall of its own gets the same one, unless a round lies between them.
+    fn hollow(&self, cx: &Ctx, body: &Self::Body, walls: &Walls<'_>) -> KResult<Self::Body> {
+        if walls.own.is_empty() && walls.wall.outside == 0.0 { self.shell(cx, body, walls.open, walls.wall.inside) } else { Err(KernelError::unsupported("this kernel can only make walls of one thickness, inwards")) }
+    }
     /// Moves every face outward by `d`, or inward if negative.
     fn offset(&self, cx: &Ctx, body: &Self::Body, d: f64) -> KResult<Self::Body>;
     /// Moves every place away from `at`, so that the body is `k` times as large along X, Y and Z. All factors are more than 0.
