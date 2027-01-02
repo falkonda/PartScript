@@ -8,7 +8,7 @@ mod scene;
 use crate::body::{Body, all, children, compound};
 use crate::fail::{Explain, Res, guard, note};
 use crate::geom::pnt;
-use kern_math::{Vec2, Vec3};
+use kern_math::{Aabb3, Vec2, Vec3};
 use kern_script::kernel::{Ctx, Format, KernelError, Part};
 use occt_geom::geom2d::GeomCurve2d;
 use occt_extrema2::brep_extrema::DistShapeShape;
@@ -24,14 +24,30 @@ pub fn inside(b: &Body, all: &[Vec3]) -> Res<Vec<bool>> {
     let what = "it cannot be told whether the point is inside";
     let x = b.bounds()?.inflate(1e-3 * b.bounds()?.size().norm());
     if b.sheet || !all.iter().any(|p| x.contains(*p)) { return Ok(vec![false; all.len()]); }
+    // Where nothing is in the way to one of six sides, a place is outside. Looking for that is a hundred times as quick.
+    let rooms: Vec<Aabb3> = b.rooms()?.into_iter().map(|r| r.inflate(1e-6 + 1e-3 * r.size().norm())).collect();
+    let free: Vec<bool> = all.iter().map(|p| !x.contains(*p) || in_the_open(&rooms, *p)).collect();
+    if free.iter().all(|f| *f) { return Ok(vec![false; all.len()]); }
     guard(what, || {
         let mut c = occt_classify::brep_class3d::SolidClassifier::new(&b.shape).because(what)?;
-        all.iter().map(|p| {
-            if !x.contains(*p) { return Ok(false); }
+        all.iter().zip(&free).map(|(p, free)| {
+            if *free { return Ok(false); }
             c.perform(&pnt(*p), 1e-7).because(what)?;
             Ok(matches!(c.state(), State::In | State::On))
         }).collect()
     })
+}
+
+fn in_the_open(rooms: &[Aabb3], p: Vec3) -> bool {
+    let p = [p.x, p.y, p.z];
+    let mut free = [true; 6];
+    for r in rooms {
+        let (lo, hi) = ([r.min.x, r.min.y, r.min.z], [r.max.x, r.max.y, r.max.z]);
+        let over = [0, 1, 2].map(|k| lo[k] <= p[k] && p[k] <= hi[k]);
+        for k in 0..3 { if over[(k + 1) % 3] && over[(k + 2) % 3] { free[2 * k] &= hi[k] < p[k]; free[2 * k + 1] &= lo[k] > p[k]; } }
+        if free == [false; 6] { return false; }
+    }
+    true
 }
 
 /// A point on the body.
@@ -225,4 +241,31 @@ fn numbers(s: &str) -> impl Iterator<Item = (usize, usize, u64)> {
         }
         None
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Occt;
+    use kern_math::{Frame, Transform};
+    use kern_script::kernel::{BoolOp, Cancel, Ctx, Kernel};
+
+    /// What lies in the open is found without the port, and never where the port says something else.
+    #[test]
+    fn inside_and_in_the_open() {
+        let cx = |f| Ctx::new(f, Cancel::default());
+        let at = |f, b: &Body, x, y, z| Occt.transform(&cx(f), b, &Transform::translation(Vec3::new(x, y, z)), &[(f, f)]).unwrap();
+        let mut b = Occt.cuboid(&cx(1), &Frame::WORLD, Vec3::new(60.0, 40.0, 8.0)).unwrap();
+        for i in 0..6 { let t = at(2, &Occt.cylinder(&cx(2), &Frame::WORLD, 3.0, 20.0).unwrap(), 10.0 * f64::from(i) + 4.0, 9.0 + 4.0 * f64::from(i), -5.0); b = Occt.boolean(&cx(2), BoolOp::Difference, &[&b], &[&t]).unwrap().remove(0); }
+        let pin = at(3, &Occt.cylinder(&cx(3), &Frame::WORLD, 5.0, 20.0).unwrap(), 45.0, 10.0, 0.0);
+        let b = &Occt.boolean(&cx(3), BoolOp::Union, &[&b], &[&pin]).unwrap().remove(0);
+        let x = b.bounds().unwrap().inflate(1.0);
+        let mut n = 7u64;
+        let mut dice = || { n ^= n << 13; n ^= n >> 7; n ^= n << 17; (n >> 11) as f64 / (1u64 << 53) as f64 };
+        let all: Vec<Vec3> = (0..400).map(|_| Vec3::new(x.min.x + dice() * x.size().x, x.min.y + dice() * x.size().y, x.min.z + dice() * x.size().z)).collect();
+        let mut c = occt_classify::brep_class3d::SolidClassifier::new(&b.shape).unwrap();
+        let want: Vec<bool> = all.iter().map(|p| { c.perform(&pnt(*p), 1e-7).unwrap(); matches!(c.state(), State::In | State::On) }).collect();
+        assert_eq!(inside(b, &all).unwrap(), want);
+        assert!(want.iter().any(|i| *i) && !want.iter().all(|i| *i));
+    }
 }

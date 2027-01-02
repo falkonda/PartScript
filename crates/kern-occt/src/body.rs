@@ -282,6 +282,9 @@ impl Body {
     pub fn kin(&self) -> Option<(&Self, &Transform)> { self.kin.get().map(|k| (&k.0, &k.1)) }
     /// A number for this very body, which no other one ever gets while the program runs.
     pub fn id(&self) -> u64 { self.home.id }
+    /// Puts it to rest at once, for those who do not hold all of it already.
+    #[cfg(test)]
+    pub(crate) fn rested(&self) -> Self { let b = self.clone(); self.home.sleep(); assert!(!self.home.is_awake()); b }
     /// How many faces and edges it has. That does not wake it.
     pub fn count(&self) -> [usize; 2] { [self.home.faces, self.home.edges] }
 

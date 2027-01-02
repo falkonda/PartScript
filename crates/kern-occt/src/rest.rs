@@ -70,7 +70,7 @@ impl Home {
         tuck_in(most());
         b
     }
-    fn sleep(&self) {
+    pub fn sleep(&self) {
         let Ok(mut s) = self.state.lock() else { return };
         let State::Awake(b) = &*s else { return };
         // (a copy takes nearly nothing from its own)
@@ -88,6 +88,7 @@ impl Home {
         rayon::spawn(move || drop(was));
         AWAKE.fetch_sub(self.size, Ordering::Relaxed);
     }
+    #[cfg(test)]
     pub fn is_awake(&self) -> bool { self.state.lock().is_ok_and(|s| matches!(*s, State::Awake(_))) }
 }
 impl Drop for Home { fn drop(&mut self) { if self.size > 0 && self.state.get_mut().is_ok_and(|s| matches!(s, State::Awake(_))) { AWAKE.fetch_sub(self.size, Ordering::Relaxed); } } }
@@ -100,4 +101,28 @@ pub fn tuck_in(most: usize) {
     // the last ones are in use
     let n = l.len().saturating_sub(8);
     for (_, h) in &l[..n] { if AWAKE.load(Ordering::Relaxed) <= most / 4 * 3 { break; } h.sleep(); }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Body, Occt};
+    use kern_math::{Frame, Transform, Vec3};
+    use kern_script::kernel::{BoolOp, Cancel, Ctx, Kernel};
+
+    fn told(b: &Body) -> String { format!("{:?} {:?} {:?} {:?} {:?} {:?} {:?}", b.mass(), b.bounds(), b.faces(), b.edges(), b.face_tags, b.edge_tags, crate::show::lies(b).unwrap().iter().map(|l| (l.sits, l.hollow, l.rim.clone())).collect::<Vec<_>>()) }
+
+    /// A body that rested is the very same, and so is what is made from it.
+    #[test]
+    fn nothing_is_lost_while_it_rests() {
+        let cx = |f| Ctx::new(f, Cancel::default());
+        let hole = |f: u32, x: f64, y: f64| Occt.transform(&cx(f), &Occt.cylinder(&cx(f), &Frame::WORLD, 1.5, 9.0).unwrap(), &Transform::translation(Vec3::new(x, y, -2.0)), &[(f, f)]).unwrap();
+        let mut b = Occt.cuboid(&cx(1), &Frame::WORLD, Vec3::new(100.0, 100.0, 4.0)).unwrap();
+        for i in 0..90 { b = Occt.boolean(&cx(i + 2), BoolOp::Difference, &[&b], &[&hole(i + 2, f64::from(i % 10) * 9.0 + 8.0, f64::from(i / 10) * 9.0 + 8.0)]).unwrap().remove(0); }
+        let more = |b: &Body| Occt.boolean(&cx(200), BoolOp::Difference, &[b], &[&hole(200, 94.0, 94.0)]).unwrap().remove(0);
+        let (was, next) = (told(&b), crate::anew(|| told(&more(&b))));
+        let b = b.rested();
+        assert_eq!(told(&b), was);
+        let b = b.rested();
+        assert_eq!(crate::anew(|| told(&more(&b))), next);
+    }
 }
