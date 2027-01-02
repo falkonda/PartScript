@@ -11,10 +11,11 @@ use crate::heal::New;
 use crate::measure::onwards;
 use crate::merge::merge;
 use crate::over::Cut;
+use crate::parting;
 use crate::swell::{self, Stop};
 use crate::tilt;
 use kern_math::{Frame, Transform, Vec3};
-use kern_script::kernel::{Bend, By, Chamfer, Ctx, EdgeInfo, EdgeKind, ErrorKind, FaceKind, KernelError, Law, Strip, Wall, Walls};
+use kern_script::kernel::{Bend, By, Chamfer, Ctx, EdgeInfo, EdgeKind, ErrorKind, FaceKind, KernelError, Law, Parting, Strip, Wall, Walls};
 use occt_fillet::{BlendSection, MakeChamfer, MakeFillet};
 use occt_gp::Trsf;
 use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
@@ -738,6 +739,30 @@ pub fn draft(cx: &Ctx, b: &Body, faces: &[usize], neutral: &Frame, angle: f64) -
             None => "use a smaller angle".into(),
             Some(_) => "draft before adding rounds and small details".into(),
         }))
+    })
+}
+
+/// Tilts faces to both sides of a parting line.
+pub fn part(cx: &Ctx, b: &Body, faces: &[usize], how: &Parting<'_, Body>) -> Res<Body> {
+    firm(b)?;
+    let what = "these faces cannot be tilted";
+    if !(how.above.abs() + how.below.abs() > 0.0) { return Err(KernelError::failed("no angle is given to tilt by")); }
+    let size = b.bounds()?.size().norm();
+    let said = RefCell::new(None);
+    let one = |k: f64| {
+        let (n, s) = guard(what, || parting::part(cx, b, faces, how, k))?;
+        let n = sound(b, n, Grows::Unsure, size).map_err(|e| { note("part", &e); KernelError::failed(what) })?;
+        *said.borrow_mut() = s;
+        Ok(n)
+    };
+    let (first, spare) = Spare::after(|| one(1.0));
+    if let (Ok(_), Some(s)) = (&first, said.take()) { cx.remark(s, "a parting line that runs level, or straight over each flat face, stays without ledges"); }
+    first.or_else(|e: KernelError| {
+        if e.hint.is_some() || e.kind == ErrorKind::Cancelled { return Err(e); }
+        let deg = how.above.abs().max(how.below.abs()).to_degrees();
+        let most = below(deg * spare.largest(cx, WIDE, |k| one(k).is_ok())?.unwrap_or(0.0));
+        let e = KernelError { message: format!("{} degrees do not fit this body: {}", crate::fail::short(deg), e.message), ..e };
+        Err(e.hint(if most > 0.0 { format!("make the larger angle {} at most", crate::fail::short(most)) } else { "draft before adding rounds and small details".into() }))
     })
 }
 

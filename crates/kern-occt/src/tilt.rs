@@ -5,7 +5,7 @@ use crate::fail::{Explain, Res};
 use crate::geom::{Axes, Surf, SurfKind};
 use crate::score::KEPT;
 use crate::grow::{F, Moved, Net, elementary, say, stopped};
-use kern_math::Frame;
+use kern_math::{Frame, Vec3};
 use kern_script::kernel::{Bend, Ctx, KernelError};
 use occt_extrema2::brep_extrema::DistShapeShape;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
@@ -17,7 +17,7 @@ const TOUCH: f64 = 1e-7;
 
 /// The chosen faces, and all that go over smoothly into them: they would come apart otherwise. A face that was divided on
 /// purpose is tilted from that line on.
-fn together(b: &Body, faces: &[usize]) -> Res<Vec<bool>> {
+pub fn together(b: &Body, faces: &[usize]) -> Res<Vec<bool>> {
     let mut on = vec![false; b.parts.faces.len()];
     for f in faces { *on.get_mut(*f).because("internal error: no such face")? = true; }
     let smooth: Vec<[usize; 2]> = b.edges()?.iter().zip(&b.edge_tags).filter(|(e, t)| e.bend == Bend::Smooth && !t.contains(&KEPT)).map(|(e, _)| e.faces).collect();
@@ -26,6 +26,28 @@ fn together(b: &Body, faces: &[usize]) -> Res<Vec<bool>> {
         for [x, y] in &smooth { if on[*x] != on[*y] { (on[*x], on[*y], more) = (true, true, true); } }
         if !more { return Ok(on); }
     }
+}
+
+/// How a face turns: until it has this angle to the way the body gets narrower.
+#[derive(Clone, Copy, Debug)]
+pub enum How {
+    /// About its outline in the plane of a frame, towards the axis of it.
+    Level(Frame, f64),
+    /// About a straight line on it, which may go up and down.
+    About { p: Vec3, t: Vec3, up: Vec3, angle: f64 },
+}
+
+fn turn(f: &mut F, how: How) -> Res<()> {
+    let (p, t, up, angle) = match how { How::Level(n, a) => return tilt(f, &n, a), How::About { p, t, up, angle } => (p, t, up, angle) };
+    let rise = t.dot(up);
+    let (x, lean) = ((up - t * rise).normalized().because("the line goes along the pull direction")?, angle.sin() / (1.0 - rise * rise).sqrt());
+    if lean.abs() > 1.0 - 1e-6 { return Err(KernelError::failed("the parting line is too steep for this angle").hint("use a smaller angle, or a line that rises less")); }
+    let y = t.cross(x);
+    f.out = x * lean + y * ((1.0 - lean * lean).sqrt() * if y.dot(f.out) < 0.0 { -1.0 } else { 1.0 });
+    let z = if f.turned { -f.out } else { f.out };
+    f.surf = Surf::of(&Builder.make_face(Some(elementary(SurfKind::Plane, &Axes { o: p, x: t, y: z.cross(t), z })?), 1e-7))?;
+    f.tilted = true;
+    Ok(())
 }
 
 /// Gives a face its new surface.
@@ -86,10 +108,13 @@ pub fn touching(old: &Body, new: &Body, m: &Moved, near: &[bool]) -> Res<Option<
 /// belong to this step too from now on.
 pub fn draft(cx: &Ctx, b: &Body, faces: &[usize], neutral: &Frame, angle: f64) -> Res<Body> {
     let on = together(b, faces)?;
-    let mut net = Net::of(b, &vec![0.0; on.len()], &[])?;
-    for (i, f) in net.f.iter_mut().enumerate().filter(|(i, _)| on[*i]) {
-        tilt(f, neutral, angle).map_err(|e| if faces.contains(&i) { e } else { KernelError::failed("these faces go on smoothly into others that cannot be tilted").hint(FIRST) })?;
-    }
+    lean(cx, b, faces, &|i| on[i].then_some(How::Level(*neutral, angle)))
+}
+
+/// Turns each face its own way; `faces` are those that were asked for. What goes on smoothly over an edge has to turn alike.
+pub fn lean(cx: &Ctx, b: &Body, faces: &[usize], how: &dyn Fn(usize) -> Option<How>) -> Res<Body> {
+    let mut net = Net::of(b, &vec![0.0; b.parts.faces.len()], &[])?;
+    for (i, f) in net.f.iter_mut().enumerate() { if let Some(h) = how(i) { turn(f, h).map_err(|e| if faces.contains(&i) { e } else { KernelError::failed("these faces go on smoothly into others that cannot be tilted").hint(FIRST) })?; } }
     let m = Moved::of(b, net).map_err(stopped)?;
     let new = m.body(b, Some(cx.feature))?;
     match touching(b, &new, &m, &m.net.f.iter().map(|f| f.tilted).collect::<Vec<_>>())? { Some(p) => Err(KernelError::failed(format!("faces would run into each other near {p}"))), None => Ok(new) }

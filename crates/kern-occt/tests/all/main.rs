@@ -16,6 +16,7 @@ mod net;
 mod tri;
 mod offset;
 mod over;
+mod parting;
 mod parts;
 mod patch;
 mod promises;

@@ -212,6 +212,22 @@ pub struct Seam { pub gap: f64, pub angle: f64, pub jump: f64, pub at: [Vec3; 3]
 #[derive(Clone, Copy, Debug)]
 pub enum By<'a, B> { Faces(&'a B, &'a [usize]), Plane(Frame) }
 
+/// Tilts faces away from a line to both sides, as the two halves of a mould need it.
+#[derive(Clone, Copy, Debug)]
+pub struct Parting<'a, B> {
+    /// Where the halves of the mould meet. The line is where this goes through the faces.
+    pub by: By<'a, B>,
+    /// The way the upper half opens; the lower one goes the other way.
+    pub pull: Vec3,
+    /// By how much the body gets narrower away from the line, in radians: on the side `pull` points to, and on the other one.
+    pub above: f64,
+    pub below: f64,
+    /// A point at whose height both sides keep their size, if there are ledges. Otherwise the one where most of the line lies.
+    pub level: Option<Vec3>,
+    /// Whether ledges along the line are wanted. If not said, they come only where the line itself cannot stay.
+    pub ledges: Option<bool>,
+}
+
 /// How the radius of a round changes along a smooth run of edges.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Law {
@@ -427,6 +443,8 @@ pub trait Kernel: Send + Sync {
     /// Tilts faces so the body gets narrower along `neutral.z` for a positive `angle`; the
     /// section in the frame's xy plane stays.
     fn draft(&self, cx: &Ctx, body: &Self::Body, faces: &[usize], neutral: &Frame, angle: f64) -> KResult<Self::Body>;
+    /// Tilts faces to both sides of a parting line.
+    fn part(&self, _cx: &Ctx, _body: &Self::Body, _faces: &[usize], _how: &Parting<'_, Self::Body>) -> KResult<Self::Body> { Err(KernelError::unsupported("this kernel cannot tilt faces from a line")) }
 
     /// Takes faces away. Those around them grow or shrink along their own surfaces until the body is closed
     /// again. It may come apart.
