@@ -1,6 +1,6 @@
 //! Runs one operation of the graph on a kernel.
 use crate::diag::{num, point};
-use crate::graph::{Field, HolePoint, HoleSpec, Lead, Op};
+use crate::graph::{Drawn, Field, HolePoint, HoleSpec, Lead, Op};
 use crate::kernel::*;
 use crate::select::{Ids, Sel, SelError, Topo, What, axis, list, pick};
 use crate::shape::face_frame;
@@ -96,6 +96,14 @@ fn remarks(cx: &Ctx, step: usize) -> impl Iterator<Item = Warn> { cx.remarks().i
 fn bodies<B>(v: &Val<B>) -> Res<&Arc<Vec<B>>> { if let Val::Body(b) = v { Ok(b) } else { Err(internal()) } }
 fn topology<B>(v: &Val<B>) -> Res<&Arc<Topo>> { if let Val::Topo(t) = v { Ok(t) } else { Err(internal()) } }
 fn internal() -> Fail { Fail::op("internal error: an operation got the wrong kind of input", "report this script as a bug") }
+fn own(v: &[Arc<Path>]) -> Vec<Path> { v.iter().map(|p| (**p).clone()).collect() }
+/// Hands a kernel shapes or lines in the way it takes them.
+fn drawn<B>(form: &Drawn, f: impl Fn(&Form<'_>) -> Res<Val<B>>) -> Res<Val<B>> {
+    match form {
+        Drawn::Shapes(v) => f(&Form::Shapes(&v.iter().map(|p| (**p).clone()).collect::<Vec<_>>())),
+        Drawn::Lines(v) => f(&Form::Lines(&own(v))),
+    }
+}
 fn one<B>(b: B) -> Val<B> { Val::Body(Arc::new(vec![b])) }
 
 pub fn run<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cancel: &Cancel) -> Outcome<K::Body> {
@@ -126,6 +134,8 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
         Op::Revolve { profile, origin, axis, angle } => one(k.revolve(cx, profile, *origin, *axis, *angle)?),
         Op::Sweep { profile, path } => one(k.sweep(cx, profile, path)?),
         Op::Loft { profiles, ruled } => one(k.loft(cx, &profiles.iter().map(|p| (**p).clone()).collect::<Vec<_>>(), *ruled)?),
+        Op::Led { form, way, guides, grow, twist, scale } => { let g = own(guides); drawn(form, |f| Ok(one(k.lead(cx, f, &crate::kernel::Lead { way, guides: &g, grow: *grow, twist: *twist, scale: *scale })?)))? }
+        Op::Spanned { form, guides, grow, middle, ring } => { let g = own(guides); drawn(form, |f| Ok(one(k.span(cx, &crate::kernel::Span { through: *f, guides: &g, grow: *grow, middle: middle.as_deref(), ring: *ring })?)))? }
         Op::Pull { line, dir } => one(k.pull(cx, line, *dir)?),
         Op::Spin { line, origin, axis, angle } => one(k.spin(cx, line, *origin, *axis, *angle)?),
         Op::Carry { line, way } => one(k.carry(cx, line, way)?),

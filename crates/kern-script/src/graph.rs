@@ -5,7 +5,7 @@
 //! in the script, so a cached body carries the same ids as a freshly built one.
 use crate::ast::Name;
 use crate::hash::Hasher;
-use crate::kernel::{BoolOp, Bow, Hold, Join, Law, MeshOp, Path, Profile, Seg2, Seg3};
+use crate::kernel::{BoolOp, Bow, Grow, Hold, Join, Law, MeshOp, Path, Profile, Seg2, Seg3};
 use crate::select::{Ids, Sel, What};
 use crate::value::{Feat, NodeId};
 use kern_form::Cage;
@@ -46,6 +46,14 @@ impl Lead {
     fn feed(&self, h: &mut Hasher) { match self { Lead::Edges(s) => { h.u64(1 + u64::from(s.is_some())); s.iter().for_each(|s| s.feed(h)); } Lead::Path(p) => { h.u64(3); feed_path(h, p); } } }
 }
 
+/// Shapes or lines, as they were drawn.
+#[derive(Clone, Debug)]
+pub enum Drawn { Shapes(Vec<Arc<Profile>>), Lines(Vec<Arc<Path>>) }
+
+impl Drawn {
+    fn feed(&self, h: &mut Hasher) { match self { Drawn::Shapes(v) => { h.u64(v.len() as u64); v.iter().for_each(|p| feed_profile(h, p)); } Drawn::Lines(v) => { h.u64(1000 + v.len() as u64); v.iter().for_each(|p| feed_path(h, p)); } } }
+}
+
 #[derive(Clone, Debug)]
 pub enum Op {
     Cuboid { frame: Frame, size: Vec3 },
@@ -57,6 +65,10 @@ pub enum Op {
     Revolve { profile: Arc<Profile>, origin: Vec3, axis: Vec3, angle: f64 },
     Sweep { profile: Arc<Profile>, path: Arc<Path> },
     Loft { profiles: Vec<Arc<Profile>>, ruled: bool },
+    /// One shape or line along a way: it follows lines, or is twisted by so many radians and grows to so many times its size.
+    Led { form: Drawn, way: Arc<Path>, guides: Vec<Arc<Path>>, grow: Grow, twist: f64, scale: f64 },
+    /// A skin through several that follows lines or a middle line, or closes into a ring.
+    Spanned { form: Drawn, guides: Vec<Arc<Path>>, grow: Grow, middle: Option<Arc<Path>>, ring: bool },
     /// Surfaces from lines, which have an area and no inside: pulled along `dir`, turned, carried along a way, and through several lines.
     Pull { line: Arc<Path>, dir: Vec3 },
     Spin { line: Arc<Path>, origin: Vec3, axis: Vec3, angle: f64 },
@@ -205,6 +217,8 @@ impl Op {
             Op::Revolve { profile, origin, axis, angle } => { h.u64(7).f64(*angle); feed3(h, *origin); feed3(h, *axis); feed_profile(h, profile); }
             Op::Sweep { profile, path } => { h.u64(8); feed_profile(h, profile); feed_path(h, path); }
             Op::Loft { profiles, ruled } => { h.u64(9).u64(u64::from(*ruled)).u64(profiles.len() as u64); profiles.iter().for_each(|p| feed_profile(h, p)); }
+            Op::Led { form, way, guides, grow, twist, scale } => { h.u64(140).u64(*grow as u64).f64(*twist).f64(*scale).u64(guides.len() as u64); feed_path(h, way); guides.iter().for_each(|p| feed_path(h, p)); form.feed(h); }
+            Op::Spanned { form, guides, grow, middle, ring } => { h.u64(141).u64(*grow as u64).u64(u64::from(*ring)).u64(guides.len() as u64).u64(u64::from(middle.is_some())); guides.iter().chain(middle).for_each(|p| feed_path(h, p)); form.feed(h); }
             Op::Pull { line, dir } => { h.u64(120); feed3(h, *dir); feed_path(h, line); }
             Op::Spin { line, origin, axis, angle } => { h.u64(121).f64(*angle); feed3(h, *origin); feed3(h, *axis); feed_path(h, line); }
             Op::Carry { line, way } => { h.u64(122); feed_path(h, line); feed_path(h, way); }
@@ -316,8 +330,8 @@ impl Op {
             Op::Torus { .. } => "torus",
             Op::Extrude { .. } | Op::Pull { .. } => "extrude",
             Op::Revolve { .. } | Op::Spin { .. } => "revolve",
-            Op::Sweep { .. } | Op::Carry { .. } => "sweep",
-            Op::Loft { .. } | Op::Stretch { .. } => "loft",
+            Op::Sweep { .. } | Op::Led { .. } | Op::Carry { .. } => "sweep",
+            Op::Loft { .. } | Op::Spanned { .. } | Op::Stretch { .. } => "loft",
             Op::Flat(_) | Op::Take(_) => "surface",
             Op::Form(_) => "form",
             Op::Fit { .. } => "match",

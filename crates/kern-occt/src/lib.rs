@@ -16,6 +16,7 @@ mod form;
 mod fit;
 mod flex;
 mod grow;
+mod guided;
 mod heal;
 mod join;
 mod make;
@@ -25,6 +26,7 @@ mod near;
 mod measure;
 mod meet;
 mod miss;
+mod mono;
 mod net;
 mod over;
 mod patch;
@@ -45,6 +47,7 @@ mod sweep;
 mod swell;
 mod tilt;
 mod tri;
+mod tube;
 mod worked;
 
 pub use ask::inside;
@@ -59,7 +62,7 @@ pub use swell::{Course, Stand, courses};
 
 use fail::Res;
 use kern_math::{Aabb3, Frame, Transform, Vec3};
-use kern_script::kernel::{BoolOp, By, Chamfer, Ctx, EdgeInfo, FaceInfo, Flex, Format, Join, Law, Mass, MeshOp, Part, Path, Profile, Rail, Seam, Strip};
+use kern_script::kernel::{BoolOp, By, Chamfer, Ctx, EdgeInfo, FaceInfo, Flex, Form, Format, Join, Law, Lead, Mass, MeshOp, Part, Path, Profile, Rail, Seam, Span, Strip};
 
 /// How many threads the kernel itself may use, in the whole program; 0 means every core. Threads of the language are apart
 /// from these: give [`kern_script::Options`] a pool of the same size.
@@ -92,6 +95,8 @@ impl kern_script::Kernel for Occt {
     fn spin(&self, cx: &Ctx, p: &Path, origin: Vec3, axis: Vec3, angle: f64) -> Res<Body> { skin::revolve(cx, p, origin, axis, angle) }
     fn carry(&self, cx: &Ctx, p: &Path, way: &Path) -> Res<Body> { fail::stoppable(cx, || skin::sweep(cx, p, way)) }
     fn stretch(&self, cx: &Ctx, p: &[Path], ruled: bool) -> Res<Body> { fail::stoppable(cx, || skin::loft(cx, p, ruled)) }
+    fn lead(&self, cx: &Ctx, form: &Form<'_>, by: &Lead<'_>) -> Res<Body> { fail::stoppable(cx, || guided::sweep(cx, form, by)) }
+    fn span(&self, cx: &Ctx, by: &Span<'_>) -> Res<Body> { fail::stoppable(cx, || guided::loft(cx, by)) }
     fn flat(&self, cx: &Ctx, p: &Profile) -> Res<Body> { skin::flat(cx, p) }
     fn take(&self, cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> { tri::plain(b)?; skin::take(cx, b, faces) }
     fn thicken(&self, cx: &Ctx, b: &Body, front: f64, back: f64) -> Res<Body> { tri::plain(b)?; fail::stoppable(cx, || skin::thicken(cx, b, front, back)) }
