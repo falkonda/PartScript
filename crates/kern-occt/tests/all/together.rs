@@ -154,3 +154,18 @@ fn a_rod_at_the_seam_of_a_disc_cuts_on_both_sides() {
         assert!((v("&") - shared).abs() < 1e-3 && (v("-") - (whole - shared)).abs() < 1e-3, "{d} {s} {along}");
     });
 }
+
+/// A rod whose side passes the pole of a ball by less than a thousandth of a millimetre cut nothing, without a word.
+#[test]
+fn a_rod_beside_the_pole_of_a_ball_goes_through() {
+    all(&[3.000001, 3.00001, 3.0001, 3.001, 3.01, 2.999, 2.99], |&y: &f64| {
+        let v = |what: &str| { let r = run(&format!("b=sphere(10){what}cylinder(d=6,h=40).at(0,{y},-20)")); assert!(r.ok(), "{y}: {r}"); r.bodies.last().unwrap().1.iter().map(|b| b.mass().unwrap().volume).sum::<f64>() };
+        let (rings, round) = (1000, 400);
+        let shared = (0..rings * round).map(|n| {
+            let (p, a) = (3.0 * ((f64::from(n / round) + 0.5) / f64::from(rings)).sqrt(), std::f64::consts::TAU * (f64::from(n % round) + 0.5) / f64::from(round));
+            2.0 * (100.0 - (p * a.cos()).powi(2) - (y + p * a.sin()).powi(2)).sqrt()
+        }).sum::<f64>() * std::f64::consts::PI * 9.0 / f64::from(rings * round);
+        let whole = 4000.0 / 3.0 * std::f64::consts::PI;
+        assert!((v("&") - shared).abs() < 2e-3 && (v("-") - (whole - shared)).abs() < 2e-3, "{y}: {} {shared} {}", v("&"), v("-"));
+    });
+}

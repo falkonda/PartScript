@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 11:26:50 +0000
+Subject: [PATCH] occt-inttools: a section beside the pole of a ball is laid
+ anew
+
+The angle of a ball turns by half a round within next to nothing there. The curve in its parameters
+was several units to hundreds of units off and the section was dropped, so a rod through a ball
+cut nothing. Its points are now found from their places, and the rounds are counted once they are close.
+---
+ .../tests/rod_beside_the_pole_of_a_ball.rs    | 41 ++++++++++++
+ crates/occt-inttools/src/exact_section.rs     | 64 ++++++++++++++++---
+ 2 files changed, 97 insertions(+), 8 deletions(-)
+ create mode 100644 crates/occt-bop/tests/rod_beside_the_pole_of_a_ball.rs
+
+diff --git a/crates/occt-bop/tests/rod_beside_the_pole_of_a_ball.rs b/crates/occt-bop/tests/rod_beside_the_pole_of_a_ball.rs
+new file mode 100644
+index 0000000..f29080d
+--- /dev/null
++++ b/crates/occt-bop/tests/rod_beside_the_pole_of_a_ball.rs
+@@ -0,0 +1,41 @@
++//! A rod through a ball, parallel to its axis, whose side passes the poles of the ball by a millionth to a hundredth of a unit.
++//! There the ball's angle turns by half a round within next to nothing.
++
++use occt_bop::{Common, Cut, Fuse};
++use occt_check::Analyzer;
++use occt_gp::{Ax2, Dir, Pnt};
++use occt_gprop::brep_gprop::volume_properties_full;
++use occt_prim::api::MakeOneAxis;
++use occt_topo::Shape;
++
++fn volume(s: &Shape) -> f64 {
++    volume_properties_full(s, 1e-10, false).unwrap().0.mass()
++}
++
++#[test]
++fn it_goes_through() {
++    let (big, r) = (10.0_f64, 3.0_f64);
++    let ball = MakeOneAxis::sphere_axes(Ax2::new(Pnt::new(0., 0., 0.), Dir::DZ, Dir::DX).unwrap(), big).solid().unwrap().clone().into_shape();
++    let whole = 4.0 / 3.0 * std::f64::consts::PI * big.powi(3);
++    for off in [1e-6, 1e-5, 1e-4, 1e-3, 1e-2, -1e-3, -1e-2] {
++        let y = r + off;
++        let rod = MakeOneAxis::cylinder_axes(Ax2::new(Pnt::new(0., y, -20.), Dir::DZ, Dir::DX).unwrap(), r, 40.).solid().unwrap().clone().into_shape();
++        // the ball's height over the rod's circle, in rings of the same area
++        let (rings, round) = (2000, 400);
++        let shared = (0..rings).flat_map(|i| (0..round).map(move |k| (i, k))).map(|(i, k)| {
++            let p = r * ((f64::from(i) + 0.5) / f64::from(rings)).sqrt();
++            let a = std::f64::consts::TAU * (f64::from(k) + 0.5) / f64::from(round);
++            2. * (big * big - (p * a.cos()).powi(2) - (y + p * a.sin()).powi(2)).sqrt()
++        }).sum::<f64>() * std::f64::consts::PI * r * r / f64::from(rings * round);
++        for (what, s, want) in [
++            ("common", Common::new(ball.clone(), rod.clone()).shape().clone(), shared),
++            ("cut", Cut::new(ball.clone(), rod.clone()).shape().clone(), whole - shared),
++            ("fuse", Fuse::new(ball.clone(), rod.clone()).shape().clone(), whole + volume(&rod) - shared),
++        ] {
++            let name = format!("{what}, past the pole by {off}");
++            assert!(Analyzer::new(&s, true).unwrap().is_valid(&s).unwrap(), "{name}: not valid");
++            let got = volume(&s);
++            assert!((got - want).abs() < 1e-6 * whole, "{name}: {got} instead of {want}");
++        }
++    }
++}
+diff --git a/crates/occt-inttools/src/exact_section.rs b/crates/occt-inttools/src/exact_section.rs
+index 6ee99ac..24a4cf6 100644
+--- a/crates/occt-inttools/src/exact_section.rs
++++ b/crates/occt-inttools/src/exact_section.rs
+@@ -10,11 +10,12 @@
+ //! some ten nodes do for a section the size of a part. What follows (the crossings of the edges,
+ //! the checks, the volume) costs by the knot, or by its square.
+ 
++use std::f64::consts::TAU;
+ use std::sync::Arc;
+ 
+ use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d};
+-use occt_geom::{BSplineCurve, Curve, GeomAdaptorSurface, GeomCurve, HCurve, Shape};
+-use occt_gp::{Pnt, Pnt2d, Vec3};
++use occt_geom::{BSplineCurve, Curve, GeomAdaptorSurface, GeomCurve, HCurve, Shape, SurfaceType};
++use occt_gp::{elslib, Pnt, Pnt2d, Vec3};
+ 
+ use crate::curve::Curve3d;
+ use crate::error::Result;
+@@ -72,6 +73,8 @@ struct Section<'a> {
+     pc: [&'a HCurve2d; 2],
+     /// How far the old curve may be from the true one.
+     reach: f64,
++    /// Whether its parameters say nothing.
++    astray: bool,
+ }
+ 
+ /// Where a point of the section is looked for, and which way it runs there.
+@@ -238,9 +241,15 @@ impl Section<'_> {
+         }
+         let on_a_break = matches!(along, Some(Along::Coordinate(..)));
+         let along = along.unwrap_or(Along::Plane(at.p, at.d.divided(speed)));
+-        let (p, uv) = self.solve(at.uv, along)?;
+-        if p.distance(&at.p) > at.reach {
+-            return None;
++        let near = |x: Uv4| self.solve(x, along).filter(|(p, _)| p.distance(&at.p) <= at.reach);
++        let (p, mut uv) = near(at.uv).or_else(|| near(self.beside_a_pole(at)?))?;
++        // Beside a pole it can also come to the right place by way of any number of rounds, or from behind the pole.
++        if let Some(read) = self.beside_a_pole(&Guess { p, ..*at }) {
++            for i in (0..2).filter(|i| self.hs[*i].get_type() == SurfaceType::Sphere) {
++                if (2 * i..2 * i + 2).any(|k| (uv[k] - read[k]).abs() > 1.0e-6) {
++                    uv[2 * i..2 * i + 2].copy_from_slice(&read[2 * i..2 * i + 2]);
++                }
++            }
+         }
+         let sides = self.local(&uv)?;
+         let dir = sides[0].normal.crossed(&sides[1].normal);
+@@ -259,6 +268,23 @@ impl Section<'_> {
+         Some(Node { at: row(&Vec3::from_xyz(p.xyz()), &uv), d: row(&dir, &duv), dd, on_a_break, touching: false })
+     }
+ 
++    /// The parameters of `at`, read on a ball from the place itself. Beside its pole the angle turns by half a round within next to
++    /// nothing, and a guess from the curve before says little there.
++    fn beside_a_pole(&self, at: &Guess) -> Option<Uv4> {
++        let mut uv = at.uv;
++        let mut any = false;
++        for i in 0..2 {
++            if self.hs[i].get_type() != SurfaceType::Sphere {
++                continue;
++            }
++            let (u, v) = elslib::parameters_sphere(&self.hs[i].sphere().ok()?, &at.p);
++            uv[2 * i] = u + TAU * ((at.uv[2 * i] - u) / TAU).round();
++            uv[2 * i + 1] = v;
++            any = true;
++        }
++        any.then_some(uv)
++    }
++
+     /// The section's second derivative at `uv`, with the surfaces' own taken `beside` it.
+     fn bend(&self, uv: &Uv4, sides: &[Local; 2], dir: &Vec3, duv: &Uv4, beside: f64) -> Option<Row> {
+         // On each surface S the second derivative is Su u'' + Sv v'' and a part known from the
+@@ -593,13 +619,15 @@ pub(crate) fn refined(
+     let Curve::BSpline(old) = curve.as_ref() else {
+         return Refined::Good;
+     };
+-    let mut section = Section { hs: [hs1, hs2], curve, pc: [pc1, pc2], reach: FARTHEST };
++    let mut section = Section { hs: [hs1, hs2], curve, pc: [pc1, pc2], reach: FARTHEST, astray: false };
+     let strays = section.strays(old);
+-    let misses = !smooth && ic.tolerance() > GOOD_ENOUGH;
++    let far_off = smooth && ic.tolerance() > 1.0e-5_f64.max(10.0 * strays);
++    let misses = far_off || !smooth && ic.tolerance() > GOOD_ENOUGH;
+     if !misses && strays <= GOOD_ENOUGH {
+         return Refined::Good;
+     }
+-    section.reach = (10.0 * ic.tolerance()).max(3.0 * strays);
++    section.astray = far_off;
++    section.reach = if far_off { (3.0 * strays).max(1.0e-3) } else { (10.0 * ic.tolerance()).max(3.0 * strays) };
+     lay(&section, old)
+         .and_then(|nodes| build(&nodes, old.first_parameter(), ic.tangential_tolerance()))
+         .map_or(Refined::Lost, Refined::Laid)
+@@ -651,6 +679,16 @@ fn lay(section: &Section, old: &BSplineCurve) -> Option<Vec<Node>> {
+     }
+     nodes.push(end);
+     let last = nodes.len() - 1;
++    if section.astray {
++        // no rounds are lost or won from one to the next
++        for i in (0..2).filter(|i| section.hs[*i].get_type() == SurfaceType::Sphere) {
++            for k in 1..=last {
++                let before = nodes[k - 1].at[3 + 2 * i];
++                let u = &mut nodes[k].at[3 + 2 * i];
++                *u -= TAU * ((*u - before) / TAU).round();
++            }
++        }
++    }
+     let mut range = [(f64::INFINITY, f64::NEG_INFINITY); 4];
+     for n in &nodes {
+         for (range, x) in range.iter_mut().zip(n.uv()) {
+@@ -701,6 +739,16 @@ fn lay(section: &Section, old: &BSplineCurve) -> Option<Vec<Node>> {
+     let mut open: Vec<Node> = all[1..].iter().rev().copied().collect();
+     while let Some(mut b) = open.last().copied() {
+         let mut a = *out.last()?;
++        if section.astray {
++            // Past a pole the way round shows only once the nodes are close.
++            for i in (0..2).filter(|i| section.hs[*i].get_type() == SurfaceType::Sphere) {
++                let rounds = TAU * ((b.at[3 + 2 * i] - a.at[3 + 2 * i]) / TAU).round();
++                if rounds != 0.0 {
++                    b.at[3 + 2 * i] -= rounds;
++                    open.iter_mut().for_each(|n| n.at[3 + 2 * i] -= rounds);
++                }
++            }
++        }
+         settle(&mut a, &mut b);
+         if good(&a, &b)? {
+             *out.last_mut()? = a;
