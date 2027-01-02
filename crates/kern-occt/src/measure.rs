@@ -622,7 +622,19 @@ impl Raw {
 pub struct Carried { pub from: Body, pub faces: Vec<Option<usize>>, pub edges: Vec<Option<usize>> }
 /// The same without the body, which must not be held on to: it would hold the one before it, and so on.
 pub struct Carry { raw: Arc<Raw>, faces: Vec<Option<usize>>, edges: Vec<Option<usize>>, /** How its two sides lie there is still right. */ bends: Vec<bool> }
-impl Carry { /** Faces and edges that were not there before. */ pub fn news(&self) -> [usize; 2] { [&self.faces, &self.edges].map(|v| v.iter().filter(|x| x.is_none()).count()) } }
+impl Carry {
+    /** Faces and edges that were not there before. */ pub fn news(&self) -> [usize; 2] { [&self.faces, &self.edges].map(|v| v.iter().filter(|x| x.is_none()).count()) }
+    /// With what another body tells of the faces and edges that are still missing. Both have to be measured from the same place.
+    pub fn and(mut self, o: Self) -> Self {
+        if self.raw.o != o.raw.o { return self; }
+        let (f, e) = (self.raw.faces.len(), self.raw.edges.len());
+        let all = |a: &[Arc<FaceRaw>], b: &[Arc<FaceRaw>]| a.iter().chain(b).cloned().collect();
+        self.raw = Arc::new(Raw { o: o.raw.o, faces: all(&self.raw.faces, &o.raw.faces), edges: self.raw.edges.iter().chain(&o.raw.edges).cloned().collect() });
+        for (a, b) in self.faces.iter_mut().zip(&o.faces) { *a = a.or(b.map(|i| i + f)); }
+        for (i, (a, b)) in self.edges.iter_mut().zip(&o.edges).enumerate() { if a.is_none() && let Some(b) = b { *a = Some(b + e); self.bends[i] = o.bends[i]; } }
+        self
+    }
+}
 
 impl Carried {
     pub fn of(self, body: &Parts) -> Option<Carry> {

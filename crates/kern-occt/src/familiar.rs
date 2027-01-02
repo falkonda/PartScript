@@ -113,10 +113,13 @@ fn find(new: &Body, old: &Body) -> Res<Option<Body>> {
     for (i, f) in p.faces.iter().enumerate() {
         if let Some(j) = faces[i] { all.push(q.faces[j].as_shape().clone()); continue; }
         let base = f.as_shape().oriented(Orientation::Forward);
+        let wires = children(&base).iter().map(|w| children(w).iter().map(|e| Ok((edge(e)?, e.clone()))).collect::<Res<Vec<_>>>()).collect::<Res<Vec<_>>>()?;
         let plane = matches!(fs[i].kind, SurfKind::Plane).then(|| gs.iter().position(|g| alike(&fs[i], g))).flatten();
+        // what was measured of it stays right, and it need not be built again
+        if plane.is_none() && wires.iter().flatten().all(|(n, e)| n.is_same(e)) { all.push(f.as_shape().clone()); continue; }
         let out = match plane { Some(j) => { moved.push(i); let (s, l) = bt::surface(&q.faces[j]); Builder.make_face_loc(s, &l, bt::tolerance_face(f)).into_shape() } None => base.empty_copied() };
-        for w in children(&base) {
-            let e = children(&w).iter().map(|e| Ok(Edge::from_shape_unchecked(edge(e)?))).collect::<Res<Vec<_>>>()?;
+        for w in wires {
+            let e: Vec<Edge> = w.into_iter().map(|e| Edge::from_shape_unchecked(e.0)).collect();
             Builder.add(&out, close(&e)?.as_shape()).because(WHAT)?;
         }
         all.push(out.oriented(f.as_shape().orientation()));
@@ -144,7 +147,7 @@ fn find(new: &Body, old: &Body) -> Res<Option<Body>> {
     let back: HashMap<usize, usize> = edges.iter().enumerate().filter_map(|(i, j)| j.map(|j| (q.edges[j].edge.as_shape().tshape_addr(), i))).chain(made.iter().filter_map(|(a, n)| p.edges.iter().position(|e| e.edge.as_shape().tshape_addr() == *a).map(|i| (n.tshape_addr(), i)))).collect();
     let Some(tags) = parts.edges.iter().map(|e| back.get(&e.edge.as_shape().tshape_addr()).map(|i| new.edge_tags[*i].clone())).collect::<Option<Vec<_>>>() else { return Ok(None) };
     let b = Body::new(shape, parts, new.face_tags.clone(), tags);
-    let carry = b.same_as(old).of(&b.parts);
+    let carry = match (b.same_as(old).of(&b.parts), b.same_as(new).of(&b.parts)) { (Some(c), Some(n)) => Some(c.and(n)), (c, _) => c };
     let b = b.carrying(carry);
     let (x, y) = (new.mass()?, b.mass()?);
     if (x.volume - y.volume).abs() > 1e-9 * x.volume.abs() || (x.area - y.area).abs() > 1e-9 * x.area { note("familiar", &(x, y)); return Ok(None); }
