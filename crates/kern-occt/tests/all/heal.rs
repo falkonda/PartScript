@@ -215,3 +215,15 @@ fn a_boss_goes_level_with_its_neighbour() {
         near(volume(&v2.unwrap_or_else(|e| panic!("{more}: {e:?}"))[0]), 48000.0 + 1400.0 + v, 1e-9, more);
     }
 }
+
+/// The tip of a drilled hole whose axis lies in a side of the part is two faces. One of them alone grew back out of the other, and nothing
+/// had happened, or there was no end to it.
+#[test]
+fn a_tip_in_two_halves_goes_as_one() {
+    let r = run("b=box(20,20,20)\np=poly([0,0],[2.5,0],[2.5,-5],[0,-7]).revolve(360)\nb-=p.rotate(Z,270).at(0,10,20)\nb.remove(near(0.5,9.5,13.1))");
+    assert!(r.ok(), "{r}");
+    let v: f64 = r.bodies.iter().find(|b| b.0 == "b").unwrap().1.iter().map(|b| b.mass().unwrap().volume).sum();
+    // half a hole all the way through
+    let should = 8000.0 - std::f64::consts::PI * 2.5 * 2.5 / 2.0 * 20.0;
+    assert!((v - should).abs() < 1e-3, "{v} and not {should}");
+}

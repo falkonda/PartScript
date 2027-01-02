@@ -292,7 +292,7 @@ pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<B
         if k[0] < 0.98 { note("fillet", &format!("folds over itself from {} on", crate::fail::short(k[0] * top))); return Err(small(&Spare::new(), k)?); }
     }
     let dead = Dead::default();
-    if !smooth && crate::over::overruns(b, &cuts) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &dead, &|_, e| !crate::over::overruns(b, &some(e)))? { return Ok(b); }
+    if !smooth && crate::over::overruns(b, &cuts) && let Some(b) = past(cx, b, true, &cuts, &run, grows, &port, &dead, &|_, e| !crate::over::overruns(b, &some(e)))? { return Ok(b); }
     let (first, mut spare) = Spare::after(|| if dies(&dead, &run) { Err(String::new()) } else { here(&run, 1.0, grows) });
     if let Ok(n) = first {
         // no part of a round is flat: such a face only closes a hole that the port was left with
@@ -300,13 +300,16 @@ pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<B
         if !smooth && bad(&n, &run) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &dead, &|n, e| !bad(n, e))? { return Ok(b); }
         return told(n);
     }
-    if run.len() > v.len() {
+    let further = run.len() > v.len();
+    if further {
+        // Edges that the port cannot do together may go one after the other.
+        if let Some(b) = past(cx, b, !smooth, &cuts, &run, grows, &port, &dead, &|_, _| true)? { return told(b); }
         // Where the edges that go on from them cannot be rounded, the chosen ones alone.
         let (second, s) = Spare::after(|| if dies(&dead, &v) { Err(String::new()) } else { here(&v, 1.0, grows) });
-        if let Ok(b) = second { return told(b); }
+        if let Ok(b) = second { shorter(cx, ROUND.done); return told(b); }
         spare = s;
     }
-    if let Some(b) = past(cx, b, !smooth, &cuts, &v, grows, &port, &dead, &|_, _| true)? { return told(b); }
+    if let Some(b) = past(cx, b, !smooth, &some(&v), &v, grows, &port, &dead, &|_, _| true)? { if further { shorter(cx, ROUND.done); } return told(b); }
     Err(small(&spare, if cx.brief { [1.3, 1.0] } else { fitting(b, v.iter().copied(), r) })?)
 }
 
@@ -391,6 +394,9 @@ impl Steps<'_> {
 type Dead = RefCell<Option<Vec<usize>>>;
 fn dies(dead: &Dead, e: &[usize]) -> bool { dead.borrow().as_ref().is_some_and(|d| d.iter().all(|i| e.contains(i))) }
 
+/// Says that only the chosen edges were done, and not those that go on smoothly from them.
+fn shorter(cx: &Ctx, done: &str) { cx.remark(format!("only the chosen edges were {done}: those that go on smoothly from them do not take this size"), "use a smaller size, or choose the other edges in a step of their own"); }
+
 /// Strips that run over the end of a wall, which the port cannot build. `all` are the edges with those that go on smoothly from the
 /// chosen ones `v`. Groups of edges that the port can do are left to it, and without `own` there is nothing else.
 fn past(cx: &Ctx, b: &Body, own: bool, all: &[(usize, Cut)], v: &[usize], grows: Grows, port: Port, dead: &Dead, fine: &dyn Fn(&Body, &[usize]) -> bool) -> Res<Option<Body>> {
@@ -403,6 +409,7 @@ fn past(cx: &Ctx, b: &Body, own: bool, all: &[(usize, Cut)], v: &[usize], grows:
     let mut never = dead.borrow().clone();
     for way in ways {
         stop()?;
+        let given = |n: Body| { if way.len() < all.len() { shorter(cx, if matches!(way[0].1, Cut::Round(_)) { ROUND.done } else { CHAMFER.done }); } Ok(Some(n)) };
         // edges that touch stay together
         let ends = way.iter().map(|e| Ok(top_exp::vertices(b.edge(e.0)?, false))).collect::<Res<Vec<_>>>()?;
         let touch = |i: usize, j: usize| [&ends[i].0, &ends[i].1].iter().any(|p| [&ends[j].0, &ends[j].1].iter().any(|q| p.as_shape().is_same(q.as_shape())));
@@ -423,11 +430,11 @@ fn past(cx: &Ctx, b: &Body, own: bool, all: &[(usize, Cut)], v: &[usize], grows:
                 if gave_up { dead.replace(never.clone()); }
                 continue;
             }
-            if s.hard.is_empty() { return Ok(Some(on)); }
+            if s.hard.is_empty() { return given(on); }
             let hard: Vec<(usize, Cut)> = s.hard.iter().flat_map(|g| &groups[*g].1).filter_map(|i| way.iter().find(|e| e.0 == *i)).copied().collect();
-            if hard.len() < way.len() && let Ok(n) = tried(&on, &hard) && kept(&on, &n, cx.feature)? { return Ok(Some(n)); }
+            if hard.len() < way.len() && let Ok(n) = tried(&on, &hard) && kept(&on, &n, cx.feature)? { return given(n); }
         }
-        if let Ok(n) = tried(b, &way) { return Ok(Some(n)); }
+        if let Ok(n) = tried(b, &way) { return given(n); }
     }
     Ok(None)
 }
@@ -522,19 +529,21 @@ pub fn chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)]) -> Res<Body> {
     let here = |e: &[usize], k: f64, grows: Grows| eased(cx, b, &e.iter().map(|i| (*i, *i)).collect::<Vec<_>>(), k, grows, &port);
     let run: Vec<usize> = edges.iter().map(|e| e.0).collect();
     let dead = Dead::default();
-    if crate::over::turning(b, &cuts) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &dead, &|_, e| !crate::over::turning(b, &some(e)))? { return Ok(b); }
+    if crate::over::turning(b, &cuts) && let Some(b) = past(cx, b, true, &cuts, &run, grows, &port, &dead, &|_, e| !crate::over::turning(b, &some(e)))? { return Ok(b); }
     let (first, mut spare) = Spare::after(|| if dies(&dead, &run) { Err(String::new()) } else { here(&run, 1.0, grows) });
     if let Ok(n) = first {
-        let bad = |n: &Body, e: &[usize]| crate::over::strays(b, n, &some(e), cx.feature);
-        if bad(&n, &run) && let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &dead, &|n, e| !bad(n, e))? { return Ok(b); }
+        let bad = |n: &Body, e: &[usize]| crate::over::strays(b, n, &some(e), cx.feature) || crate::over::squared(b, n, &some(e), cx.feature);
+        if bad(&n, &run) && let Some(b) = past(cx, b, true, &cuts, if crate::over::strays(b, &n, &cuts, cx.feature) { &v } else { &run }, grows, &port, &dead, &|n, e| !bad(n, e))? { return Ok(b); }
         return Ok(n);
     }
-    if edges.len() > v.len() {
+    let further = run.len() > v.len();
+    if further {
+        if let Some(b) = past(cx, b, true, &cuts, &run, grows, &port, &dead, &|_, _| true)? { return Ok(b); }
         let (second, s) = Spare::after(|| if dies(&dead, &v) { Err(String::new()) } else { here(&v, 1.0, grows) });
-        if let Ok(b) = second { return Ok(b); }
+        if let Ok(b) = second { shorter(cx, CHAMFER.done); return Ok(b); }
         spare = s;
     }
-    if let Some(b) = past(cx, b, true, &cuts, &v, grows, &port, &dead, &|_, _| true)? { return Ok(b); }
+    if let Some(b) = past(cx, b, true, &some(&v), &v, grows, &port, &dead, &|_, _| true)? { if further { shorter(cx, CHAMFER.done); } return Ok(b); }
     let top = edges.iter().map(|e| e.1.d1.max(e.1.d2)).fold(0.0, f64::max);
     Err(no_fit(cx, b, &v, top, &spare, &CHAMFER, WIDE, |k| here(&run, k, grows).is_ok(), |i| here(&[i], 0.1, Grows::Unsure).is_ok())?)
 }
@@ -635,9 +644,27 @@ pub fn draft(cx: &Ctx, b: &Body, faces: &[usize], neutral: &Frame, angle: f64) -
 pub fn remove(cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> {
     if b.sheet { return crate::skin::take(cx, b, &(0..b.parts.faces.len()).filter(|i| !faces.contains(i)).collect::<Vec<_>>()); }
     let what = "the faces around cannot close the gap";
-    let v = guard(what, || crate::heal::heal(cx, b, faces, &[], None))?;
     let size = b.bounds()?.size().norm();
-    v.into_iter().map(|n| sound(b, n, Grows::Unsure, 10.0 * size).map_err(|e| { note("remove", &e); KernelError::failed(what) })).collect()
+    let without = |faces: &[usize]| -> Res<Vec<Body>> {
+        let v = guard(what, || crate::heal::heal(cx, b, faces, &[], None))?;
+        v.into_iter().map(|n| sound(b, n, Grows::Unsure, 10.0 * size).map_err(|e| { note("remove", &e); KernelError::failed(what) })).collect()
+    };
+    // Half of a tip that is two faces grows back out of its other half, or finds no end. Who picks one of them means both.
+    let volume = b.mass()?.volume;
+    let first = match without(faces) {
+        Ok(v) if v.len() != 1 || v[0].parts.faces.len() != b.parts.faces.len() || (v[0].mass()?.volume - volume).abs() > 1e-9 * volume.abs() => return Ok(v),
+        Ok(_) => KernelError::failed("the faces around close the gap just as it was"),
+        Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
+        Err(e) => e,
+    };
+    let surf = b.parts.faces.iter().map(crate::geom::Surf::of).collect::<Res<Vec<_>>>()?;
+    let (mut all, mut k) = (faces.to_vec(), 0);
+    while let Some(f) = all.get(k).copied() {
+        for e in b.edges()? { if e.faces.contains(&f) { for g in &e.faces { if !all.contains(g) && surf[*g].same(&surf[f]) { all.push(*g); } } } }
+        k += 1;
+    }
+    if all.len() == faces.len() { return Err(first); }
+    without(&all).map_err(|n| if n.kind == ErrorKind::Cancelled { n } else { first })
 }
 
 /// The body with other surfaces in the place of some faces.
