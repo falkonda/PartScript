@@ -56,6 +56,13 @@ fn full_rounds() {
     let n = good(Occt.roll(&cx(), &b, &[], &[], Ball::Over(&[over])), "a round rib");
     smooth(&n, 2, "a round rib");
 
+    // a hole through the round stays, and what stands on the face is not lost in silence
+    let b = the("b=box(60,8,20)\nb.hole(3)");
+    let n = good(Occt.roll(&cx(), &b, &[], &[], Ball::Over(&[face(&b, top)])), "with a hole");
+    assert_eq!(Occt.faces(&n).unwrap().iter().filter(|f| matches!(f.kind, FaceKind::Cylinder { r, .. } if (r - 1.5).abs() < 1e-9)).count(), 1);
+    let b = the("b=box(60,8,20)+cylinder(2,30)");
+    let e = Occt.roll(&cx(), &b, &[], &[], Ball::Over(&[face(&b, |f| top(f) && (f.mid.z - 20.0).abs() < 1e-6)])).err().map(|e| (e.message, e.hint));
+    println!("{e:?}");
     // on a plate, and up to a wall
     let b = the("b=box(60,40,5)+box(50,6,15).at(z=5)+box(5,40,40).at(x=-27.5)");
     let n = good(Occt.roll(&cx(), &b, &[], &[], Ball::Over(&[face(&b, |f| looks(f, Vec3::Z) && (f.mid.z - 20.0).abs() < 1e-6)])), "a rib at a wall");

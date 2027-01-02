@@ -116,7 +116,7 @@ impl Way {
 /// The surface that a ball leaves, and where on it the faces are touched. `along_u`: it goes on with the first parameter.
 struct Tube { kind: SurfKind, at: Axes, raw: HSurface, along_u: bool, arc: [f64; 2], touch: [f64; 2], r: f64, cuts: bool, faces: [usize; 2], /// From where to where it has both its faces beside it.
     span: [f64; 2], /// With this face as the one that is covered.
-    over: Option<usize>, /// Where across it that one is touched, if an edge has to lie there: round faces that only touch are not seen to meet.
+    over: Option<usize>, /// Where across it that one is touched.
     rib: Option<f64> }
 
 impl Tube {
@@ -177,13 +177,14 @@ fn cone(s: [&Skin; 3], faces: [usize; 2], over: usize) -> Option<Tube> {
     let (arc, touch) = if c < b { ([0.0, b], [0.0, b]) } else { ([b, TAU], [TAU, b]) };
     let r = h * sin / cos;
     let kind = SurfKind::Cone { r, sin, cos };
-    Some(Tube { raw: elementary(kind, &at).ok()?, kind, at, along_u: false, arc, touch, r, cuts, faces, span: [0.0; 2], over: Some(over), rib: None })
+    Some(Tube { raw: elementary(kind, &at).ok()?, kind, at, along_u: false, arc, touch, r, cuts, faces, span: [0.0; 2], over: Some(over), rib: Some(c) })
 }
 
 /// The stretches where both faces are really touched, each as a tube of its own.
 fn spans(b: &Body, t: Tube, skins: &[Skin]) -> Vec<Tube> {
     let [f, g] = t.faces.map(|i| &skins[i]);
-    let on = |s: f64| [(f, 0), (g, 1)].iter().all(|(k, i)| { let p = t.at(s, t.touch[*i]); let w = k.foot(p); k.surf.d0(w.x, w.y).dist(p) < 1e-6 && k.holds_by(w, 1e-7, &mut occt_classify::brep_class::FaceClassifier::new()) });
+    let over = t.over.zip(t.rib).map(|(c, a)| (&skins[c], a));
+    let on = |s: f64| [(f, t.touch[0]), (g, t.touch[1])].into_iter().chain(over).all(|(k, a)| { let p = t.at(s, a); let w = k.foot(p); k.surf.d0(w.x, w.y).dist(p) < 1e-6 && k.holds_by(w, 1e-7, &mut occt_classify::brep_class::FaceClassifier::new()) });
     let corners: Vec<f64> = t.faces.iter().filter_map(|i| b.face(*i).ok()).flat_map(|f| crate::body::all(f.as_shape(), occt_topo::ShapeEnum::Vertex)).map(|v| t.along(crate::geom::at(&occt_topo::brep::tool::pnt(&occt_topo::Vertex::from_shape_unchecked(v))))).collect();
     let Some((lo, hi)) = (if t.along_u { Some((-PI, PI)) } else { corners.iter().copied().fold(None, |a: Option<(f64, f64)>, s| Some(a.map_or((s, s), |a| (a.0.min(s), a.1.max(s))))) }) else { return vec![] };
     let n = 180;
@@ -210,7 +211,7 @@ fn spans(b: &Body, t: Tube, skins: &[Skin]) -> Vec<Tube> {
 }
 
 /// The face of a strip. Ends where no other one goes on reach further.
-fn strip(t: &Tube, open: [bool; 2], arc: [f64; 2]) -> Res<Strip> {
+fn strip(t: &Tube, open: [bool; 2]) -> Res<Strip> {
     let [mut a, mut b] = t.span;
     let whole = t.along_u && b - a > TAU - 1e-7;
     if whole { (a, b) = (0.0, TAU); } else {
@@ -218,7 +219,7 @@ fn strip(t: &Tube, open: [bool; 2], arc: [f64; 2]) -> Res<Strip> {
         if open[0] { a -= more; if let SurfKind::Cone { r, sin, .. } = t.kind { a = a.max(-0.999 * r / sin).min(t.span[0]); } }
         if open[1] { b += more; }
     }
-    let (p, q) = (t.uv(a, arc[0]), t.uv(b, arc[1]));
+    let (p, q) = (t.uv(a, t.arc[0]), t.uv(b, t.arc[1]));
     let face = MakeFace::surface_bounds(&t.raw, p.x, q.x, p.y, q.y, 1e-7).ok().and_then(|f| f.face_result().ok().cloned()).because("the round has no surface")?;
     let face = if t.cuts { face } else { occt_topo::Face::from_shape_unchecked(face.as_shape().reversed()) };
     let (at, along_u, cos, span) = (t.at, t.along_u, if let SurfKind::Cone { cos, .. } = t.kind { cos } else { 1.0 }, t.span);
@@ -294,7 +295,6 @@ fn tubes(b: &Body, skins: &[Skin], a: &[usize], z: &[usize], size: Size<'_>) -> 
                             if f == g { dirs[1] = Vec2::new(0.0, via.y); }
                             let Some(mut t) = tube(&w, m, t, dirs, if f == g { None } else { Some(via) }, [*f, *g], Some(c)) else { continue };
                             if f == g { t.touch[1] = t.touch[0]; if t.arc[0] > PI { t.arc = t.arc.map(|a| a - TAU); } if t.arc[1] > FRAC_PI_2 + 1e-9 { continue; } }
-                            if matches!(skins[c].surf.kind, SurfKind::Plane) { t.rib = None; }
                             found.push(t);
                             break;
                         }
@@ -376,7 +376,7 @@ pub fn span(cx: &Ctx, b: &Body, a: &[usize], z: &[usize], size: Size<'_>) -> Res
         let v: Vec<Tube> = { let (x, y) = t.into_iter().partition(|t| t.cuts == cuts); t = y; x };
         if v.is_empty() { continue; }
         let open = |i: usize, k: usize| !v.iter().enumerate().any(|(j, o)| j != i && (0..2).any(|l| { let (p, q) = (v[i].ends(k), o.ends(l)); p[0].dist(q[0]) < SNAP && p[1].dist(q[1]) < SNAP || p[0].dist(q[1]) < SNAP && p[1].dist(q[0]) < SNAP }));
-        let s: Vec<Strip> = v.iter().enumerate().flat_map(|(i, t)| { let o = [open(i, 0), open(i, 1)]; match t.rib { Some(m) => vec![strip(t, o, [t.arc[0], m]), strip(t, o, [m, t.arc[1]])], None => vec![strip(t, o, t.arc)] } }).collect|(i, t)| strip(t, [open(i, 0), open(i, 1)])).collect::<Res<_>>()?;
+        let s: Vec<Strip> = v.iter().enumerate().map(|(i, t)| strip(t, [open(i, 0), open(i, 1)])).collect::<Res<_>>()?;
         note("span", &v.iter().map(|t| (t.kind, t.cuts, t.faces, t.span, t.arc, t.over)).collect::<Vec<_>>());
         let used: Vec<usize> = v.iter().flat_map(|t| t.faces).collect();
         let more = if over.is_empty() { beside(b, &used)? } else { vec![] };
