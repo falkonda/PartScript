@@ -222,7 +222,7 @@ fn aligned(t: &mut [Track]) -> Res<()> {
 }
 
 /// Where two lines cross: the parts of both walks, and how far they miss each other.
-fn crossing(a: &Track, b: &Track) -> (f64, f64, f64) {
+pub(crate) fn crossing(a: &Track, b: &Track) -> (f64, f64, f64) {
     const N: usize = 96;
     let line = |t: &Track| -> Vec<Vec3> { (0..=N).map(|i| t.d0(i as f64 / N as f64)).collect() };
     let (p, q) = (line(a), line(b));

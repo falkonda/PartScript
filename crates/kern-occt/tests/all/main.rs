@@ -7,6 +7,7 @@ mod draft;
 mod files;
 mod flat;
 mod free;
+mod guided;
 mod join;
 mod known;
 mod meet;

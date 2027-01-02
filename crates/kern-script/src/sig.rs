@@ -157,7 +157,7 @@ spline(*points:list) elem
 nurbs(*poles:list,degree:num=,knots:list=,weights:list=) elem
 ellipse_arc(center:list,a:list,b:list,end:list) elem
 helix(r:num,pitch:num,turns:num,grow:num=) path
-loft(*shapes:shape|path|list,ruled:bool=) body
+loft(*shapes:shape|path|list,ruled:bool=,guides:path|list=,grow:str=,middle:path=,ring:bool=) body
 sew(*bodies:body|list,gap:num=) body
 patch(*rims:body|pick|path|list,smooth:bool=,bulge:num=,join:str|list=,through:path|list=) body
 blend(*lines:body|pick|path|list,along:body|pick|path|list=,join:str|list=,strength:num|list=) body
@@ -210,7 +210,7 @@ body|shape|list.around(n:num,axis:list=,deg:num=,at:list=) list
 
 shape|path|list.extrude(h:num|list,center:bool=,twist:num=,at:list=) body
 shape|path|list.revolve(deg:num=,axis:list=,at:list=) body
-shape|list|path.sweep(path:path|list|shape) body
+shape|list|path.sweep(path:path|list|shape,guides:path|list=,grow:str=,twist:num=,scale:num=) body
 
 body|pick.hole(d:num|str,at:list=,depth:num=,on:sel=,cbore:list=,csink:list=,head:str=) body
 body|pick|shape|list.fillet(r:num,*sel:sel,smooth:bool=,to:num|list=,ease:bool=,chain:bool=) same

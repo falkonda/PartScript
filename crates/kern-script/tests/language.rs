@@ -540,3 +540,15 @@ fn table_reads_rows_of_numbers() {
     // The name is still free for a piece of furniture.
     assert!(run("table=box(9,9,1)\ntable.volume").ok());
 }
+
+#[test]
+fn a_way_can_be_led() {
+    // what only goes along stays the same step as before
+    assert_eq!(out("w=path([0,0,0],[0,0,60])\na=rect(4,4).sweep(w)\nb=rect(4,4).sweep(w,twist=0,scale=1,guides=[])\nprint(a.volume==b.volume)"), ["True"]);
+    for s in [
+        "rect(4,4).sweep(w,twist=90)", "rect(4,4).sweep(w,scale=0.5)", "rect(4,4).sweep(w,guides=g)", "rect(4,4).sweep(w,guides=[g],grow=\"toward\")",
+        "path([0,0],[2,0]).sweep(w,guides=g,grow=\"turn\")", "w.sweep(rect(4,4),twist=90)", "loft(rect(4,4),rect(6,4).at(0,0,60),guides=[g])",
+        "loft([rect(4,4),rect(6,4).at(0,0,60)],middle=w)", "loft(rect(4,4),rect(6,4).at(9,0,60),rect(5,5).at(30,0,20),ring=True)",
+        "loft(path([0,0],[2,0]),path([0,0,60],[3,0,60]),guides=g,grow=\"toward\")",
+    ] { assert_eq!(out(&format!("w=path([0,0,0],[0,0,60])\ng=path([2,0,0],[3,0,60])\na={s}\nprint(a.volume>=0)")), ["True"], "{s}"); }
+}

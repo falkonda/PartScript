@@ -84,6 +84,23 @@ impl Track {
         Ok(t)
     }
 
+    /// A line of curves that follow each other, with nothing beside them.
+    pub fn of(curves: Vec<Curve>) -> Res<Self> {
+        let mut rims: Vec<Rim> = vec![];
+        for c in curves {
+            let mut rim = Rim::new(c, None);
+            if let Some(last) = rims.last().map(|r| r.at(1.0)) { rim.rev = last.dist(rim.at(1.0)) < last.dist(rim.at(0.0)); }
+            rims.push(rim);
+        }
+        if rims.is_empty() { return Err(KernelError::failed("the line has no length")); }
+        let other = rims.iter().map(|_| None).collect();
+        let mut t = Self { rims, even: vec![], upto: vec![], ring: false, shift: 0.0, other, join: Join::Touch, full: 1.0 };
+        t.measure();
+        if !(t.len() > 1e-6) { return Err(KernelError::failed("the line has no length")); }
+        t.ring = t.rims[0].at(0.0).dist(t.rims[t.rims.len() - 1].at(1.0)) < GAP && t.len() > 4.0 * GAP;
+        Ok(t)
+    }
+
     fn measure(&mut self) {
         self.even = self.rims.iter().map(|r| r.c.even()).collect();
         self.upto = vec![0.0];

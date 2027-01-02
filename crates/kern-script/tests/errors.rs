@@ -163,6 +163,11 @@ const CASES: &[(&str, &[&str])] = &[
     ("a=box([0,0,0],[1,1,1],center=True)", &["1: box got two corners and `center` | write box([x,y,z],[x,y,z]) or box(w,d,h,center=True)"]),
     ("a=circle(9).sweep(circle(1))", &["1: sweep got two shapes and no path | shape.sweep(path([0,0,0],[0,0,50]))"]),
     ("a=loft(circle(3),path([0,0],[1,1]))", &["1: loft got shapes and paths | a surface goes through paths only: take s.outline() of a shape"]),
+    ("w=path([0,0,0],[0,0,50])\na=circle(9).sweep(w,guides=[circle(1)])", &["2: guides of sweep are paths, not a 2D shape | guides=[path([5,0,0],[9,0,30])]"]),
+    ("w=path([0,0,0],[0,0,50])\na=circle(9).sweep(w,grow=\"even\")", &["2: grow says what guide lines do, and there is none | add guides=path([5,0,0],[9,0,30])"]),
+    ("w=path([0,0,0],[0,0,50])\na=circle(9).sweep(w,guides=w,grow=\"up\")", &["2: there is no grow \"up\" | use \"even\", \"toward\" or \"turn\""]),
+    ("w=path([0,0,0],[0,0,50])\na=circle(9).sweep(w,guides=w,twist=9)", &["2: sweep got guides and a twist or scale | a guide line already says how the shape turns and grows: take one of the two"]),
+    ("a=loft(circle(3),circle(4).at(0,0,9),ring=True,ruled=True)", &["1: a loft with ruled=True has straight sides and follows no line | leave ruled out"]),
     // Names of one's own that hide a selector.
     ("def front(x): return x\nb=box(9,9,9)\nb.chamfer(1,front)", &["3: `front` is a function of this script and no longer the selector | give the function another name, such as `my_front`"]),
     ("top=5\nb=box(9,9,9)\nb.chamfer(1,top)", &["3: `top` is a variable of this script and no longer the selector | give the variable another name, such as `my_top`"]),
