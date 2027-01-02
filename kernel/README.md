@@ -54,6 +54,8 @@ repairs. On that revision [brep-conformance](https://github.com/springcraft-ai/b
 | `0051` | a speck of a section line, less than the tolerance, no longer takes all lines of its two faces along: a rod half in the flat end of a disc cut nothing |
 | `0052` | a section beside the pole of a ball is laid anew from its places: a rod through a ball, its side less than a thousandth of a millimetre beside the pole, cut nothing |
 | `0053` | bodies of other programs that came in damaged are read as they are meant: a face with the wrong side, a hole joined with the border by a line, a ball whose axis comes out within a face, a cone on several arcs, an edge across the beginning of a closed spline surface, a hollow or a second body in the same shell |
+| `0054` | the borders of a faulty face that cross each other however finely they are cut are given up soon: drawing a bend with a wrong axis never ended |
+| `0055` | section lines that cross where two surfaces touch (pipes of one size), and short pieces of them at the corners of faces, were lost: a wrong part without a word, or none. New: `occt-inttools/src/touch.rs` |
 
 `setup.sh` fetches the public revision into `.kernel` (about 30 MB), applies the patches in order and
 compares the result with `expected-tree`, the git tree that was tested. `[patch]` in `Cargo.toml`

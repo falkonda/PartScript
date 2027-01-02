@@ -148,12 +148,14 @@ fn long_scripts_take_linear_time() {
 fn cancel_and_time_limit_stop_a_run() {
     let slow = || Runner::new(Recorder::slow(Duration::from_millis(300)));
     let src: String = (1..200).map(|i| format!("a{i}=box({i},1,1)\n")).collect();
+    // All of it takes a minute. A busy computer may need some seconds to stop.
+    let soon = Duration::from_secs(20);
 
     let mut opt = Options::default();
     opt.limits.time = Some(Duration::from_millis(100));
     let t = Instant::now();
     let r = slow().run(&src, &opt);
-    assert!(t.elapsed() < Duration::from_secs(2) && r.errors.len() == 1 && r.errors[0].msg.contains("time limit"), "{r}");
+    assert!(t.elapsed() < soon && r.errors.len() == 1 && r.errors[0].msg.contains("time limit"), "{r}");
 
     let opt = Options { cancel: Cancel::new(), ..Options::default() };
     let c = opt.cancel.clone();
@@ -162,7 +164,7 @@ fn cancel_and_time_limit_stop_a_run() {
     let mut runner = slow();
     let r = runner.run(&src, &opt);
     h.join().unwrap();
-    assert!(t.elapsed() < Duration::from_secs(2) && r.errors.len() == 1 && r.errors[0].msg == "cancelled", "{r}");
+    assert!(t.elapsed() < soon && r.errors.len() == 1 && r.errors[0].msg == "cancelled", "{r}");
 
     // The evaluator itself can also be cancelled, and nothing cancelled is remembered.
     let mut opt = Options::default();

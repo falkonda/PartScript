@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 13:32:29 +0000
+Subject: [PATCH] occt-mesh: a border that crosses itself however finely it is
+ cut is given up soon
+
+Edges of a face that cross each other are cut three times finer, up to five times, to part them. Where the edges lie beside their surface
+that never helps: one of a bend with a wrong axis came to hundreds of thousands of points, and meshing it never ended. An edge that
+holds 4000 points, or comes to more than that in one leap, now stays as it was. Its face is reported as faulty, as before.
+---
+ .../occt-io/tests/files_of_other_programs.rs  | 29 +++++++++++++++++++
+ crates/occt-mesh/src/model_healer.rs          | 21 ++++++++++----
+ 2 files changed, 44 insertions(+), 6 deletions(-)
+
+diff --git a/crates/occt-io/tests/files_of_other_programs.rs b/crates/occt-io/tests/files_of_other_programs.rs
+index 15ae60c..65583ae 100644
+--- a/crates/occt-io/tests/files_of_other_programs.rs
++++ b/crates/occt-io/tests/files_of_other_programs.rs
+@@ -475,3 +475,32 @@ fn two_bodies_in_the_same_shell() {
+     assert!(sizes.len() == 2 && (sizes[0] - 485.0).abs() < 1e-6 && (sizes[1] - 1000.0).abs() < 1e-6, "{sizes:?}");
+     assert!(r.pieces.iter().all(|p| Analyzer::new(&p.shape, true).unwrap().is_valid_shape().unwrap()));
+ }
++
++/// A bend whose surface lies across its own borders, as a wrong number in a file makes it: drawing it is given up, and soon. Its
++/// borders cross each other however finely they are cut.
++#[test]
++fn a_bend_across_its_borders_is_given_up_soon() {
++    let (wide, r) = (8.0, 3.0);
++    let mut f = File::default();
++    let first = f.arc([wide, 0.0, 0.0], [0.0, -1.0, 0.0], r, [wide + r, 0.0, 0.0], [wide + r, 0.0, 0.0]);
++    let last = f.arc([0.0, wide, 0.0], [1.0, 0.0, 0.0], r, [0.0, wide + r, 0.0], [0.0, wide + r, 0.0]);
++    let at = f.axes([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
++    let torus = f.add(format!("TOROIDAL_SURFACE('',#{at},{wide:?},{r:?})"));
++    let loops = [f.round(&[(last, true)]), f.round(&[(first, false)])];
++    let mut l = vec![f.face(torus, &loops, true)];
++    for (o, z, x, way) in [([wide, 0.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0], (first, true)), ([0.0, wide, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], (last, false))] {
++        let (round, plane) = (f.round(&[way]), f.plane(o, z, x));
++        l.push(f.face(plane, &[round], true));
++    }
++    let file = f.body(&l);
++    let (tell, told) = std::sync::mpsc::channel();
++    std::thread::spawn(move || {
++        let read = occt_io::read_step(&file).unwrap();
++        let p = occt_mesh::Parameters { deflection: 0.02, angle: 0.3, ..Default::default() };
++        let m = occt_mesh::IncrementalMesh::with_parameters(&read.pieces[0].shape, p).into_result();
++        tell.send(m.faces.iter().flat_map(|f| &f.1).map(|t| t.nodes.len()).sum::<usize>()).unwrap();
++    });
++    let nodes = told.recv_timeout(std::time::Duration::from_secs(60)).expect("it is not drawn after a minute");
++    println!("{nodes} points");
++    assert!(nodes < 50_000, "{nodes} points");
++}
+diff --git a/crates/occt-mesh/src/model_healer.rs b/crates/occt-mesh/src/model_healer.rs
+index 2adb6e0..958b255 100644
+--- a/crates/occt-mesh/src/model_healer.rs
++++ b/crates/occt-mesh/src/model_healer.rs
+@@ -437,6 +437,11 @@ fn part_doubled_edges(model: &mut ModelData, params: &Parameters) {
+     }
+ }
+ 
++/// An edge with so many points is not cut finer to part it from others. Where that did not help yet the edge itself is wrong, such as
++/// one far beside its surface, and ten times as many points take a hundred times as long. One that would come to more in leaps stays
++/// as it was: a third of the deflection makes less than twice as many points of a sound edge. (Not in OCCT.)
++const ENOUGH: usize = 4000;
++
+ /// `BRepMesh_ModelHealer::performInternal`.
+ pub fn heal_model(model: &mut ModelData, params: &Parameters) -> bool {
+     let mut heal_params = params.clone();
+@@ -448,23 +453,27 @@ pub fn heal_model(model: &mut ModelData, params: &Parameters) -> bool {
+         *slot = process_face(model, fi, &heal_params);
+     }
+ 
++    let mut given_up = BTreeSet::new();
+     for _ in 0..5 {
+-        let mut edges_to_update = BTreeSet::new();
+-        for inter in &mut face_inters {
+-            if let Some(set) = inter.take() {
+-                edges_to_update.extend(set);
+-            }
+-        }
++        let edges_to_update: BTreeSet<usize> = face_inters.iter().flatten().flatten().copied().collect();
++        let edges_to_update: Vec<usize> = edges_to_update.into_iter().filter(|ei| model.edges[*ei].curve.len() <= ENOUGH && !given_up.contains(ei)).collect();
+         if edges_to_update.is_empty() {
+             break;
+         }
+         let mut faces_to_check = BTreeSet::new();
+         for &ei in &edges_to_update {
++            let was = model.edges[ei].clone();
+             amplify_edge(model, ei, &heal_params);
++            if model.edges[ei].curve.len() > ENOUGH.max(4 * was.curve.len()) {
++                model.edges[ei] = was;
++                given_up.insert(ei);
++                continue;
++            }
+             for pc in &model.edges[ei].pcurves {
+                 faces_to_check.insert(pc.face_idx);
+             }
+         }
++        // (a face all of whose edges stay as they are stays as it was found)
+         for fi in faces_to_check {
+             face_inters[fi] = process_face(model, fi, &heal_params);
+         }
