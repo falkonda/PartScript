@@ -197,8 +197,8 @@ fn one_way(cx: &Ctx, b: &Body, what: &str) -> Res<Body> {
     let s = shell(&b.parts.faces.iter().map(|f| f.as_shape().clone()).collect::<Vec<_>>(), what)?;
     let s = compound(all(&s, ShapeEnum::Face))?;
     let (p, f, e) = (Parts::of(&s), b.parts.face_index(), b.parts.edge_index());
-    let ft = p.faces.iter().map(|x| f.get(x.as_shape()).map(|i| b.face_tags[i].clone()).unwrap_or_else(|| vec![cx.feature])).collect();
-    let et = p.edges.iter().map(|x| e.get(x.edge.as_shape()).map(|i| b.edge_tags[i].clone()).unwrap_or_else(|| vec![cx.feature])).collect();
+    let ft = p.faces.iter().map(|x| f.get(x.as_shape()).map(|i| b.face_tags[i].clone()).unwrap_or_else(|| smallvec![cx.feature])).collect();
+    let et = p.edges.iter().map(|x| e.get(x.edge.as_shape()).map(|i| b.edge_tags[i].clone()).unwrap_or_else(|| smallvec![cx.feature])).collect();
     Ok(Body::new(s, p, ft, et))
 }
 
@@ -312,8 +312,8 @@ pub fn take(cx: &Ctx, b: &Body, faces: &[usize]) -> Res<Vec<Body>> {
         let (known, edges) = (b.parts.face_index(), b.parts.edge_index());
         sheets(v)?.into_iter().map(|s| {
             let p = Parts::of(&s);
-            let f = p.faces.iter().map(|f| known.get(f.as_shape()).map(|i| b.face_tags[i].clone()).unwrap_or_else(|| vec![cx.feature])).collect();
-            let e = p.edges.iter().map(|e| edges.get(e.edge.as_shape()).map(|i| b.edge_tags[i].clone()).unwrap_or_else(|| vec![cx.feature])).collect();
+            let f = p.faces.iter().map(|f| known.get(f.as_shape()).map(|i| b.face_tags[i].clone()).unwrap_or_else(|| smallvec![cx.feature])).collect();
+            let e = p.edges.iter().map(|e| edges.get(e.edge.as_shape()).map(|i| b.edge_tags[i].clone()).unwrap_or_else(|| smallvec![cx.feature])).collect();
             Ok(Body::new(s, p, f, e))
         }).collect()
     })

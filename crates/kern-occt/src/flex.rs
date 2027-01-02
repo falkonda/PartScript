@@ -456,7 +456,7 @@ pub fn flex(cx: &Ctx, b: &Body, f: &Flex) -> Res<Flexed> {
         return Ok(Flexed { body: tri::of(Arc::new(moved(m, &w, tol).0.moved(&back)), b.face_tags.first().cloned().unwrap_or_default())?, off: tol, exact: false, from: vec![(0, Zone::Within)] });
     }
     // its faces are called by where they come from while it is bent: three numbers for each
-    let named = |b: &Body, name: &dyn Fn(usize) -> u32| -> Body { Body::new(b.shape.clone(), Parts::of(&b.shape), (0..b.face_tags.len()).map(|i| vec![name(i)]).collect(), b.edge_tags.clone()) };
+    let named = |b: &Body, name: &dyn Fn(usize) -> u32| -> Body { Body::new(b.shape.clone(), Parts::of(&b.shape), (0..b.face_tags.len()).map(|i| smallvec![name(i)]).collect(), b.edge_tags.clone()) };
     let local = named(&local, &|i| 3 * i as u32);
     let z = local.bounds()?;
     let cuts: Vec<f64> = [0.0, f.len].into_iter().filter(|c| z.min.z < c - ON && z.max.z > c + ON).collect();

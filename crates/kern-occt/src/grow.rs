@@ -485,7 +485,7 @@ impl Net {
                     }
                 }
             }
-            self.e.push(E { a: v, b: u, curve: Some(Curve::new(c, None, 0.0, p.dist(q))), sort: Sort::Real, smooth: false, on, old: None, tags: vec![] });
+            self.e.push(E { a: v, b: u, curve: Some(Curve::new(c, None, 0.0, p.dist(q))), sort: Sort::Real, smooth: false, on, old: None, tags: smallvec![] });
         }
         Ok(())
     }
@@ -1169,7 +1169,7 @@ pub fn shell(cx: &Ctx, b: &Body, open: &[usize], t: f64) -> Res<Body> {
     let d: Vec<f64> = (0..b.parts.faces.len()).map(|i| if open.contains(&i) { 0.0 } else { -t }).collect();
     let m = Moved::new(b, &d, open).map_err(stopped)?;
     if let Some(p) = m.crowded(b)? { return Err(KernelError::failed(format!("the walls would meet near {}", say(p)))); }
-    let own = vec![cx.feature];
+    let own: Tags = smallvec![cx.feature];
     let mut faces: Vec<(Shape, Tags)> = vec![];
     for (i, f) in b.parts.faces.iter().enumerate() { if !open.contains(&i) { faces.push((f.as_shape().clone(), b.face_tags[i].clone())); } }
     for (i, f) in m.faces.iter().enumerate() { if let Some(f) = f && !open.contains(&i) { faces.push((f.oriented(if m.net.f[i].turned { Orientation::Forward } else { Orientation::Reversed }).into_shape(), own.clone())); } }

@@ -3,9 +3,10 @@
 //! faces of one body with only a hair of material between them, which a cut left by mistake.
 use crate::body::Body;
 use crate::fail::{guard, short};
+use crate::measure::Look;
 use crate::geom::{Curve, Surf, SurfKind};
 use kern_math::{Aabb3, Vec3};
-use kern_script::kernel::{FaceInfo, FaceKind};
+use kern_script::kernel::FaceKind;
 use std::cell::OnceCell;
 use std::collections::HashSet;
 
@@ -82,7 +83,7 @@ fn thinnest(out: &[Body], tools: &[&Body]) -> Option<(usize, f64)> {
     let cut: HashSet<u32> = tools.iter().flat_map(|t| t.face_tags.iter().flatten().copied()).collect();
     let mut least: Option<(usize, f64)> = None;
     for b in out.iter().filter(|b| !b.sheet && b.net.is_none()) {
-        let faces = b.faces().ok()?;
+        let faces = b.looks().ok()?;
         let all: OnceCell<Vec<Side>> = OnceCell::new();
         for (i, f) in faces.iter().enumerate().filter(|(i, _)| b.face_tags[*i].iter().any(|t| cut.contains(t))) {
             for (j, g) in faces.iter().enumerate().filter(|(_, g)| back_to_back(f, g) && f.bounds.inflate(HAIR).intersects(&g.bounds)) {
@@ -102,7 +103,7 @@ fn thinnest(out: &[Body], tools: &[&Body]) -> Option<(usize, f64)> {
 }
 
 /// Whether two faces of a body look away from each other and can be only a hair apart. A quick test.
-fn back_to_back(f: &FaceInfo, g: &FaceInfo) -> bool {
+fn back_to_back(f: &Look, g: &Look) -> bool {
     let turned = matches!((f.convex, g.convex), (Some(a), Some(b)) if a != b);
     match (f.kind, g.kind) {
         (FaceKind::Flat { normal: a }, FaceKind::Flat { normal: b }) => a.dot(b) < -1.0 + TILT * TILT && { let d = (g.mid - f.mid).dot(a); d < 0.0 && d > -2.0 * HAIR },

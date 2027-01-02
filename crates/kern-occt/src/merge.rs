@@ -527,7 +527,7 @@ impl Model {
         let v = profile::vertex(common.o + common.x * (major + minor));
         let k = self.edges.len();
         for c in [profile::circle(common.o, common.z, common.x, major + minor)?, common.meridian(0.0, 0.0, TAU)?.1] {
-            self.edges.push(E::new(profile::edge(c, &v, &v, 0.0, TAU)?, false, vec![]));
+            self.edges.push(E::new(profile::edge(c, &v, &v, 0.0, TAU)?, false, smallvec![]));
         }
         let half = |e: usize, turned: bool, a: Vec2, b: Vec2| Half { e, turned, from: v.clone(), to: v.clone(), leaves: Vec2::ZERO, arrives: Vec2::ZERO, trail: vec![a * TAU, b * TAU], curve: None };
         let p = |x: f64, y: f64| Vec2::new(x, y);
@@ -562,7 +562,7 @@ impl Model {
             let back = turn < 0.0;
             let ends = [Vec2::new(0.0, y), Vec2::new(TAU, y)];
             let e = self.edges.len();
-            self.edges.push(E::new(edge, false, vec![]));
+            self.edges.push(E::new(edge, false, smallvec![]));
             out.push(Half { e, turned: back, from: v.clone(), to: v, leaves: Vec2::ZERO, arrives: Vec2::ZERO, trail: if back { vec![ends[1], ends[0]] } else { ends.to_vec() }, curve: Some((c, 0.0, TAU)) });
         }
         Ok(out)
@@ -615,7 +615,7 @@ impl Model {
                     let (up, m) = common.meridian(u, v0, v1)?;
                     if up(0.0).dist(p) > 1e-6 || up((v1 - v0).abs()).dist(q) > 1e-6 { return give_up("the seam misses its ends"); }
                     let e = self.edges.len();
-                    self.edges.push(E::new(profile::edge(m, &a, &b, 0.0, (v1 - v0).abs())?, false, vec![]));
+                    self.edges.push(E::new(profile::edge(m, &a, &b, 0.0, (v1 - v0).abs())?, false, smallvec![]));
                     let half = |turned: bool| { let (from, to) = if turned { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) }; Half { e, turned, from, to, leaves: Vec2::ZERO, arrives: Vec2::ZERO, trail: if turned { vec![Vec2::new(u, v1), Vec2::new(u, v0)] } else { vec![Vec2::new(u + TAU, v0), Vec2::new(u + TAU, v1)] }, curve: None } };
                     let mut order = low;
                     order.push(half(false));
@@ -854,7 +854,7 @@ pub fn merge(b: Body) -> Body {
         if n.parts.open_edges() > if b.sheet { usize::MAX - 1 } else { b.parts.open_edges() } || (x.volume - y.volume).abs() > 1e-9 * x.area * size || (x.area - y.area).abs() > 1e-9 * x.area { note(WHAT, &(x, y, n.parts.open_edges())); return give_up("merging changed the shape"); }
         Ok(Some(n))
     });
-    match done { Ok(Some(n)) => n, Ok(None) => b, Err(e) => { note("merge", &e.message); b } }
+    match done { Ok(Some(n)) => n, Ok(None) => b, Err(e) => { note("merge", &e.message); b } }.settled()
 }
 
 /// Whether a round face is opened along a line that runs aslant around it.

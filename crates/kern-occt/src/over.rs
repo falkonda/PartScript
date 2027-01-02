@@ -507,8 +507,8 @@ pub fn turning(b: &Body, edges: &[(usize, Cut)]) -> bool { runs(b, edges).and_th
 
 /// Faces on the strips are new, all else belongs to the faces it lies on.
 fn tagged(cx: &Ctx, x: &Body, strips: &[&Surf]) -> Body {
-    let tags = x.parts.faces.iter().map(|f| if Surf::of(f).is_ok_and(|s| strips.iter().any(|t| s.same(t))) { vec![cx.feature] } else { vec![NOBODY] }).collect();
-    let lines = vec![vec![cx.feature]; x.parts.edges.len()];
+    let tags = x.parts.faces.iter().map(|f| if Surf::of(f).is_ok_and(|s| strips.iter().any(|t| s.same(t))) { smallvec![cx.feature] } else { smallvec![NOBODY] }).collect();
+    let lines = vec![smallvec![cx.feature]; x.parts.edges.len()];
     Body::new(x.shape.clone(), crate::body::Parts::of(&x.shape), tags, lines)
 }
 
@@ -771,7 +771,7 @@ pub fn over(cx: &Ctx, b: &Body, on: &Body, edges: &[(usize, Cut)]) -> Res<Body> 
         let [one] = &v[..] else { return no("the body falls apart") };
         now = one.clone();
     }
-    let own = |t: &Vec<u32>| { let t: Vec<u32> = t.iter().copied().filter(|t| *t != NOBODY).collect(); if t.is_empty() { vec![cx.feature] } else { t } };
+    let own = |t: &crate::body::Tags| { let t: crate::body::Tags = t.iter().copied().filter(|t| *t != NOBODY).collect(); if t.is_empty() { smallvec![cx.feature] } else { t } };
     let (f, e) = (now.face_tags.iter().map(own).collect(), now.edge_tags.iter().map(own).collect());
     Ok(Body::new(now.shape.clone(), crate::body::Parts::of(&now.shape), f, e))
 }

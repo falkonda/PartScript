@@ -274,6 +274,7 @@ dependencies = [
  "occt-sewing",
  "occt-topo",
  "rayon",
+ "smallvec",
 ]
 
 [[package]]

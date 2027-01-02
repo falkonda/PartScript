@@ -1,7 +1,9 @@
 //! Changes to one body: moving, rounding, hollowing, growing and tilting.
+use crate::again::{Key, again};
 use crate::aside::Aside;
 use crate::body::{Body, all};
 use crate::boolean::{History, trace};
+use crate::familiar::familiar;
 use crate::fail::{Explain, Res, guard, note};
 use crate::geom::{Surf, SurfKind, ovec};
 use crate::grow::{self, push::Pushed};
@@ -36,8 +38,8 @@ pub(crate) fn trsf(t: &Transform) -> Res<Trsf> {
 
 pub fn transform(b: &Body, t: &Transform, relabel: &[(u32, u32)]) -> Res<Body> {
     let what = "the body cannot be moved";
-    let new = |t: &Vec<u32>| -> Res<Vec<u32>> {
-        let mut v: Vec<u32> = vec![];
+    let new = |t: &crate::body::Tags| -> Res<crate::body::Tags> {
+        let mut v = crate::body::Tags::new();
         for f in t {
             if *f == crate::score::KEPT { v.push(*f); continue; }
             let i = relabel.binary_search_by_key(f, |r| r.0).ok().because("internal error: a feature has no new name")?;
@@ -79,8 +81,8 @@ fn one(s: &Shape, what: &str) -> Res<Shape> {
 #[derive(Clone, Copy, PartialEq)]
 enum Grows { Yes, No, Unsure }
 
-/// Closed, not inside out, inside the old box unless it may grow, and changed the right way.
-fn sound(old: &Body, new: Body, grows: Grows, margin: f64) -> Result<Body, String> {
+/// [`sound`] without the port's own check of all faces.
+fn closed(old: &Body, new: Body, grows: Grows, margin: f64) -> Result<Body, String> {
     let text = |e: KernelError| e.message;
     let (a, b) = (old.mass().map_err(text)?.volume, new.mass().map_err(text)?.volume);
     if new.parts.open_edges() > 0 { return Err(format!("{} open edges", new.parts.open_edges())); }
@@ -89,6 +91,13 @@ fn sound(old: &Body, new: Body, grows: Grows, margin: f64) -> Result<Body, Strin
     if grows == Grows::Yes && b < a + e || grows == Grows::No && b > a - e { return Err(format!("volume {a} became {b}")); }
     let (x, y) = (old.bounds().map_err(text)?.inflate(margin), new.bounds().map_err(text)?);
     if !(x.contains(y.min) && x.contains(y.max)) { return Err(format!("box {x:?} became {y:?}")); }
+    Ok(new)
+}
+
+/// Closed, not inside out, inside the old box unless it may grow, and changed the right way.
+fn sound(old: &Body, new: Body, grows: Grows, margin: f64) -> Result<Body, String> {
+    let text = |e: KernelError| e.message;
+    let new = closed(old, new, grows, margin)?;
     let (a, crossed) = crate::ask::analyzed(&new).map_err(text)?;
     if crossed || !a.is_valid_shape().map_err(|e| format!("{e:?}"))? { return Err(format!("the port's own check: {:?}", crate::ask::check(&new))); }
     Ok(merge(new))
@@ -252,8 +261,17 @@ fn fitting(b: &Body, v: impl Iterator<Item = usize>, r: impl Fn(usize) -> f64) -
     v.filter_map(|i| { let (r, m) = (r(i), crate::room::Room::of(b, i)?); Some([m.unfolded(1.3 * r) / r, m.standing(r) / r]) }).fold([1.3, 1.0], |a, b| [a[0].min(b[0]), a[1].min(b[1])])
 }
 
+fn chosen<T>(edges: &[(usize, T)]) -> Vec<usize> { edges.iter().map(|e| e.0).collect() }
+
 /// A round, or with `smooth` a blend that meets the faces without a jump in curvature.
 pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<Body> {
+    let on = |a: &Aside| edges.iter().map(|e| Some((a.edge(e.0)?, e.1))).collect::<Option<Vec<_>>>();
+    let some = quick(cx, b, if smooth { "smooth" } else { "round" }, &chosen(edges), |k, _| edges.iter().for_each(|e| { k.num(e.1); }), |cx, p, a| on(a).map(|e| rounded(cx, p, &e, smooth)).transpose())?;
+    if let Some(n) = some { return Ok(n); }
+    Ok(familiar(rounded(cx, b, edges, smooth)?, b))
+}
+
+fn rounded(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<Body> {
     firm(b)?;
     if let Some(found) = along_rounds(b, edges)? {
         // An earlier step has gone on around them, as around a block whose upright edges are round.
@@ -317,6 +335,13 @@ fn bevel(b: &Body, i: usize, c: &Chamfer) -> Res<Cut> { Ok(Cut::Bevel(if c.face.
 
 /// Rounds and chamfers that do not go on along smooth edges.
 pub fn alone(cx: &Ctx, b: &Body, edges: &[(usize, Strip)]) -> Res<Body> {
+    let on = |a: &Aside| edges.iter().map(|(e, s)| Some((a.edge(*e)?, match s { Strip::Round(r) => Strip::Round(*r), Strip::Bevel(c) => Strip::Bevel(a.bevel(c)?) }))).collect::<Option<Vec<_>>>();
+    let tell = |k: &mut Key, a: &Aside| edges.iter().for_each(|(_, s)| { match s { Strip::Round(r) => { k.num(*r).num(0.0); } Strip::Bevel(c) => a.tell(k, c) } });
+    if let Some(n) = quick(cx, b, "alone", &chosen(edges), tell, |cx, p, a| on(a).map(|e| by_itself(cx, p, &e)).transpose())? { return Ok(n); }
+    Ok(familiar(by_itself(cx, b, edges)?, b))
+}
+
+fn by_itself(cx: &Ctx, b: &Body, edges: &[(usize, Strip)]) -> Res<Body> {
     firm(b)?;
     let (v, grows) = corners(b, edges.iter().map(|e| e.0), "round")?;
     let chosen: Vec<(usize, Strip)> = edges.iter().filter(|e| v.contains(&e.0)).copied().collect();
@@ -340,6 +365,34 @@ fn patched(n: &Body, feature: u32) -> bool { n.parts.faces.iter().zip(&n.face_ta
 /// What the port makes of some edges. Each stands with its number in the body that was asked for and in the one here.
 type Port<'a> = &'a dyn Fn(&Body, &[(usize, usize)], f64, Grows) -> Result<Body, String>;
 
+/// A body with more faces than this is worth being made small first.
+const LARGE: usize = 48;
+
+/// Work on some edges of a large body, done on a small one: everything that these edges have nothing to do with is set aside, and put back
+/// afterwards. What comes out for the small one is kept, so that the same work on a body that was changed elsewhere costs next to nothing.
+/// `f` gets the small body and finds an edge or a face of the large one in it. None if it does not work so, whatever the reason.
+fn quick(cx: &Ctx, b: &Body, what: &str, edges: &[usize], tell: impl Fn(&mut Key, &Aside), f: impl FnOnce(&Ctx, &Body, &Aside) -> Res<Option<Body>>) -> Res<Option<Body>> {
+    if b.parts.faces.len() < LARGE || b.sheet || !b.tidy() { return Ok(None); }
+    let made = guard("aside", || {
+        // the edges that they go on along take part too
+        let all: Vec<usize> = edges.iter().copied().chain(onwards(b, edges)?.into_iter().map(|e| e.0)).collect();
+        let Some(a) = Aside::of(b, &all)?.filter(|a| a.plain.parts.faces.len() * 2 < b.parts.faces.len()) else { return Ok(None) };
+        let mut k = Key::new(what, cx.feature);
+        k.body(&a.plain).int(edges.len());
+        for e in edges { let Some(e) = a.edge(*e) else { return Ok(None) }; k.int(e); }
+        tell(&mut k, &a);
+        let own = Ctx::new(cx.feature, cx.cancel.clone()).briefly(true);
+        let got = again(k, |g: &Option<(Body, Vec<(String, String)>)>| g.as_ref().map_or(0, |g| g.0.parts.faces.len()), || Ok(f(&own, &a.plain, &a)?.map(|n| (familiar(n, &a.plain), own.remarks()))))?;
+        let Some((n, remarks)) = got else { return Ok(None) };
+        let (n, cut) = a.back(cx, &n, cx.feature)?;
+        // (the port's own check was there already for everything that is new)
+        let n = if cut { sound(b, n, Grows::Unsure, 1e-6) } else { closed(b, n, Grows::Unsure, 1e-6) }.map_err(KernelError::failed)?;
+        for (t, h) in remarks { cx.remark(t, h); }
+        Ok(Some(n))
+    });
+    match made { Err(e) if e.kind == ErrorKind::Cancelled => Err(e), Err(e) => { note("only near edges", &e.message); Ok(None) } r => r }
+}
+
 /// The port alone, or else with everything set aside that the edges have nothing to do with.
 fn eased(cx: &Ctx, b: &Body, e: &[(usize, usize)], k: f64, grows: Grows, port: Port) -> Result<Body, String> {
     port(b, e, k, grows).or_else(|why| {
@@ -348,7 +401,7 @@ fn eased(cx: &Ctx, b: &Body, e: &[(usize, usize)], k: f64, grows: Grows, port: P
             let Some(a) = Aside::of(b, &e.iter().map(|e| e.1).collect::<Vec<_>>())? else { return Ok(None) };
             let on = e.iter().map(|e| Some((e.0, a.edge(e.1)?))).collect::<Option<Vec<_>>>().because("aside")?;
             let n = port(&a.plain, &on, k, if a.turned { Grows::Unsure } else { grows }).map_err(KernelError::failed)?;
-            sound(b, a.back(cx, &n, cx.feature)?, grows, 1e-6).map(Some).map_err(KernelError::failed)
+            sound(b, a.back(cx, &n, cx.feature)?.0, grows, 1e-6).map(Some).map_err(KernelError::failed)
         }).unwrap_or_else(|e| { note("aside", &e.message); None }).ok_or(why)
     })
 }
@@ -479,6 +532,12 @@ fn try_law(cx: &Ctx, b: &Body, v: &[usize], law: &(dyn Fn(bool) -> Law + Sync), 
 
 /// Rounds whose radius changes along each smooth run of edges. The law may be another one where a run comes back to its start.
 pub fn swell(cx: &Ctx, b: &Body, edges: &[usize], law: &(dyn Fn(bool) -> Law + Sync)) -> Res<Body> {
+    let tell = |k: &mut Key, _: &Aside| for l in [law(false), law(true)] { k.int(l.smooth as usize).int(l.at.len()); l.at.iter().flatten().for_each(|x| { k.num(*x); }); };
+    if let Some(n) = quick(cx, b, "swell", edges, tell, |cx, p, a| edges.iter().map(|e| a.edge(*e)).collect::<Option<Vec<_>>>().map(|e| swelled(cx, p, &e, law)).transpose())? { return Ok(n); }
+    Ok(familiar(swelled(cx, b, edges, law)?, b))
+}
+
+fn swelled(cx: &Ctx, b: &Body, edges: &[usize], law: &(dyn Fn(bool) -> Law + Sync)) -> Res<Body> {
     firm(b)?;
     let (v, grows) = corners(b, edges.iter().copied(), "round")?;
     let (first, spare) = Spare::after(|| try_law(cx, b, &v, law, grows));
@@ -505,6 +564,13 @@ fn try_chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)], k: f64, grows: Gr
 }
 
 pub fn chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)]) -> Res<Body> {
+    let on = |a: &Aside| edges.iter().map(|(e, c)| Some((a.edge(*e)?, a.bevel(c)?))).collect::<Option<Vec<_>>>();
+    let some = quick(cx, b, "chamfer", &chosen(edges), |k, a| edges.iter().for_each(|(_, c)| a.tell(k, c)), |cx, p, a| on(a).map(|e| cut(cx, p, &e)).transpose())?;
+    if let Some(n) = some { return Ok(n); }
+    Ok(familiar(cut(cx, b, edges)?, b))
+}
+
+fn cut(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)]) -> Res<Body> {
     firm(b)?;
     if along_chamfers(b, edges)? {
         cx.remark("these edges are cut already, because chamfers go on along smooth edges", "leave this step out");

@@ -103,19 +103,23 @@ pub struct Lie {
 pub fn lies(b: &Body) -> Res<&[Lie]> {
     b.lies.get_or(|| guard("the faces cannot be told apart", || {
         if let Some((k, t)) = b.kin() {
-            return Ok(lies(k)?.iter().zip(&b.face_tags).map(|(l, from)| Lie { sits: l.sits.moved(t), hollow: l.hollow, rim: l.rim.iter().map(|p| t.point(*p)).collect(), from: from.clone() }).collect());
+            return Ok(lies(k)?.iter().zip(&b.face_tags).map(|(l, from)| Lie { sits: l.sits.moved(t), hollow: l.hollow, rim: l.rim.iter().map(|p| t.point(*p)).collect(), from: from.to_vec() }).collect());
         }
-        if let Some(m) = b.mesh() { return Ok(vec![Lie { sits: Sits::Other, hollow: false, rim: vec![m.at(m.t[0][0])], from: b.face_tags[0].clone() }]); }
-        let mut rims: Vec<Vec<Vec3>> = vec![vec![]; b.parts.faces.len()];
-        for e in &b.parts.edges {
-            let Some(c) = Curve::of(&e.edge) else { continue };
-            let mid = c.d0(0.5 * (c.a + c.b));
+        if let Some(m) = b.mesh() { return Ok(vec![Lie { sits: Sits::Other, hollow: false, rim: vec![m.at(m.t[0][0])], from: b.face_tags[0].to_vec() }]); }
+        let mut many = vec![0; b.parts.faces.len()];
+        for s in b.parts.edges.iter().flat_map(|e| &e.sides) { many[s.face] += 1; }
+        let mut rims: Vec<Vec<Vec3>> = many.into_iter().map(Vec::with_capacity).collect();
+        for (i, e) in b.parts.edges.iter().enumerate() {
+            let Some(mid) = b.parts.mid(i) else { continue };
             for s in &e.sides { rims[s.face].push(mid); }
         }
-        b.parts.faces.iter().zip(rims).zip(&b.face_tags).map(|((f, rim), from)| {
+        b.parts.faces.iter().zip(rims).zip(&b.face_tags).zip(&b.parts.rows).map(|(((f, rim), from), row)| {
+            if let Some((sits, hollow)) = row.sits.get().copied() { return Ok(Lie { sits, hollow, rim, from: from.to_vec() }); }
             let s = Surf::of(f)?;
             let (sits, hollow) = sits(&s, f.orientation() == occt_topo::Orientation::Reversed, rim.first().copied().unwrap_or(s.at.o));
-            Ok(Lie { sits, hollow, rim, from: from.clone() })
+            // (how some others lie is told by the first of their edges, and that may be another one in the next body)
+            if !matches!(s.kind, SurfKind::Other) { let _ = row.sits.set((sits, hollow)); }
+            Ok(Lie { sits, hollow, rim, from: from.to_vec() })
         }).collect()
     })).as_deref().map_err(Clone::clone)
 }
@@ -306,7 +310,7 @@ pub fn apart(a: &Body, b: &Body) -> Option<Transform> {
 /// The faces of a shown body where `b` has them, which stands `t` from it.
 pub fn moved(faces: &[ShownFace], b: &Body, t: &Transform) -> Vec<ShownFace> {
     faces.iter().zip(&b.face_tags).map(|(f, from)| ShownFace {
-        sits: f.sits.moved(t), spot: t.point(f.spot), out: t.direction(f.out), hollow: f.hollow, from: from.clone(),
+        sits: f.sits.moved(t), spot: t.point(f.spot), out: t.direction(f.out), hollow: f.hollow, from: from.to_vec(),
     }).collect()
 }
 
