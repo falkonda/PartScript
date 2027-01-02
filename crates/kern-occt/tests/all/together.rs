@@ -178,3 +178,38 @@ fn a_lost_line_is_never_passed_over() {
         assert!(!r.ok() || r.bodies.last().unwrap().1.iter().map(|b| b.mass().unwrap().volume).sum::<f64>() > 20.0, "{x} {turn}: {r}");
     });
 }
+
+/// Everything two bodies can be together, with a round rod in them that is twisted, and with the same rod plain. A twist does not change a
+/// round rod, and the plain one is an exact cylinder.
+#[track_caller]
+fn twisted_as_plain(twisted: &str, plain: &str) {
+    for how in ["a&b", "a+b", "a-b", "b-a"] {
+        let v = |bodies: &str| { let r = run(&format!("def rod(r,h,t):\n  return circle(r).extrude(h,twist=t,center=True)\n{bodies}\nc={how}")); assert!(r.ok(), "{bodies} {how}: {r}"); r.bodies.iter().find(|b| b.0 == "c").unwrap().1.iter().map(|b| b.mass().unwrap().volume).sum::<f64>() };
+        let (is, should) = (v(twisted), v(plain));
+        assert!((is - should).abs() < 1e-5 * should.max(100.0), "{twisted} {how}: {is}, not {should}");
+    }
+}
+
+/// A piece of 0.02 mm of the line between the two was forgotten where another one was parted at the seam of the cone. The union was two
+/// bodies that lay in each other, with a word about bodies that do not touch.
+#[test]
+fn a_cone_and_a_twisted_rod() {
+    all(&[60, 80, 90, 180, 270], |t| {
+        let with = |t: i32| format!("a=cone(10,5,18).at(z=-9)\nb=rod(8,20,{t}).at(0,5,3)");
+        twisted_as_plain(&with(*t), &with(0));
+    });
+}
+
+/// Rods of the same size whose axes meet touch in two places, where two lines cross. Near them pieces of the lines were missing, or one
+/// turned off into the other: some bodies were up to 1 % off without a word, others were refused.
+#[test]
+fn twisted_rods_of_one_size_cross() {
+    let pairs = [
+        (3, (23, 157), (33, -177), "X,90", -3), (2, (31, -198), (26, -111), "[0.13,0.83,0.02],89", 0), (7, (27, -131), (24, 15), "[-0.72,0.87,-0.28],162", 3),
+        (8, (26, 191), (34, -10), "X,30", 0), (4, (22, -161), (31, 180), "X,60", 1), (8, (20, 90), (20, 90), "[1,2,3],37", 7),
+    ];
+    all(&pairs, |(r, a, b, turn, z)| {
+        let with = |t: i32, u: i32| format!("a=rod({r},{},{t})\nb=rod({r},{},{u}).rotate({turn}).at(0,0,{z})", a.0, b.0);
+        twisted_as_plain(&with(a.1, b.1), &with(0, 0));
+    });
+}

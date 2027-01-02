@@ -1,0 +1,746 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 14:37:22 +0000
+Subject: [PATCH] Booleans: section lines that cross or are very short
+
+Three ways in which a part of the section of two faces was lost, mostly without a word:
+
+- Where one line of two walked surfaces was parted at a border, `decompose_result` threw the others away that have
+  two points only. They are kept.
+- Two pipes of one size whose axes meet touch in two places where two lines of their section cross. The walk has no
+  direction there: it stopped before it or went on along the other line. `touch.rs` finds these places from the
+  curvatures, parts the lines there and adds the arms that are missing.
+- The search for places to start from passes over short pieces that cut the corner of a face. The edges are
+  intersected with the faces before the faces with each other: every place where an edge goes through a face now has
+  to lie on a line, and if none goes there, it is traced from there (`FaceFace::set_crossings`).
+---
+ .../occt-bopds/src/bopalgo/pave_filler_6.rs   |  19 +
+ .../src/intpatch/impprm/decompose.rs          |   3 +
+ crates/occt-inttools/src/exact_section.rs     |  16 +-
+ crates/occt-inttools/src/face_face.rs         |  46 +-
+ crates/occt-inttools/src/lib.rs               |   1 +
+ crates/occt-inttools/src/touch.rs             | 474 ++++++++++++++++++
+ 6 files changed, 549 insertions(+), 10 deletions(-)
+ create mode 100644 crates/occt-inttools/src/touch.rs
+
+diff --git a/crates/occt-bopds/src/bopalgo/pave_filler_6.rs b/crates/occt-bopds/src/bopalgo/pave_filler_6.rs
+index 34b0e7b..b7e9b1a 100644
+--- a/crates/occt-bopds/src/bopalgo/pave_filler_6.rs
++++ b/crates/occt-bopds/src/bopalgo/pave_filler_6.rs
+@@ -104,6 +104,7 @@ impl PaveFiller {
+             f1: Face,
+             f2: Face,
+             tol_ff: f64,
++            crossings: Vec<Pnt>,
+         }
+         struct FfResult {
+             tangent_faces: bool,
+@@ -114,6 +115,22 @@ impl PaveFiller {
+             points: Vec<Pnt>,
+         }
+         let mut tasks: Vec<FfTask> = Vec::new();
++        // By edge and face, where an edge goes through a face.
++        let mut through: BTreeMap<(i32, i32), Vec<Pnt>> = BTreeMap::new();
++        for ef in self.ds().interf_ef() {
++            if let Some(v) = ef.get_index_new().and_then(|nv| self.ds().shape(nv).as_vertex()) {
++                through.entry(ef.indices()).or_default().push(bt::pnt(&v));
++            }
++        }
++        let crossings = |me: &Self, nf1: i32, nf2: i32| -> Vec<Pnt> {
++            [(nf1, nf2), (nf2, nf1)]
++                .into_iter()
++                .flat_map(|(of, face)| me.ds().shape_info(of).sub_shapes().iter().map(move |&ne| (ne, face)))
++                .filter_map(|key| through.get(&key))
++                .flatten()
++                .copied()
++                .collect()
++        };
+ 
+         for (nf1, nf2) in pairs {
+             if self.glue != GlueEnum::Off {
+@@ -152,6 +169,7 @@ impl PaveFiller {
+                 f1,
+                 f2,
+                 tol_ff,
++                crossings: crossings(self, nf1, nf2),
+             });
+         }
+ 
+@@ -164,6 +182,7 @@ impl PaveFiller {
+             let mut ff_algo = FaceFace::new();
+             ff_algo.set_parameters(b_approx, b_c2d1, b_c2d2, approx_tol);
+             ff_algo.set_fuzzy_value(fuzz);
++            ff_algo.set_crossings(std::mem::take(&mut task.crossings));
+ 
+             if ff_algo
+                 .perform(&task.f1, &task.f2, ctx)
+diff --git a/crates/occt-intss/src/intpatch/impprm/decompose.rs b/crates/occt-intss/src/intpatch/impprm/decompose.rs
+index 316fda4..8282d29 100644
+--- a/crates/occt-intss/src/intpatch/impprm/decompose.rs
++++ b/crates/occt-intss/src/intpatch/impprm/decompose.rs
+@@ -736,6 +736,7 @@ pub(super) fn decompose_result(
+         if let Some(a_rl) = the_line.as_rline() {
+             let an_arc = arc_of_rline(a_rl).ok_or(Error::Failure("DecomposeResult: null arc"))?;
+             if an_arc.get_type() != CurveType::Line {
++                the_lines.push(the_line.clone());
+                 return Ok(false);
+             }
+         }
+@@ -748,6 +749,8 @@ pub(super) fn decompose_result(
+         _ => return Err(Error::TypeMismatch("DecomposeResult: not a point line")),
+     };
+     if a_sline.nb_points() <= 2 {
++        // (OCCT forgets it here, and it is gone where another line of the two surfaces is parted)
++        the_lines.push(the_line.clone());
+         return Ok(false);
+     }
+     let mut a_vline = get_vertices(the_line, a_tol3d, a_tol2d);
+diff --git a/crates/occt-inttools/src/exact_section.rs b/crates/occt-inttools/src/exact_section.rs
+index 93336b2..8cd2e81 100644
+--- a/crates/occt-inttools/src/exact_section.rs
++++ b/crates/occt-inttools/src/exact_section.rs
+@@ -41,13 +41,13 @@ const SHALLOW: f64 = 0.05;
+ /// The farthest the true section is looked for.
+ const FARTHEST: f64 = 1.0e-3;
+ 
+-type Uv4 = [f64; 4];
++pub(crate) type Uv4 = [f64; 4];
+ /// A place in space and the four parameters of the surfaces there.
+ type Row = [f64; 7];
+ 
+ /// What fixes the place of a solved point along the section.
+ #[derive(Clone, Copy)]
+-enum Along {
++pub(crate) enum Along {
+     /// The plane through a point, across a direction.
+     Plane(Pnt, Vec3),
+     /// One of the four surface parameters has this value.
+@@ -146,13 +146,13 @@ fn solve4(mut a: [[f64; 5]; 4]) -> Option<Uv4> {
+ }
+ 
+ /// What a surface has at a point of the section.
+-struct Local {
+-    d1u: Vec3,
++pub(crate) struct Local {
++    pub(crate) d1u: Vec3,
+     d1v: Vec3,
+-    normal: Vec3,
++    pub(crate) normal: Vec3,
+ }
+ 
+-fn local(hs: [&GeomAdaptorSurface; 2], uv: &Uv4) -> Option<[Local; 2]> {
++pub(crate) fn local(hs: [&GeomAdaptorSurface; 2], uv: &Uv4) -> Option<[Local; 2]> {
+     let one = |i: usize| -> Option<Local> {
+         let d = hs[i].d1(uv[2 * i], uv[2 * i + 1]).ok()?;
+         Some(Local { d1u: d.d1u, d1v: d.d1v, normal: d.d1u.crossed(&d.d1v) })
+@@ -162,7 +162,7 @@ fn local(hs: [&GeomAdaptorSurface; 2], uv: &Uv4) -> Option<[Local; 2]> {
+ 
+ impl Local {
+     /// The rates of the parameters that give the tangent vector `w`.
+-    fn rates(&self, w: &Vec3) -> (f64, f64) {
++    pub(crate) fn rates(&self, w: &Vec3) -> (f64, f64) {
+         let (e, f, g) = (self.d1u.dot(&self.d1u), self.d1u.dot(&self.d1v), self.d1v.dot(&self.d1v));
+         let det = e * g - f * f;
+         let (x, y) = (self.d1u.dot(w), self.d1v.dot(w));
+@@ -171,7 +171,7 @@ impl Local {
+ }
+ 
+ /// The point on both surfaces that `along` picks, from the parameters `x` nearby.
+-fn solve(hs: [&GeomAdaptorSurface; 2], mut x: Uv4, along: Along) -> Option<(Pnt, Uv4)> {
++pub(crate) fn solve(hs: [&GeomAdaptorSurface; 2], mut x: Uv4, along: Along) -> Option<(Pnt, Uv4)> {
+     let mut before = f64::INFINITY;
+     for _ in 0..20 {
+         let a = hs[0].d1(x[0], x[1]).ok()?;
+diff --git a/crates/occt-inttools/src/face_face.rs b/crates/occt-inttools/src/face_face.rs
+index b830abf..53e15b1 100644
+--- a/crates/occt-inttools/src/face_face.rs
++++ b/crates/occt-inttools/src/face_face.rs
+@@ -61,6 +61,8 @@ pub struct FaceFace {
+     my_pnts: Vec<PntOn2Faces>,
+     my_list_of_pnts: Vec<PntOn2S>,
+     my_lost_lines: bool,
++    /// Places where an edge of one face goes through the other.
++    crossings: Vec<Pnt>,
+ }
+ 
+ impl Default for FaceFace {
+@@ -92,6 +94,7 @@ impl FaceFace {
+             my_pnts: Vec::new(),
+             my_list_of_pnts: Vec::new(),
+             my_lost_lines: false,
++            crossings: Vec::new(),
+         }
+     }
+ 
+@@ -118,6 +121,11 @@ impl FaceFace {
+         self.my_fuzzy_value
+     }
+ 
++    /// The places where an edge of one face goes through the other: a line of the section has to go through each.
++    pub fn set_crossings(&mut self, places: Vec<Pnt>) {
++        self.crossings = places;
++    }
++
+     pub fn set_list(&mut self, list: Vec<PntOn2S>) {
+         self.my_list_of_pnts = list;
+     }
+@@ -565,7 +573,17 @@ impl FaceFace {
+                 lines.push(self.my_intersector.line(i)?.clone());
+             }
+             carry_on_over_seams(&mut lines, (&sa1, &mut dom1), (&sa2, &mut dom2), (&hs1, &hs2), [tol_tang, tol_arc, deflection, uv_max_step])?;
+-            snap_tangent_wline_endpoints(&mut lines, &hs1, &hs2, &face1, &face2, tol_arc, far_shift, ctx)?;
++            let places = self.places_of_crossings(far_shift, ctx)?;
++            if !places.is_empty()
++                && crate::touch::add_missing(&mut lines, &places, (&sa1, &mut dom1), (&sa2, &mut dom2), (&hs1, &hs2), tol_tang)?
++            {
++                carry_on_over_seams(&mut lines, (&sa1, &mut dom1), (&sa2, &mut dom2), (&hs1, &hs2), [tol_tang, tol_arc, deflection, uv_max_step])?;
++            }
++            let touches = crate::touch::part_lines(&mut lines, (&sa1, &mut dom1), (&sa2, &mut dom2), (&hs1, &hs2), tol_tang)?;
++            if !touches.is_empty() {
++                carry_on_over_seams(&mut lines, (&sa1, &mut dom1), (&sa2, &mut dom2), (&hs1, &hs2), [tol_tang, tol_arc, deflection, uv_max_step])?;
++            }
++            snap_tangent_wline_endpoints(&mut lines, &touches, &hs1, &hs2, &face1, &face2, tol_arc, far_shift, ctx)?;
+             clean_tangent_zones(&mut lines, &hs1, &hs2, &face1, &face2, tol_arc, far_shift, ctx)?;
+             for line in &lines {
+                 // Where a line runs out over a border by less than the faces were widened, a few points within the
+@@ -624,6 +642,26 @@ impl FaceFace {
+         Ok(())
+     }
+ 
++    /// The crossings of the edges with their parameters on both surfaces. None where both are simple: their sections are known.
++    fn places_of_crossings(&self, far_shift: Option<occt_gp::Vec3>, ctx: &mut Context) -> Result<Vec<(Pnt, [f64; 4])>> {
++        let (Some(face1), Some(face2)) = (&self.my_face1, &self.my_face2) else { return Ok(Vec::new()) };
++        let free = |t: SurfaceType| {
++            !matches!(t, SurfaceType::Plane | SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::Sphere | SurfaceType::Torus)
++        };
++        if self.crossings.is_empty() || ![face1, face2].into_iter().any(|f| ctx.surface_adaptor(f).is_ok_and(|s| free(s.get_type()))) {
++            return Ok(Vec::new());
++        }
++        let mut places = Vec::new();
++        for p in &self.crossings {
++            if let (Some((u1, v1, d1, _)), Some((u2, v2, d2, _))) = (ctx.project_point_on_face(p, face1)?, ctx.project_point_on_face(p, face2)?) {
++                if d1.max(d2) < 1.0e-5 {
++                    places.push((far_shift.map_or(*p, |far| p.translated(&far.multiplied(-1.0))), [u1, v1, u2, v2]));
++                }
++            }
++        }
++        Ok(places)
++    }
++
+     /// Lays every section curve that is not where its surfaces cross again, exactly.
+     fn lay_on_both_surfaces(
+         &mut self,
+@@ -3970,9 +4008,10 @@ fn snap_wline_end_to_point(
+ /// Detect clusters of interior tangent WLine endpoints (snapping them to their exact common
+ /// crossing point on `S1 ∩ S2`) as well as lone dangling interior tangent endpoints near a
+ /// verified boundary vertex of `face1` or `face2` on `S1 ∩ S2`, trim any overshoot, and snap to
+-/// the exact common `PntOn2S`.
++/// the exact common `PntOn2S`. Ends at the places `done` are where they belong already.
+ fn snap_tangent_wline_endpoints(
+     lines: &mut [PatchLine],
++    done: &[Pnt],
+     hs1: &GeomAdaptorSurface,
+     hs2: &GeomAdaptorSurface,
+     face1: &Face,
+@@ -4024,6 +4063,9 @@ fn snap_tangent_wline_endpoints(
+             }
+         }
+         for &(is_start, p2s) in &[(true, p_first), (false, p_last)] {
++            if done.iter().any(|t| t.distance(p2s.value()) <= 1.0e-9) {
++                continue;
++            }
+             let (u1, v1, u2, v2) = p2s.parameters();
+             // An end on a face's edge counts too, for the boundary vertex pass: where the two
+             // surfaces are tangent the walk can run into an edge short of the vertex the curve
+diff --git a/crates/occt-inttools/src/lib.rs b/crates/occt-inttools/src/lib.rs
+index 350c2f9..3d5c825 100644
+--- a/crates/occt-inttools/src/lib.rs
++++ b/crates/occt-inttools/src/lib.rs
+@@ -25,6 +25,7 @@ pub mod edge_edge;
+ pub mod edge_face;
+ pub mod error;
+ pub(crate) mod exact_section;
++pub(crate) mod touch;
+ pub mod face_face;
+ pub mod fclass2d;
+ pub(crate) mod helpers;
+diff --git a/crates/occt-inttools/src/touch.rs b/crates/occt-inttools/src/touch.rs
+new file mode 100644
+index 0000000..33b52c3
+--- /dev/null
++++ b/crates/occt-inttools/src/touch.rs
+@@ -0,0 +1,474 @@
++//! occt-rs addition (no OCCT 8.0.2 counterpart): the places where two surfaces touch and their section crosses itself.
++//!
++//! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
++//!
++//! Two pipes of the same size whose axes meet touch in two places, and in each two lines of their section cross. A walk along one of them
++//! comes to a place without a direction: it stops a little before it, or goes on along the other line, or misses a short piece between
++//! the place and a border. The faces were then split along something else, or not at all. Here such a place is found from the
++//! curvatures, four arms leave it in known directions, every walked line is parted there, and the arms that no line has are added.
++
++use occt_geom::GeomAdaptorSurface;
++use occt_gp::{Pnt, Vec3};
++use occt_intss::intpatch::line::Line as PatchLine;
++use occt_intss::intpatch::prmprm::PrmPrmIntersection;
++use occt_intss::adaptor::topol_tool::TopolTool;
++use occt_intss::intpatch::wline::{WLType, WLine};
++use occt_intss::intsurf::line_on_2s::LineOn2S;
++use occt_intss::intsurf::PntOn2S;
++use occt_brepadaptor::SurfaceAdaptor;
++
++use crate::error::Result;
++use crate::exact_section::{local, solve, trace, Along, Uv4};
++
++/// The sine of the angle between the surfaces at a point of a line from which on a touch is looked for nearby.
++const NEAR: f64 = 0.15;
++/// The sine of that angle on the arms at the end of the zone around a touch, in which walked points are not trusted.
++const ZONE: f64 = 0.05;
++/// Points that are laid on an arm within the zone.
++const FILL: usize = 24;
++/// How far apart the surfaces may be where they are said to touch.
++const GAP: f64 = 1.0e-6;
++
++type Hs<'a> = [&'a GeomAdaptorSurface; 2];
++
++struct Touch {
++    p: Pnt,
++    uv: Uv4,
++    /// The directions, and whether a line goes there.
++    arms: Vec<(Vec3, bool)>,
++    zone: f64,
++    /// In the range of both surfaces, or beside it by next to nothing.
++    inside: bool,
++}
++
++fn uv4(p: &PntOn2S) -> Uv4 {
++    [p.u1, p.v1, p.u2, p.v2]
++}
++
++fn on_2s(p: Pnt, uv: Uv4) -> PntOn2S {
++    PntOn2S { pt: p, u1: uv[0], v1: uv[1], u2: uv[2], v2: uv[3] }
++}
++
++/// The sine of the angle between the surfaces.
++fn sine(hs: Hs, uv: &Uv4) -> Option<f64> {
++    let s = local(hs, uv)?;
++    let size = s[0].normal.magnitude() * s[1].normal.magnitude();
++    (size > 0.0).then(|| s[0].normal.crossed(&s[1].normal).magnitude() / size)
++}
++
++/// Two directions across the normal of the first surface, and how each surface bends along them as seen from that normal.
++struct Bends {
++    x: Vec3,
++    y: Vec3,
++    /// From the place on the first surface to the one on the second.
++    between: Vec3,
++    /// How far the second normal leans from the first, along `x` and `y`.
++    lean: [f64; 2],
++    forms: [[f64; 3]; 2],
++}
++
++fn bends(hs: Hs, uv: &Uv4) -> Option<Bends> {
++    let sides = local(hs, uv)?;
++    let (size, along, other) = (sides[0].normal.magnitude(), sides[0].d1u.magnitude(), sides[1].normal.magnitude());
++    if !(size > 0.0 && along > 0.0 && other > 0.0) {
++        return None;
++    }
++    let normal = sides[0].normal.divided(size);
++    let second = sides[1].normal.divided(other.copysign(sides[1].normal.dot(&normal)));
++    let x = sides[0].d1u.divided(along);
++    let y = normal.crossed(&x);
++    let mut forms = [[0.0; 3]; 2];
++    let mut at = [Pnt::new(0.0, 0.0, 0.0); 2];
++    for i in 0..2 {
++        let d = hs[i].d2(uv[2 * i], uv[2 * i + 1]).ok()?;
++        at[i] = d.p;
++        let (uu, uw, ww) = (normal.dot(&d.d2u), normal.dot(&d.d2uv), normal.dot(&d.d2v));
++        let (p, q) = (sides[i].rates(&x), sides[i].rates(&y));
++        for (k, (a, b)) in [(p, p), (p, q), (q, q)].into_iter().enumerate() {
++            forms[i][k] = a.0 * b.0 * uu + (a.0 * b.1 + a.1 * b.0) * uw + a.1 * b.1 * ww;
++        }
++    }
++    Some(Bends { between: Vec3::from_points(&at[0], &at[1]), lean: [second.dot(&x), second.dot(&y)], x, y, forms })
++}
++
++/// The touch nearest to the parameters `uv`, if the surfaces do touch there and two lines cross.
++fn touch_near(hs: Hs, mut uv: Uv4) -> Option<Touch> {
++    let mut left = f64::INFINITY;
++    for _ in 0..20 {
++        let b = bends(hs, &uv)?;
++        let [f, g] = b.forms;
++        // The second point moves by `w`, the first by that and by what lies between them. The normals are alike when
++        // the bends along these ways make up for the lean.
++        let c = [b.between.dot(&b.x), b.between.dot(&b.y)];
++        let m = [b.lean[0] + f[0] * c[0] + f[1] * c[1], b.lean[1] + f[1] * c[0] + f[2] * c[1]];
++        let d = [g[0] - f[0], g[1] - f[1], g[2] - f[2]];
++        let det = d[0] * d[2] - d[1] * d[1];
++        let size = d[0].abs().max(d[1].abs()).max(d[2].abs());
++        if !(size > 0.0) || det.abs() < 1.0e-6 * size * size {
++            return None;
++        }
++        let w = [(m[0] * d[2] - m[1] * d[1]) / det, (m[1] * d[0] - m[0] * d[1]) / det];
++        let way = |a: f64, c: f64| Vec3::new(a * b.x.x() + c * b.y.x(), a * b.x.y() + c * b.y.y(), a * b.x.z() + c * b.y.z());
++        let sides = local(hs, &uv)?;
++        let (one, two) = (sides[0].rates(&way(w[0] + c[0], w[1] + c[1])), sides[1].rates(&way(w[0], w[1])));
++        uv = [uv[0] + one.0, uv[1] + one.1, uv[2] + two.0, uv[3] + two.1];
++        let step = w[0].hypot(w[1]) + c[0].hypot(c[1]);
++        if step < 1.0e-11 || step < 1.0e-8 && step > 0.5 * left {
++            return settled(hs, uv);
++        }
++        left = step;
++    }
++    None
++}
++
++fn settled(hs: Hs, uv: Uv4) -> Option<Touch> {
++    let b = bends(hs, &uv)?;
++    if b.between.magnitude() > GAP || sine(hs, &uv)? > 1.0e-6 {
++        return None;
++    }
++    let d: [f64; 3] = std::array::from_fn(|k| b.forms[0][k] - b.forms[1][k]);
++    let (mean, half) = (0.5 * (d[0] + d[2]), 0.5 * (d[0] - d[2]));
++    let size = half.hypot(d[1]);
++    // Lines that cross at less than about a degree are not told from one along which the surfaces touch.
++    if !(size > 0.0 && mean.abs() < 0.9998 * size) {
++        return None;
++    }
++    let (turn, open) = (d[1].atan2(half), (-mean / size).acos());
++    let arms: Vec<(Vec3, bool)> = [turn + open, turn - open]
++        .into_iter()
++        .flat_map(|twice| {
++            let (s, c) = (0.5 * twice).sin_cos();
++            let way = Vec3::new(c * b.x.x() + s * b.y.x(), c * b.x.y() + s * b.y.y(), c * b.x.z() + s * b.y.z());
++            [(way, false), (way.multiplied(-1.0), false)]
++        })
++        .collect();
++    // On an arm the angle grows by this much with each millimetre.
++    let grows = size * open.sin();
++    let p = hs[0].value(uv[0], uv[1]).ok()?.translated(&b.between.multiplied(0.5));
++    Some(Touch { p, uv, arms, zone: ZONE / grows, inside: false })
++}
++
++/// The range of each parameter, and whether it begins again at its end.
++struct Ranges([(f64, f64, bool); 4]);
++
++impl Ranges {
++    fn of(s1: &SurfaceAdaptor, s2: &SurfaceAdaptor) -> Result<Self> {
++        let of = |s: &SurfaceAdaptor| -> Result<[(f64, f64, bool); 2]> {
++            Ok([
++                (s.first_u_parameter(), s.last_u_parameter(), s.is_u_closed()?),
++                (s.first_v_parameter(), s.last_v_parameter(), s.is_v_closed()?),
++            ])
++        };
++        let ([a, b], [c, d]) = (of(s1)?, of(s2)?);
++        Ok(Self([a, b, c, d]))
++    }
++    /// The same place with its parameters in the range where whole turns bring them there, and by which share of the range it lies
++    /// beside it.
++    fn within(&self, mut uv: Uv4) -> (Uv4, f64) {
++        let mut beside = 0.0f64;
++        for (x, (lo, hi, closed)) in uv.iter_mut().zip(self.0) {
++            let hair = 1.0e-9 * (hi - lo);
++            if closed && (*x < lo - hair || *x > hi + hair) {
++                *x -= ((*x - lo) / (hi - lo)).floor() * (hi - lo);
++            }
++            beside = beside.max((lo - *x).max(*x - hi) / (hi - lo));
++            if (*x - x.clamp(lo, hi)).abs() <= hair {
++                *x = x.clamp(lo, hi);
++            }
++        }
++        (uv, beside)
++    }
++    /// The same place on the side of the seams from which the rates lead into the range.
++    fn leading_in(&self, uv: Uv4, rates: &Uv4) -> Uv4 {
++        std::array::from_fn(|k| {
++            let (lo, hi, closed) = self.0[k];
++            let hair = 1.0e-9 * (hi - lo);
++            match uv[k] {
++                x if closed && x >= hi - hair && rates[k] > 0.0 => lo,
++                x if closed && x <= lo + hair && rates[k] < 0.0 => hi,
++                x => x,
++            }
++        })
++    }
++    /// The same place with its parameters as close to those of `o` as whole turns allow.
++    fn beside(&self, uv: Uv4, o: &Uv4) -> Uv4 {
++        std::array::from_fn(|k| {
++            let (lo, hi, closed) = self.0[k];
++            if closed { uv[k] + ((o[k] - uv[k]) / (hi - lo)).round() * (hi - lo) } else { uv[k] }
++        })
++    }
++}
++
++/// How far a place lies from the way between two others.
++fn off(p: &Pnt, a: &Pnt, b: &Pnt) -> f64 {
++    let (along, to) = (Vec3::from_points(a, b), Vec3::from_points(a, p));
++    let length = along.dot(&along);
++    let t = if length > 0.0 { (to.dot(&along) / length).clamp(0.0, 1.0) } else { 0.0 };
++    a.translated(&along.multiplied(t)).distance(p)
++}
++
++fn walked(l: &PatchLine) -> Option<&WLine> {
++    match l {
++        PatchLine::W(wl) if wl.get_creating_way() != WLType::ImpImp && wl.nb_pnts() > 1 => Some(wl),
++        _ => None,
++    }
++}
++
++/// The touches that walked lines come close to.
++fn touches(lines: &[PatchLine], hs: Hs, ranges: &Ranges) -> Vec<Touch> {
++    let mut found: Vec<Touch> = Vec::new();
++    for wl in lines.iter().filter_map(walked) {
++        let n = wl.nb_pnts();
++        let sines: Vec<f64> = (1..=n).map(|i| sine(hs, &uv4(wl.point(i))).unwrap_or(1.0)).collect();
++        for i in 0..n as usize {
++            let least = sines[i] < NEAR && (i == 0 || sines[i] <= sines[i - 1]) && (i + 1 == n as usize || sines[i] < sines[i + 1]);
++            if !least {
++                continue;
++            }
++            let from = wl.point(i as i32 + 1);
++            let Some(mut t) = touch_near(hs, uv4(from)) else { continue };
++            // (Where the search runs off it finds a place that has nothing to do with this point.)
++            if t.p.distance(from.value()) > 3.0 * t.zone * (sines[i] / ZONE).max(1.0) {
++                continue;
++            }
++            let (uv, beside) = ranges.within(t.uv);
++            // (A surface goes on beyond its range for a while as it was, and arms of a touch there can come in.)
++            if beside > 0.1 {
++                continue;
++            }
++            (t.uv, t.inside) = (uv, beside < 1.0e-4);
++            if !found.iter().any(|o| o.p.distance(&t.p) < 1.0e-6) {
++                found.push(t);
++            }
++        }
++    }
++    // Two touches closer together than their zones are none of the kind that is meant here.
++    let crowded: Vec<bool> = found.iter().enumerate().map(|(i, t)| found.iter().enumerate().any(|(j, o)| i != j && o.p.distance(&t.p) < 2.0 * (o.zone + t.zone))).collect();
++    let mut i = 0;
++    found.retain(|_| { i += 1; !crowded[i - 1] });
++    found
++}
++
++/// The arm on which the point `k` beside the touch lies.
++fn arm_of(t: &Touch, k: &Pnt) -> Option<usize> {
++    let to = Vec3::from_points(&t.p, k);
++    let far = to.magnitude();
++    (0..t.arms.len()).find(|&i| to.dot(&t.arms[i].0) > 0.97 * far)
++}
++
++/// Points on the section between the touch and the point `k` outside of its zone, from the touch on, without `k`.
++fn bridge(t: &Touch, k: &PntOn2S, hs: Hs, ranges: &Ranges) -> Vec<PntOn2S> {
++    let start = ranges.beside(t.uv, &uv4(k));
++    let to = Vec3::from_points(&t.p, k.value());
++    let far = to.magnitude();
++    let way = to.divided(far);
++    let mut points = vec![on_2s(t.p, start)];
++    for i in 1..FILL {
++        let share = i as f64 / FILL as f64;
++        let guess: Uv4 = std::array::from_fn(|j| start[j] + share * (uv4(k)[j] - start[j]));
++        let on = solve(hs, guess, Along::Plane(t.p.translated(&to.multiplied(share)), way));
++        if let Some((p, uv)) = on.filter(|(p, _)| off(p, &t.p, k.value()) < 0.1 * share * far) {
++            points.push(on_2s(p, uv));
++        }
++    }
++    points
++}
++
++/// Parts the walked lines at the places where the surfaces touch and two lines cross, and adds the arms that are missing there.
++/// Returns these places.
++pub(crate) fn part_lines(
++    lines: &mut Vec<PatchLine>,
++    (s1, d1): (&SurfaceAdaptor, &mut TopolTool<'_>),
++    (s2, d2): (&SurfaceAdaptor, &mut TopolTool<'_>),
++    (hs1, hs2): (&GeomAdaptorSurface, &GeomAdaptorSurface),
++    tol_tang: f64,
++) -> Result<Vec<Pnt>> {
++    let hs = [hs1, hs2];
++    let ranges = Ranges::of(s1, s2)?;
++    let mut found = touches(lines, hs, &ranges);
++    if found.is_empty() {
++        return Ok(Vec::new());
++    }
++    let mut laid = |points: &[PntOn2S], lines: &mut Vec<PatchLine>| -> Result<bool> {
++        let mut line = LineOn2S::new();
++        for p in points {
++            line.add(p);
++        }
++        let middle = points.len() / 2;
++        let tangent = Vec3::from_points(points[middle - 1].value(), points[middle].value());
++        let mut walk = PrmPrmIntersection::new();
++        walk.perform_points(&line, (tangent, middle as i32 + 1), s1, d1, s2, d2, tol_tang)?;
++        lines.extend(walk.lines().iter().cloned());
++        Ok(!walk.lines().is_empty())
++    };
++    for t in &mut found {
++        for line in std::mem::take(lines) {
++            let Some(wl) = walked(&line).filter(|_| t.inside) else {
++                lines.push(line);
++                continue;
++            };
++            let points: Vec<PntOn2S> = (1..=wl.nb_pnts()).map(|i| *wl.point(i)).collect();
++            let out = |p: &PntOn2S| p.value().distance(&t.p) > t.zone;
++            let Some(hit) = (1..points.len()).find(|&i| off(&t.p, points[i - 1].value(), points[i].value()) <= t.zone) else {
++                lines.push(line);
++                continue;
++            };
++            let before = (0..hit).rev().find(|&i| out(&points[i]));
++            let after = (hit..points.len()).find(|&i| out(&points[i]));
++            let arm = |i: Option<usize>| i.map(|i| arm_of(t, points[i].value()));
++            // A line that comes from nowhere or goes nowhere is not one of these.
++            if matches!(arm(before), Some(None)) || matches!(arm(after), Some(None)) {
++                lines.push(line);
++                continue;
++            }
++            let (from, to) = (arm(before).flatten(), arm(after).flatten());
++            if let (Some(i), Some(a)) = (before, from) {
++                let mut piece = points[..=i].to_vec();
++                piece.extend(bridge(t, &points[i], hs, &ranges).into_iter().rev());
++                t.arms[a].1 |= laid(&piece, lines)?;
++            }
++            if let (Some(i), Some(a)) = (after, to) {
++                let mut piece = bridge(t, &points[i], hs, &ranges);
++                piece.extend_from_slice(&points[i..]);
++                t.arms[a].1 |= laid(&piece, lines)?;
++            }
++        }
++        let bounds = ranges.0.map(|(lo, hi, _)| (lo, hi));
++        for (way, there) in &t.arms {
++            if *there {
++                continue;
++            }
++            let Some(sides) = local(hs, &t.uv) else { continue };
++            let ((u1, v1), (u2, v2)) = (sides[0].rates(way), sides[1].rates(way));
++            let rates = [u1, v1, u2, v2];
++            let start = ranges.leading_in(t.uv, &rates);
++            let arm = [1.0, 0.1, 0.01, 2.0, 4.0].iter().find_map(|share| {
++                let step = share * t.zone;
++                let plane = Along::Plane(t.p.translated(&way.multiplied(step)), *way);
++                let (q, w) = solve(hs, std::array::from_fn(|k| start[k] + step * rates[k]), plane)?;
++                let inside = (0..4).all(|k| w[k] >= bounds[k].0 && w[k] <= bounds[k].1);
++                let straight = Vec3::from_points(&t.p, &q).dot(way) > 0.97 * q.distance(&t.p);
++                if !inside || !straight {
++                    return None;
++                }
++                let on = trace(hs1, hs2, w, way, &bounds)?;
++                // From the touch, or from where the arm comes in.
++                let mut points: Vec<PntOn2S> = if t.inside {
++                    bridge(t, &on_2s(q, w), hs, &ranges)
++                } else {
++                    let back = trace(hs1, hs2, w, &way.multiplied(-1.0), &bounds)?;
++                    back.iter().skip(1).rev().map(|(p, uv, _)| on_2s(*p, *uv)).collect()
++                };
++                points.extend(on.iter().map(|(p, uv, _)| on_2s(*p, *uv)));
++                Some((q, points))
++            });
++            let Some((q, points)) = arm else { continue };
++            let there = lines.iter().any(|l| match l {
++                PatchLine::W(wl) => (1..wl.nb_pnts()).any(|i| off(&q, wl.point(i).value(), wl.point(i + 1).value()) < 0.05 * q.distance(&t.p)),
++                _ => false,
++            });
++            if !there {
++                laid(&points, lines)?;
++            }
++        }
++    }
++    Ok(found.iter().map(|t| t.p).collect())
++}
++
++/// How near a place has to be to a line to lie on it.
++const ON: f64 = 1.0e-5;
++
++/// Whether the section that goes through these points goes through `p` too.
++fn goes_through(points: &[PntOn2S], p: &Pnt, hs: Hs) -> bool {
++    points.windows(2).any(|ends| {
++        let (a, b) = (ends[0].value(), ends[1].value());
++        let (along, to) = (Vec3::from_points(a, b), Vec3::from_points(a, p));
++        let (length, far) = (along.magnitude(), off(p, a, b));
++        if far <= ON {
++            return true;
++        }
++        // The section itself is bent between the two.
++        let t = to.dot(&along) / (length * length);
++        if far > 0.3 * length || !(0.0..=1.0).contains(&t) {
++            return false;
++        }
++        let (x, y) = (uv4(&ends[0]), uv4(&ends[1]));
++        let start = std::array::from_fn(|k| x[k] + t * (y[k] - x[k]));
++        solve(hs, start, Along::Plane(*p, along.divided(length))).is_some_and(|(q, _)| q.distance(p) <= ON)
++    })
++}
++
++/// Adds the lines that are missing at `places`, which lie on both surfaces, as an edge of one face goes through the other there.
++/// Returns whether there were any.
++///
++/// The search for places to start a walk from goes by a coarse net, and passes over a short piece that cuts a corner of a face. And a walk
++/// can end a little before a border. The edges are intersected with the faces before that, each for itself, so they know better.
++pub(crate) fn add_missing(
++    lines: &mut Vec<PatchLine>,
++    places: &[(Pnt, Uv4)],
++    (s1, d1): (&SurfaceAdaptor, &mut TopolTool<'_>),
++    (s2, d2): (&SurfaceAdaptor, &mut TopolTool<'_>),
++    (hs1, hs2): (&GeomAdaptorSurface, &GeomAdaptorSurface),
++    tol_tang: f64,
++) -> Result<bool> {
++    let hs = [hs1, hs2];
++    let points_of = |l: &PatchLine| walked(l).map(|wl| (1..=wl.nb_pnts()).map(|i| *wl.point(i)).collect::<Vec<_>>());
++    let Some(mut have) = lines.iter().map(points_of).collect::<Option<Vec<_>>>() else { return Ok(false) };
++    let ranges = Ranges::of(s1, s2)?;
++    let bounds = ranges.0.map(|(lo, hi, _)| (lo, hi));
++    let mut added = false;
++    for (p, uv) in places {
++        if have.iter().any(|points| goes_through(points, p, hs)) || sine(hs, uv).is_none_or(|s| s < 1.0e-3) {
++            continue;
++        }
++        let Some(sides) = local(hs, uv) else { continue };
++        let across = sides[0].normal.crossed(&sides[1].normal);
++        let way = across.divided(across.magnitude());
++        // To both sides, as far as the surfaces go.
++        let half = |way: &Vec3| -> Option<Vec<PntOn2S>> {
++            let ((u1, v1), (u2, v2)) = (sides[0].rates(way), sides[1].rates(way));
++            let rates = [u1, v1, u2, v2];
++            let start = ranges.leading_in(*uv, &rates);
++            let leads_out = (0..4).any(|k| {
++                let ((lo, hi), hair) = (bounds[k], 1.0e-7 * (bounds[k].1 - bounds[k].0));
++                (start[k] <= lo + hair && rates[k] < 0.0) || (start[k] >= hi - hair && rates[k] > 0.0)
++            });
++            if leads_out {
++                return Some(Vec::new());
++            }
++            Some(trace(hs1, hs2, start, way, &bounds)?.iter().map(|(p, uv, _)| on_2s(*p, *uv)).collect())
++        };
++        let (Some(on), Some(back)) = (half(&way), half(&way.multiplied(-1.0))) else { continue };
++        // (Over a seam the two halves are lines of their own.)
++        let one = match (on.first(), back.first()) {
++            (Some(a), Some(b)) => (0..4).all(|k| (uv4(a)[k] - uv4(b)[k]).abs() < 0.5 * (bounds[k].1 - bounds[k].0)),
++            _ => false,
++        };
++        let pieces = if one { vec![back.into_iter().rev().chain(on.into_iter().skip(1)).collect()] } else { vec![on, back] };
++        for points in pieces.into_iter().filter(|points: &Vec<PntOn2S>| points.len() > 1) {
++            let middle = points.len() / 2;
++            let tangent = Vec3::from_points(points[middle - 1].value(), points[middle].value());
++            let mut line = LineOn2S::new();
++            points.iter().for_each(|p| line.add(p));
++            let mut walk = PrmPrmIntersection::new();
++            walk.perform_points(&line, (tangent, middle as i32 + 1), s1, d1, s2, d2, tol_tang)?;
++            if walk.lines().is_empty() {
++                continue;
++            }
++            // What was walked of this line goes.
++            for i in (0..lines.len()).rev() {
++                let old = &have[i];
++                if [0, old.len() / 2, old.len() - 1].iter().all(|&k| goes_through(&points, old[k].value(), hs)) {
++                    lines.remove(i);
++                    have.remove(i);
++                }
++            }
++            for l in walk.lines() {
++                have.push(points_of(l).unwrap_or_default());
++                lines.push(l.clone());
++            }
++            added = true;
++        }
++    }
++    Ok(added)
++}
