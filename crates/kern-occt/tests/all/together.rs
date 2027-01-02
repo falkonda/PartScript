@@ -73,3 +73,28 @@ fn a_twisted_shape_keeps_its_volume() {
         assert!(r.ok() && r.output[0].1.starts_with("True True"), "{s} {how}: {r}");
     });
 }
+
+/// A twisted bar and its mirror image become parallel towards the end where they meet. The line between two of their faces ended a thousandth
+/// of a millimetre before it, and a whole piece stayed where it had to go: 6,933 mm³ in one order, 6,684 in the other, and nothing at all
+/// for what they share.
+#[test]
+fn a_twisted_bar_and_its_mirror_image_add_up() {
+    for (w, h, turn) in [(16, 16, 30), (16, 28, 120), (5, 20, 175)] {
+        let text = format!("a=box(30,{w},{h}).twist({turn},axis=X)\nb=a.mirror(Y)\nc=a+b\nd=b+a\ne=a&b\nf=a-b\ng=b-a");
+        let r = run(&text);
+        assert!(r.ok(), "{r}");
+        let v = |n: &str| r.bodies.iter().find(|b| b.0 == n).unwrap().1.iter().map(|b| b.mass().unwrap().volume).sum::<f64>();
+        let (a, both) = (v("a"), v("e"));
+        assert!(both > 0.1 * a);
+        for (n, should) in [("b", a), ("c", 2.0 * a - both), ("d", 2.0 * a - both), ("f", a - both), ("g", a - both)] { assert!((v(n) - should).abs() < 1e-4 * a, "{text}\n{n} is {} and not {should}", v(n)); }
+    }
+}
+
+/// What the kernel gets wrong all the same is refused, and never handed out: these two share two thirds of each other, and nothing was said
+/// to be left.
+#[test]
+fn a_wrong_piece_is_never_handed_out() {
+    let r = run("a=cylinder(d=20,h=30).at(5,0,0).twist(90,axis=X)\nb=a.mirror(Y)\nc=a&b");
+    if let Some(c) = r.bodies.iter().find(|b| b.0 == "c") { let v: f64 = c.1.iter().map(|b| b.mass().unwrap().volume).sum(); assert!(v > 3000.0, "{v}"); }
+    assert!(!r.to_string().contains("do not overlap"), "{r}");
+}
