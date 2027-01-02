@@ -225,8 +225,10 @@ body.bend(deg:num,axis:list=,to:list=,span:list=,at:list=,hold:str=) body
 body.twist(deg:num,axis:list=,span:list=,at:list=,hold:str=) body
 body.taper(k:num|list,axis:list=,to:list=,span:list=,at:list=,hold:str=) body
 body.stretch(k:num,axis:list=,span:list=,hold:str=) body
-body|pick.shell(t:num,*sel:sel) body
-body|pick.draft(deg:num,*sel:sel,pull:list=,at:list=) body
+body|pick.shell(t:num,*sel:sel,out:num=,walls:list=) body
+body|pick.draft(deg:num,*sel:sel,pull:list=,at:list=,part:num|shape|body|pick=,below:num=,ledges:bool=) body
+body|pick.full_round(*sel:sel,between:list=) body
+body|pick.face_fillet(r:num,a:sel,b:sel) body
 body|pick.remove(*sel:sel) body
 body|pick.replace(by:pick|body|shape,*sel:sel) body
 body|pick.score(by:list|pick|body|shape,*sel:sel,pos:num=) body

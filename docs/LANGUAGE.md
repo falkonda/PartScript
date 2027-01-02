@@ -747,8 +747,11 @@ b.faces(all).count>5 = True
 | `.fillet(r,sel...,to=,ease=,smooth=,chain=)` | rounds edges; all of them if no selector is given. It goes on along edges that follow smoothly; with `chain=False` it ends where the chosen edges end. Where a wall is lower than the round needs, the round rolls over its rim or on over the next face. With `to=` the radius changes along the edge and all that it goes on into smoothly, from `r` at the lower end, on a level one from the left or the front. `to=4` goes evenly to 4, `to=[3,2]` by way of 3 in the middle to 2, `to=[[0.2,3],[1,2]]` gives the places as parts of the length, and `ease=True` leaves out the kinks. An edge that comes back to its start needs the same radius there. With `smooth=True` the curve starts without a jump in curvature, so reflections run across it unbroken, and `r` is how far it reaches from the edge into each face |
 | `.chamfer(d,sel...,d2=,on=,chain=)` | cuts edges; with two sizes, `d` is measured on the face `on=`. `chain=False` as for `.fillet` |
 | `.hole(d,at=,depth=,on=,cbore=,csink=,head=)` | `d` is the diameter, or a screw such as `"M4"`, which gives the hole that it goes through; `head="socket"` or `"flat"` makes room for its head |
-| `.shell(t,sel...)` | hollows with wall `t` inwards; the selected faces are open |
+| `.shell(t,sel...,out=,walls=)` | hollows with wall `t` inwards; the selected faces are open. `out=` says how much of the wall lies outside the body: `out=t` all of it, `out=t/2` half. `walls=[[4,bottom],[1,left]]` gives some faces another thickness, with the same share outside |
 | `.draft(deg,sel...,pull=,at=)` | tilts faces, without `sel` all flat and round ones that stand along `pull`, z by default; the size stays at the level `at`, z=0 by default, and gets smaller above |
+| `.draft(deg,sel...,part=,below=,at=,ledges=)` | tilts to both sides of a parting line, away from which the body gets narrower. `part=` is a height along `pull`, a 2D shape for its plane, or a surface or faces. `below=` is the angle under the line if it is another one; 0 leaves that side as it is. A line that runs level or straight over each flat face stays. Any other one gets ledges: both sides keep their size at the height `at`, or else where most of the line lies. `ledges=True` asks for them, `ledges=False` forbids them |
+| `.full_round(sel...,between=)` | rounds these faces over their whole width: the top of a rib, the floor of a slot, the end of a pin. The radius follows from the faces beside them. `between=[front,back]` names the two sides if the long ones are not meant |
+| `.face_fillet(r,a,b)` | a round of radius `r` from the faces `a` to the faces `b`, which need not touch: it covers steps, grooves and small edges that lie between them |
 | `.remove(sel...)` | takes faces away, and those around them go on until the body is closed again: a hole, a pocket, a boss, rounds or chamfers are gone as if they had never been there. `b.remove("screw")` takes all faces of a named step |
 | `.replace(by,sel...)` | puts another surface in the place of faces, and those around them follow: `b.replace(c.faces(bottom),top)` lets the top end at the bottom of `c`, with its slope or curve. `by` is a face, a ball or other body with one fitting face, or a 2D shape for its whole plane |
 | `.score(by,sel...)` | divides faces along a line and leaves the body as it is: `b.score(circle(5),top)` draws a circle on the top. `by` is a 2D shape, whose outline goes straight through; a direction for a plane, with `pos=` as in `.split`; or faces of a surface or body; a list of them divides by all at once, and then a line may end on another one. The line stays when the body is changed later. Then a part of a face can be selected alone: `.offset(2,near(0,-15,15))` raises it, `.draft` tilts it from the line on |
@@ -816,6 +819,20 @@ f=c.section(Z,5)
 f.area
 low,high=c.split(Z,5)
 low.hole(2,at=[8,8],depth=3)
+```
+
+For a mould, a part usually leaves to both sides. `part=` says where its two halves meet, and the walls lean away from
+there. Here the floor is thicker than the walls, a rib gets a full round, and a large round goes over a step:
+
+```kern
+case=box(60,40,30)
+case.fillet(5,Z)
+case.draft(2,part=18,below=1)
+case.shell(2,top,walls=[[3,bottom]])
+rib=box(50,4,15)
+rib.full_round(top)
+block=box(40,20,20)-box(40,6,6).at(y=7,z=14)
+block.face_fillet(12,block.faces(top,z=20),block.faces(back,y=10))
 ```
 
 ### Bending, twisting, tapering and stretching

@@ -41,6 +41,7 @@ pub struct Bound {
 }
 
 impl Bound {
+    pub fn has(&self, name: &str) -> bool { self.sig.params.iter().position(|p| p.name == name).is_some_and(|i| self.vals[i].is_some()) }
     pub fn take(&mut self, name: &str) -> Option<Value> { let i = self.sig.params.iter().position(|p| p.name == name)?; self.vals[i].take() }
 }
 
@@ -1605,6 +1606,28 @@ impl<K: Kernel> Eval<'_, K> {
         Ok(self.resolve(line, &s, body, What::Faces, text)?.1)
     }
 
+    /// A draft to both sides of a line.
+    #[allow(clippy::too_many_arguments)]
+    fn parting(&mut self, line: u32, n: NodeId, b: &mut Bound, part: Value, deg: f64, pull: Vec3, text: Arc<str>) -> Ev<Value> {
+        let below = self.num_or(line, b, "below", deg)?;
+        if below.abs() >= 89.0 { return err(line, format!("a draft angle of {}", num(below)), "use a small angle, such as 3"); }
+        let level = match b.take("at") { None | Some(Value::None) => None, Some(v) => Some(self.point(line, v, "at")?) };
+        let ledges = match b.take("ledges") { None | Some(Value::None) => None, Some(v) => Some(matches!(self.settle(line, v)?, Value::Bool(true))) };
+        let sel = match self.selection(line, b)? { Some(s) => Some(self.resolve(line, &s, n, What::Faces, &text)?.1), None => None };
+        let topo = self.topo(line, n)?;
+        let (plane, by, more) = match part {
+            Value::Shape(p) => (Some(p.frame), None, vec![]),
+            Value::Pick(p) if p.what == What::Faces => { let (t, s) = self.resolve(line, &p.sel, p.body, What::Faces, &p.text)?; (None, Some(s), vec![p.body, t]) }
+            Value::Body(m) => { let (t, s) = self.resolve(line, &Sel::Word(Word::All), m, What::Faces, &text)?; (None, Some(s), vec![m, t]) }
+            v => {
+                let pos = self.number(line, v, "part")?;
+                let Some(f) = pull.normalized().and_then(|z| shape::face_frame(z * pos, z)) else { return err(line, "pull has no direction", "use X, Y, Z or [x,y,z]") };
+                (Some(f), None, vec![])
+            }
+        };
+        Ok(Value::Body(self.push_text(line, Op::Part { sel, plane, by, pull, above: deg.to_radians(), below: below.to_radians(), level, ledges }, [vec![n, topo], more].concat(), text)?))
+    }
+
     fn on_body(&mut self, line: u32, name: &str, n: NodeId, b: &mut Bound, text: Arc<str>) -> Ev<Value> {
         let get = |s: &mut Self, op: Op, f: Field, ty: Ty| -> Ev<Value> { let m = s.push(line, op, vec![n])?; Ok(Value::Lazy(s.push(line, Op::Get(f), vec![m])?, ty)) };
         match name {
@@ -1738,19 +1761,56 @@ impl<K: Kernel> Eval<'_, K> {
             }
             "shell" => {
                 let t = self.length(line, b, "t")?;
+                let out = self.num_or(line, b, "out", 0.0)?;
+                if !(0.0..=t).contains(&out) { return err(line, format!("out={} is not a part of the wall", num(out)), format!("out= says how much of the wall lies outside: from 0 to {}", num(t))); }
+                let mut own = vec![];
+                if let Some(v) = b.take("walls") {
+                    let how = "such as walls=[[4,bottom],[1,left]]: a thickness and the faces that get it";
+                    let Value::List(l) = v else { return err(line, "walls= takes a list", how) };
+                    // one pair may stand alone
+                    let all = if matches!(l.items.first(), Some(Value::Num(_) | Value::Lazy(..))) { vec![Value::List(l)] } else { l.items.clone() };
+                    for w in all {
+                        let Value::List(p) = w else { return err(line, "a wall needs a thickness and faces", how) };
+                        let [d, sel @ ..] = &p.items[..] else { return err(line, "a wall needs a thickness and faces", how) };
+                        if sel.is_empty() { return err(line, "a wall needs a thickness and faces", how); }
+                        let d = self.number(line, d.clone(), "a wall")?;
+                        let d = self.positive(line, d, "a wall")?;
+                        for s in sel { own.push((self.on_faces(line, s.clone(), n, &text)?, d)); }
+                    }
+                }
                 let open = match self.selection(line, b)? { Some(s) => Some(self.resolve(line, &s, n, What::Faces, &text)?.1), None => None };
                 let topo = self.topo(line, n)?;
-                Ok(Value::Body(self.push_text(line, Op::Shell { open, t }, vec![n, topo], text)?))
+                Ok(Value::Body(self.push_text(line, Op::Shell { open, t, out, own }, vec![n, topo], text)?))
             }
             "draft" => {
                 let deg = self.num_or(line, b, "deg", 0.0)?;
                 if deg == 0.0 || deg.abs() >= 89.0 { return err(line, format!("a draft angle of {}", num(deg)), "use a small angle, such as 3"); }
                 let pull = self.direction(line, b, "pull", Vec3::Z)?;
+                if let Some(part) = b.take("part") { return self.parting(line, n, b, part, deg, pull, text); }
+                if b.has("below") || b.has("ledges") { return err(line, "below= and ledges= need part=", "part= says where the two halves of the mould meet, such as part=10 for a height, or a surface"); }
                 let at = self.opt_point(line, b, "at", Vec3::ZERO)?;
                 let Some(neutral) = shape::face_frame(at, pull) else { return err(line, "pull has no direction", "use X, Y, Z or [x,y,z]") };
                 let sel = match self.selection(line, b)? { Some(s) => Some(self.resolve(line, &s, n, What::Faces, &text)?.1), None => None };
                 let topo = self.topo(line, n)?;
                 Ok(Value::Body(self.push_text(line, Op::Draft { sel, neutral, angle: deg.to_radians() }, vec![n, topo], text)?))
+            }
+            "full_round" => {
+                let Some(s) = self.selection(line, b)? else { return err(line, "a full round needs the face that it covers", "such as b.full_round(top)") };
+                let (topo, over) = self.resolve(line, &s, n, What::Faces, &text)?;
+                let (mut from, mut to) = (None, None);
+                if let Some(v) = b.take("between") {
+                    let Value::List(l) = &v else { return err(line, "between= takes the two sides", "such as between=[front,back]") };
+                    let [x, y] = &l.items[..] else { return err(line, "between= takes the two sides", "such as between=[front,back]") };
+                    (from, to) = (Some(self.on_faces(line, x.clone(), n, &text)?), Some(self.on_faces(line, y.clone(), n, &text)?));
+                }
+                Ok(Value::Body(self.push_text(line, Op::Roll { from, to, over: Some(over), r: 0.0 }, vec![n, topo], text)?))
+            }
+            "face_fillet" => {
+                let r = self.length(line, b, "r")?;
+                let mut side = |name: &str| -> Ev<Sel<Ids>> { match b.take(name) { Some(v) => self.on_faces(line, v, n, &text), None => err(line, "a round from face to face needs both", "such as b.face_fillet(5,top,front)") } };
+                let (from, to) = (Some(side("a")?), Some(side("b")?));
+                let topo = self.topo(line, n)?;
+                Ok(Value::Body(self.push_text(line, Op::Roll { from, to, over: None, r }, vec![n, topo], text)?))
             }
             "remove" => {
                 let Some(s) = self.selection(line, b)? else { return err(line, "remove needs the faces to take away", "such as b.remove(round and r=3), or b.remove(\"boss\") for those of a named step") };

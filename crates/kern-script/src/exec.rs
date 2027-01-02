@@ -282,11 +282,20 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             let sized: Vec<Vec<(usize, Chamfer)>> = parts.iter().map(|p| { let v = p.iter().zip(&size[from..]).map(|(e, c)| (*e, *c)).collect(); from += p.len(); v }).collect();
             each(body()?, |i, b| if sized[i].is_empty() { Ok(b.clone()) } else { Ok(if *chain { k.chamfer(cx, b, &sized[i]) } else { k.alone(cx, b, &sized[i].iter().map(|(e, c)| (*e, Strip::Bevel(*c))).collect::<Vec<_>>()) }?) })?
         }
-        Op::Shell { open, t } => {
+        Op::Shell { open, t, out, own } => {
             let topo = topology(&input[1])?;
             let hit = open.as_ref().map(|s| pick(s, topo, What::Faces)).transpose()?.unwrap_or_default();
             let parts = split(topo, &hit, What::Faces);
-            each(body()?, |i, b| Ok(k.shell(cx, b, &parts[i], *t)?))?
+            if *out == 0.0 && own.is_empty() { each(body()?, |i, b| Ok(k.shell(cx, b, &parts[i], *t)?))? } else {
+                let wall = |d: f64| Wall { inside: d * (1.0 - out / t), outside: d * out / t };
+                let own: Vec<(f64, Vec<Vec<usize>>)> = own.iter().map(|(s, d)| Ok((*d, split(topo, &pick(s, topo, What::Faces)?, What::Faces)))).collect::<Res<_>>()?;
+                each(body()?, |i, b| {
+                    // the last one that names a face counts
+                    let mut v: Vec<(usize, Wall)> = vec![];
+                    for (d, f) in &own { for f in &f[i] { v.retain(|x| x.0 != *f); if !parts[i].contains(f) { v.push((*f, wall(*d))); } } }
+                    Ok(k.hollow(cx, b, &Walls { open: &parts[i], wall: wall(*t), own: &v })?)
+                })?
+            }
         }
         Op::Draft { sel, neutral, angle } => {
             let topo = topology(&input[1])?;
@@ -294,6 +303,30 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             if hit.is_empty() { return Err(Fail::op("no flat or round face stands along the pull direction", "name the faces, or give pull= another direction")); }
             let parts = split(topo, &hit, What::Faces);
             each(body()?, |i, b| if parts[i].is_empty() { Ok(b.clone()) } else { Ok(k.draft(cx, b, &parts[i], neutral, *angle)?) })?
+        }
+        Op::Part { sel, plane, by, pull, above, below, level, ledges } => {
+            let topo = topology(&input[1])?;
+            let hit = match sel { Some(s) => pick(s, topo, What::Faces)?, None => upright(topo, pull.normalized().unwrap_or(Vec3::Z)) };
+            if hit.is_empty() { return Err(Fail::op("no flat or round face stands along the pull direction", "name the faces, or give pull= another direction")); }
+            let parts = split(topo, &hit, What::Faces);
+            let (other, on) = match by { None => (&[][..], vec![]), Some(s) => { let t = topology(&input[3])?; (&bodies(&input[2])?[..], split(t, &pick(s, t, What::Faces)?, What::Faces)) } };
+            let by = match (plane, on.iter().position(|p| !p.is_empty())) { (Some(f), _) => By::Plane(*f), (None, Some(i)) => By::Faces(&other[i], &on[i]), _ => return Err(Fail::op("no surface is given to part at", "such as part=10 for a height, or a surface")) };
+            let how = Parting { by, pull: *pull, above: *above, below: *below, level: *level, ledges: *ledges };
+            each(body()?, |i, b| if parts[i].is_empty() { Ok(b.clone()) } else { Ok(k.part(cx, b, &parts[i], &how)?) })?
+        }
+        Op::Roll { from, to, over, r } => {
+            let topo = topology(&input[1])?;
+            let find = |s: &Option<Sel<Ids>>| -> Res<Vec<Vec<usize>>> { Ok(match s { Some(s) => split(topo, &pick(s, topo, What::Faces)?, What::Faces), None => vec![vec![]; topo.parts.len()] }) };
+            let (a, z, c) = (find(from)?, find(to)?, find(over)?);
+            each(body()?, |i, b| match over {
+                Some(_) if c[i].is_empty() => Ok(b.clone()),
+                // several faces get a round each, unless they go on smoothly
+                Some(_) if from.is_none() => { one_by_one(k, cx, b, &c[i]) }
+                Some(_) => Ok(k.roll(cx, b, &a[i], &z[i], Ball::Over(&c[i]))?),
+                None if a[i].is_empty() && z[i].is_empty() => Ok(b.clone()),
+                None if a[i].is_empty() || z[i].is_empty() => Err(Fail::op("the two faces are on different bodies", "join the bodies first")),
+                None => Ok(k.roll(cx, b, &a[i], &z[i], Ball::Radius(*r))?),
+            })?
         }
         Op::Remove(sel) => {
             let topo = topology(&input[1])?;
@@ -463,6 +496,24 @@ fn dispatch<K: Kernel>(k: &K, job: &Job<'_, K::Body>, cx: &Ctx, warnings: &mut V
             Val::Text(format!("{solids}volume {}, area {}, box {}..{}, {} {}, {} {}, {state}", num(m.volume), num(m.area), point(b.min), point(b.max), t.faces.len(), What::Faces.word(t.faces.len()), t.edges.len(), What::Edges.word(t.edges.len())))
         }
     })
+}
+
+/// A full round over each of these faces; those that go over into each other smoothly get one together.
+fn one_by_one<K: Kernel>(k: &K, cx: &Ctx, b: &K::Body, over: &[usize]) -> Res<K::Body> {
+    let (edges, faces) = (k.edges(b)?, k.faces(b)?);
+    let (mut left, mut out) = (over.to_vec(), b.clone());
+    while let Some(f) = left.pop() {
+        let (mut g, mut i) = (vec![f], 0);
+        while let Some(f) = g.get(i).copied() {
+            for n in edges.iter().filter(|e| e.bend == Bend::Smooth && e.faces.contains(&f)).flat_map(|e| e.faces) { if let Some(p) = left.iter().position(|x| *x == n) { g.push(left.swap_remove(p)); } }
+            i += 1;
+        }
+        // where they are by now
+        let now = k.faces(&out)?;
+        let here = g.iter().map(|f| now.iter().position(|n| n.mid.dist(faces[*f].mid) < 1e-6 && (n.area - faces[*f].area).abs() < 1e-6 * n.area)).collect::<Option<Vec<_>>>().ok_or_else(|| Fail::op("one full round changes the face of the next one", "make them one after the other"))?;
+        out = k.roll(cx, &out, &[], &[], Ball::Over(&here))?;
+    }
+    Ok(out)
 }
 
 fn each<B: Send + Sync>(b: &[B], f: impl Fn(usize, &B) -> Res<B> + Sync) -> Res<Val<B>> {

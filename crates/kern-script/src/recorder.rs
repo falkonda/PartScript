@@ -593,6 +593,11 @@ impl Kernel for Recorder {
             Ok(out)
         })
     }
+    fn hollow(&self, cx: &Ctx, body: &Solid, w: &Walls<'_>) -> KResult<Solid> {
+        let mut out = self.shell(cx, body, w.open, w.wall.inside + w.wall.outside)?;
+        out.log = log(cx, "hollow", w, &[body]);
+        Ok(out)
+    }
     fn offset(&self, cx: &Ctx, body: &Solid, d: f64) -> KResult<Solid> {
         self.op(cx, || {
             let s = body.bounds.size();
@@ -635,6 +640,12 @@ impl Kernel for Recorder {
         })
     }
     fn mesh(&self, cx: &Ctx, body: &Solid, op: &crate::kernel::MeshOp) -> KResult<Solid> { self.op(cx, || { let mut out = body.clone(); out.log = log(cx, "mesh", op, &[body]); Ok(out) }) }
+    fn part(&self, cx: &Ctx, body: &Solid, faces: &[usize], how: &Parting<'_, Solid>) -> KResult<Solid> {
+        let mut out = self.draft(cx, body, faces, &Frame::WORLD, how.above)?;
+        out.log = log(cx, "part", (faces, how.pull, how.above, how.below, how.level, how.ledges), &[body]);
+        Ok(out)
+    }
+    fn roll(&self, cx: &Ctx, body: &Solid, from: &[usize], to: &[usize], ball: Ball<'_>) -> KResult<Solid> { self.op(cx, || { let mut out = body.clone(); out.log = log(cx, "roll", (from, to, ball), &[body]); Ok(out) }) }
     fn draft(&self, cx: &Ctx, body: &Solid, faces: &[usize], neutral: &Frame, angle: f64) -> KResult<Solid> {
         self.op(cx, || {
             let mut out = body.clone();

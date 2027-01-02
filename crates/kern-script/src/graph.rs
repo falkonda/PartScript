@@ -116,9 +116,14 @@ pub enum Op {
     /// Rounds whose radius changes evenly from the first to the second along each edge.
     Swell { sel: Sel<Ids>, law: Law },
     Chamfer { sel: Sel<Ids>, d1: f64, d2: f64, on: Option<Sel<Ids>>, chain: bool },
-    Shell { open: Option<Sel<Ids>>, t: f64 },
+    /// `out` of the thickness grows outwards. Some faces may have a wall of their own, which has the same share outwards.
+    Shell { open: Option<Sel<Ids>>, t: f64, out: f64, own: Vec<(Sel<Ids>, f64)> },
     /// Without a selector: everything that stands along the pull direction.
     Draft { sel: Option<Sel<Ids>>, neutral: Frame, angle: f64 },
+    /// Tilts to both sides of a line: where a plane goes through the faces, or faces of another body, which follows with its topology.
+    Part { sel: Option<Sel<Ids>>, plane: Option<Frame>, by: Option<Sel<Ids>>, pull: Vec3, above: f64, below: f64, level: Option<Vec3>, ledges: Option<bool> },
+    /// A round from faces to others over what lies between, or over chosen faces as wide as they are. Without `r` it is that one.
+    Roll { from: Option<Sel<Ids>>, to: Option<Sel<Ids>>, over: Option<Sel<Ids>>, r: f64 },
     /// Takes faces away, and those around them close the gap.
     Remove(Sel<Ids>),
     /// Moves faces along their normals.
@@ -287,8 +292,18 @@ impl Op {
             Op::Extend { sel, d } => { h.u64(129).f64(*d).u64(u64::from(sel.is_some())); sel.iter().for_each(|s| s.feed(h)); }
             Op::Replace { sel, plane, by } => { h.u64(119).u64(u64::from(plane.is_some())).u64(u64::from(by.is_some())); sel.feed(h); plane.iter().for_each(|f| feed_frame(h, f)); by.iter().for_each(|s| s.feed(h)); }
             Op::Score { sel, plane, lines, by } => { h.u64(134).u64(u64::from(plane.is_some())).u64(lines.len() as u64); sel.feed(h); plane.iter().for_each(|f| feed_frame(h, f)); lines.iter().for_each(|p| feed_profile(h, p)); by.iter().for_each(|s| s.feed(h)); }
-            Op::Shell { open, t } => { h.u64(18).f64(*t).u64(u64::from(open.is_some())); open.iter().for_each(|s| s.feed(h)); }
+            Op::Shell { open, t, out, own } => {
+                h.u64(18).f64(*t).u64(u64::from(open.is_some())); open.iter().for_each(|s| s.feed(h));
+                if *out != 0.0 || !own.is_empty() { h.f64(*out).u64(own.len() as u64); own.iter().for_each(|(s, t)| { h.f64(*t); s.feed(h); }); }
+            }
             Op::Draft { sel, neutral, angle } => { h.u64(19).f64(*angle).u64(u64::from(sel.is_some())); feed_frame(h, neutral); sel.iter().for_each(|s| s.feed(h)); }
+            Op::Part { sel, plane, by, pull, above, below, level, ledges } => {
+                h.u64(151).f64(*above).f64(*below).u64(match ledges { None => 0, Some(false) => 1, Some(true) => 2 });
+                for v in [Some(pull), level.as_ref()] { h.u64(u64::from(v.is_some())); if let Some(v) = v { h.f64(v.x).f64(v.y).f64(v.z); } }
+                h.u64(u64::from(plane.is_some())); plane.iter().for_each(|f| feed_frame(h, f));
+                for s in [sel, by] { h.u64(u64::from(s.is_some())); s.iter().for_each(|s| s.feed(h)); }
+            }
+            Op::Roll { from, to, over, r } => { h.u64(152).f64(*r); for s in [from, to, over] { h.u64(u64::from(s.is_some())); s.iter().for_each(|s| s.feed(h)); } }
             Op::Hole(HoleSpec { d, at, depth, on, cbore, csink }) => {
                 h.u64(20).f64(*d);
                 match at {
@@ -361,7 +376,9 @@ impl Op {
             Op::Fillet { .. } | Op::Swell { .. } => "fillet",
             Op::Chamfer { .. } => "chamfer",
             Op::Shell { .. } => "shell",
-            Op::Draft { .. } => "draft",
+            Op::Draft { .. } | Op::Part { .. } => "draft",
+            Op::Roll { over: Some(_), .. } => "full_round",
+            Op::Roll { .. } => "face_fillet",
             Op::Remove(_) => "remove",
             Op::Push { .. } => "offset",
             Op::Replace { .. } => "replace",
@@ -390,7 +407,7 @@ impl Op {
 
     /// The first input is a body whose features live on in the result.
     fn keeps_first(&self) -> bool {
-        matches!(self, Op::Offset(_) | Op::Mesh(_) | Op::Score { .. } | Op::Scale { .. } | Op::Flex { .. } | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fit { .. } | Op::Untrim(_) | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
+        matches!(self, Op::Offset(_) | Op::Mesh(_) | Op::Score { .. } | Op::Scale { .. } | Op::Flex { .. } | Op::Thicken(..) | Op::Half { .. } | Op::Side { .. } | Op::Extend { .. } | Op::Fit { .. } | Op::Untrim(_) | Op::Fillet { .. } | Op::Swell { .. } | Op::Chamfer { .. } | Op::Shell { .. } | Op::Draft { .. } | Op::Part { .. } | Op::Roll { .. } | Op::Remove(_) | Op::Push { .. } | Op::Take(_) | Op::Replace { .. } | Op::Hole(_))
     }
 }
 
@@ -556,7 +573,7 @@ impl Graph {
         let out = sel.map(&mut |f| {
             let (have, passing) = all.get_or_insert_with(|| {
                 let have = self.features(body, false);
-                let passing: Arc<[u32]> = have.iter().copied().filter(|f| matches!(self.maker(*f), Some(Op::Draft { .. }))).collect();
+                let passing: Arc<[u32]> = have.iter().copied().filter(|f| matches!(self.maker(*f), Some(Op::Draft { .. } | Op::Part { .. }))).collect();
                 (have, passing)
             });
             let ids = match f {
