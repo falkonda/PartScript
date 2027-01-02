@@ -1,14 +1,14 @@
 //! A solid or flat sheet with the features its faces and edges came from.
 use crate::fail::{Explain, Res};
 use crate::geom::motion;
-use crate::measure::{Info, Weight, measure, weigh};
+use crate::measure::{Carry, Info, Weight, measure, weigh};
 use crate::tri::{self, Net};
 use crate::worked::Worked;
 use kern_math::{Aabb3, Transform, Vec3};
 use kern_script::kernel::{EdgeInfo, FaceInfo, KernelError, Mass};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Builder, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Features that own a face or edge, the first one first; more than one where touching faces
@@ -132,6 +132,8 @@ pub struct Inner {
     id: u64,
     /// The same shape in another place, which knows its sizes already, and the way from there.
     kin: Option<(Body, Transform)>,
+    /// What is known of its faces from the body it was made from, until it has been measured.
+    carry: Mutex<Option<Arc<Carry>>>,
     info: Worked<Res<Info>>,
     weight: Worked<Res<Weight>>,
     reach: Worked<Aabb3>,
@@ -154,7 +156,7 @@ impl Body {
     fn with(shape: Shape, parts: Parts, face_tags: Vec<Tags>, edge_tags: Vec<Tags>, sheet: bool, net: Option<Net>) -> Self {
         debug_assert!(parts.faces.len() == face_tags.len() && parts.edges.len() == edge_tags.len());
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self(Arc::new(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, net, face_tags, edge_tags, kin: None, info: Worked::new(), weight: Worked::new(), reach: Worked::new(), tidy: Worked::new(), lies: Worked::new() }))
+        Self(Arc::new(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, net, face_tags, edge_tags, kin: None, carry: Mutex::new(None), info: Worked::new(), weight: Worked::new(), reach: Worked::new(), tidy: Worked::new(), lies: Worked::new() }))
     }
 
     /// Everything in it belongs to one feature.
@@ -185,10 +187,14 @@ impl Body {
         self.info.get_or(|| {
             // (a box that is turned some other way is no longer tight)
             if let Some((k, t)) = self.kin() && square(t) && let Ok(i) = k.info() { return Ok(i.moved(t, self)); }
-            if let Some(m) = self.mesh() { let (mass, bounds) = (self.mass()?, m.bounds()); return Ok(Info { faces: vec![tri::face(m, bounds, mass.area, &self.face_tags[0])], edges: vec![], mass, bounds }); }
-            measure(self, &self.weight)
+            if let Some(m) = self.mesh() { let (mass, bounds) = (self.mass()?, m.bounds()); return Ok(Info { faces: vec![tri::face(m, bounds, mass.area, &self.face_tags[0])], edges: vec![], mass, bounds, raw: None }); }
+            let i = measure(self, &self.weight, self.carry());
+            if let Ok(mut c) = self.carry.lock() { *c = None; }
+            i
         }).as_ref().map_err(KernelError::clone)
     }
+    fn carry(&self) -> Option<Arc<Carry>> { self.carry.lock().ok()?.clone() }
+    pub(crate) fn carrying(self, c: Option<Carry>) -> Self { if let Ok(mut l) = self.carry.lock() { *l = c.map(Arc::new); } self }
     /// What was measured before, if anything.
     pub fn known(&self) -> Option<&Info> { self.info.get()?.as_ref().ok() }
     /// A box about as large as the body, always the same one for it. It comes much sooner than [`Body::bounds`].
@@ -201,7 +207,7 @@ impl Body {
     pub fn mass(&self) -> Res<Mass> {
         if let Some(i) = self.known() { return Ok(i.mass); }
         if let Some((k, t)) = self.kin() { let m = k.mass()?; return Ok(Mass { center: t.point(m.center), ..m }); }
-        self.weight.get_or(|| if let Some(m) = self.mesh() { Ok(Weight::only(tri::mass(m, self.sheet))) } else { weigh(self) }).as_ref().map(|w| w.mass).map_err(KernelError::clone)
+        self.weight.get_or(|| if let Some(m) = self.mesh() { Ok(Weight::only(tri::mass(m, self.sheet))) } else { weigh(self, self.carry()) }).as_ref().map(|w| w.mass).map_err(KernelError::clone)
     }
     /// Whether [`crate::merge::merge`] has nothing to do.
     pub fn tidy(&self) -> bool { *self.tidy.get_or(|| !crate::merge::wanted(self)) }
