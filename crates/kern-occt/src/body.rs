@@ -264,8 +264,10 @@ impl Body {
         if let Some((k, t)) = self.kin() { let m = k.mass()?; return Ok(Mass { center: t.point(m.center), ..m }); }
         self.weight.get_or(|| if let Some(m) = self.mesh() { Ok(Weight::only(tri::mass(m, self.sheet))) } else { weigh(self, self.carry()) }).as_ref().map(|w| w.mass).map_err(KernelError::clone)
     }
+    /// It went through [`crate::merge::merge`]. What still stands apart after that cannot be merged, and is not tried again and again.
+    pub(crate) fn settled(self) -> Self { let _ = self.home.settled.set(()); self }
     /// Whether [`crate::merge::merge`] has nothing to do.
-    pub fn tidy(&self) -> bool { *self.tidy.get_or(|| !crate::merge::wanted(self)) }
+    pub fn tidy(&self) -> bool { self.home.settled.get().is_some() || *self.tidy.get_or(|| !crate::merge::wanted(self)) }
     /// Whether [`Body::mass`] answers at once. For free-form faces it may take seconds.
     pub fn is_weighed(&self) -> bool { self.was.is_some() || self.info.get().is_some() || self.weight.get().is_some() || self.kin().is_some_and(|k| k.0.is_weighed()) }
     pub fn bounds(&self) -> Res<Aabb3> { Ok(self.info()?.bounds) }

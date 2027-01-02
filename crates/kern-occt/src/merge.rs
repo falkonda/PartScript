@@ -854,7 +854,7 @@ pub fn merge(b: Body) -> Body {
         if n.parts.open_edges() > if b.sheet { usize::MAX - 1 } else { b.parts.open_edges() } || (x.volume - y.volume).abs() > 1e-9 * x.area * size || (x.area - y.area).abs() > 1e-9 * x.area { note(WHAT, &(x, y, n.parts.open_edges())); return give_up("merging changed the shape"); }
         Ok(Some(n))
     });
-    match done { Ok(Some(n)) => n, Ok(None) => b, Err(e) => { note("merge", &e.message); b } }
+    match done { Ok(Some(n)) => n, Ok(None) => b, Err(e) => { note("merge", &e.message); b } }.settled()
 }
 
 /// Whether a round face is opened along a line that runs aslant around it.

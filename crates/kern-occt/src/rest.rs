@@ -26,7 +26,7 @@ struct Rest { shape: Shape, sheet: bool, faces: Lists, edges: Lists, raw: Option
 enum State { Awake(Arc<Inner>), Asleep(Box<Rest>) }
 
 /// Where a body lies, for everybody who holds it.
-pub struct Home { pub id: u64, pub faces: usize, pub edges: usize, pub news: OnceLock<[usize; 2]>, size: usize, used: AtomicU64, state: Mutex<State> }
+pub struct Home { pub id: u64, pub faces: usize, pub edges: usize, pub news: OnceLock<[usize; 2]>, pub settled: OnceLock<()>, size: usize, used: AtomicU64, state: Mutex<State> }
 
 static CLOCK: AtomicU64 = AtomicU64::new(1);
 /// Faces and edges of all bodies that are awake.
@@ -48,7 +48,7 @@ impl Home {
     pub fn new(b: Inner) -> Arc<Self> {
         let (faces, edges) = (b.parts.faces.len(), b.parts.edges.len());
         let size = if b.net.is_some() || faces + edges < LITTLE { 0 } else { faces + edges };
-        let h = Arc::new(Self { id: b.id, faces, edges, news: OnceLock::new(), size, used: AtomicU64::new(CLOCK.fetch_add(1, Ordering::Relaxed)), state: Mutex::new(State::Awake(Arc::new(b))) });
+        let h = Arc::new(Self { id: b.id, faces, edges, news: OnceLock::new(), settled: OnceLock::new(), size, used: AtomicU64::new(CLOCK.fetch_add(1, Ordering::Relaxed)), state: Mutex::new(State::Awake(Arc::new(b))) });
         if size > 0 {
             if let Ok(mut l) = ALL.lock() { l.push(Arc::downgrade(&h)); }
             AWAKE.fetch_add(size, Ordering::Relaxed);

@@ -124,7 +124,7 @@ fn near_with(cx: &Ctx, op: Operation, a: &Body, b: &[&Body], cut: &mut bool) -> 
     let may_cut = std::mem::replace(cut, false);
     let fuse = match op { Operation::Fuse => true, Operation::Cut => false, _ => return Ok(None) };
     let whole = |b: &Body| !b.sheet && b.parts.open_edges() == 0 && all(&b.shape, ShapeEnum::Shell).len() == 1;
-    if a.parts.faces.len() < FEW || b.is_empty() || b.len() > TOOLS || !whole(a) || !b.iter().all(|b| whole(b)) || !a.tidy() { return Ok(None); }
+    if a.parts.faces.len() < FEW || b.is_empty() || b.len() > TOOLS || !whole(a) || !b.iter().all(|b| whole(b)) || !a.tidy() { note("near not for this", &(a.parts.faces.len(), b.len(), whole(a), b.iter().all(|b| whole(b)), a.tidy())); return Ok(None); }
     let boxes: Vec<Aabb3> = b.iter().map(|b| reach(b)).collect::<Res<_>>()?;
     if boxes.iter().enumerate().any(|(i, x)| boxes[..i].iter().any(|y| y.intersects(x))) { return Ok(None); }
     let hair = 1e-6 + b.iter().map(|b| coarse(b)).fold(coarse(a), f64::max);
@@ -134,7 +134,7 @@ fn near_with(cx: &Ctx, op: Operation, a: &Body, b: &[&Body], cut: &mut bool) -> 
         let x = x.inflate(hair + if crate::measure::elementary(&a.parts.faces[*i]) { 0.0 } else { 1e-3 * x.size().norm() });
         boxes.iter().any(|b| b.intersects(&x))
     }).collect();
-    if touched.is_empty() || touched.len() * 2 > info.len() || grazing(&touched.iter().map(|i| &a.parts.faces[*i]).collect::<Vec<_>>(), b) { return Ok(None); }
+    if touched.is_empty() || touched.len() * 2 > info.len() || grazing(&touched.iter().map(|i| &a.parts.faces[*i]).collect::<Vec<_>>(), b) { note("near refuses", &(touched.len(), info.len())); return Ok(None); }
     let no = |why: &str| { note("only near faces", &why); Ok(None) };
 
     // The faces near the tools as a small body of their own.
@@ -393,7 +393,7 @@ fn finish(a: &Body, near: &[bool], slims: &[Option<Slim>], new: &Body) -> Res<Op
     let f = old.iter().map(|i| a.face_tags[*i].clone()).chain(new.face_tags.iter().cloned()).collect();
     let same = |s: &Shape| (0..near.len()).filter(|i| near[*i]).find(|i| a.parts.faces[*i].as_shape().is_equal(s));
     let carry = Carried { from: a.clone(), faces: old.iter().map(|i| Some(*i)).chain(news.iter().map(same)).collect(), edges: was }.of(&parts);
-    Ok(Some(Body::new(shape, parts, f, e).carrying(carry)))
+    Ok(Some(Body::new(shape, parts, f, e).carrying(carry).settled()))
 }
 
 #[cfg(test)]
