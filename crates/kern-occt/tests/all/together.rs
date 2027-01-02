@@ -98,3 +98,19 @@ fn a_wrong_piece_is_never_handed_out() {
     if let Some(c) = r.bodies.iter().find(|b| b.0 == "c") { let v: f64 = c.1.iter().map(|b| b.mass().unwrap().volume).sum(); assert!(v > 3000.0, "{v}"); }
     assert!(!r.to_string().contains("do not overlap"), "{r}");
 }
+
+/// A hole that breaks through a side parts the edge above it. Rounds and chamfers went on along the whole of it only up to a size, and then
+/// stopped after the chosen side without a word. Made before the hole or after it, the part has to be the same.
+#[test]
+fn a_gap_in_an_edge_stops_no_round() {
+    let cases: Vec<(&str, f64)> = ["fillet", "chamfer"].into_iter().flat_map(|c| [0.5, 1.0, 1.5, 1.9, 2.0].map(|r| (c, r))).collect();
+    all(&cases, |(call, r)| {
+        let part = "b=rect(36,20,r=2).extrude(25)\n";
+        let (hole, edge) = ("b-=cylinder(d=8,h=30).at(-6,-13,0)\n", format!("b.{call}({r},near(18,0,25))\n"));
+        let v = |s: &str| { let r = run(s); assert!(r.ok() && !r.to_string().contains("only the chosen"), "{s}\n{r}"); r.bodies[0].1.iter().map(|b| b.mass().unwrap().volume).sum::<f64>() };
+        let (a, b) = (v(&format!("{part}{edge}{hole}")), v(&format!("{part}{hole}{edge}")));
+        assert!((a - b).abs() < 1e-3, "{call} {r}: {a} and {b}");
+    });
+    let r = run("b=rect(36,20,r=2).extrude(25)\nb-=cylinder(d=8,h=30).at(-6,-13,0)\nb.fillet(4,near(18,0,25))");
+    assert!(r.ok() && r.to_string().contains("only the chosen edges were rounded"), "{r}");
+}
