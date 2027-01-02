@@ -5,7 +5,7 @@ use crate::fail::{Explain, Res};
 use crate::geom::{Curve, Surf, SurfKind, at};
 use crate::measure::Skin;
 use kern_math::{Aabb3, Vec2, Vec3};
-use kern_script::kernel::{BoolOp, Ctx, KernelError};
+use kern_script::kernel::{BoolOp, Chamfer, Ctx, KernelError};
 use occt_classify::brep_class::FaceClassifier;
 use occt_extrema2::brep_extrema::DistShapeShape;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
@@ -27,6 +27,8 @@ pub struct Aside<'a> {
     pub plain: Body,
     /// Its edges as those of the whole body.
     edges: Vec<usize>,
+    /// The same for its faces. A lid has a number that no face has.
+    faces: Vec<usize>,
     loops: Vec<Loop>,
     /// Where the plain body stands on another part of the whole one, or opens into it. Lids close it there.
     lids: Vec<Loop>,
@@ -148,9 +150,12 @@ impl<'a> Aside<'a> {
         let carry = plain.same_as(b).of(&plain.parts);
         let plain = plain.carrying(carry);
         if plain.parts.open_edges() > 0 { return Ok(None); }
-        Ok(Some(Self { from: b, plain, edges, loops, lids, turned, off }))
+        Ok(Some(Self { from: b, plain, edges, faces: order, loops, lids, turned, off }))
     }
 
+    /// A chamfer of the whole body for the plain one.
+    pub fn bevel(&self, c: &Chamfer) -> Option<Chamfer> { Some(Chamfer { face: match c.face { Some(f) => Some(self.faces.iter().position(|g| *g == f)?), None => None }, ..*c }) }
+    pub fn tell(&self, k: &mut crate::again::Key, c: &Chamfer) { k.num(c.d1).num(c.d2).int(self.bevel(c).and_then(|c| c.face).map_or(0, |f| f + 1)); }
     pub fn edge(&self, i: usize) -> Option<usize> { self.edges.iter().position(|e| *e == i) }
 
     /// What fills a hole or a pocket that was set aside. None for a block, or for a hollow without a way out.

@@ -69,6 +69,7 @@ pub fn again<T: Clone + Send + Sync + 'static>(k: Key, size: impl Fn(&T) -> usiz
         let now = l.clock;
         if let Some(s) = l.all.get_mut(&k.told) { s.used = now; if let Some(t) = s.got.downcast_ref::<T>() { return Ok(t.clone()); } }
     }
+    crate::fail::note("new work", &(k.told.iter().take_while(|c| **c < 128).map(|c| *c as u8 as char).collect::<String>(), k.told.len(), k.told.iter().skip(8).take(24).collect::<Vec<_>>()));
     let t = work()?;
     let size = 1 + k.hold.len() + size(&t);
     if let Ok(mut l) = kept().lock() {
