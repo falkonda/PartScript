@@ -53,6 +53,7 @@ repairs. On that revision [brep-conformance](https://github.com/springcraft-ai/b
 | `0050` | a line between two surfaces that become parallel towards their common border reaches it: a twisted bar joined with its mirror image came out wrong |
 | `0051` | a speck of a section line, less than the tolerance, no longer takes all lines of its two faces along: a rod half in the flat end of a disc cut nothing |
 | `0052` | a section beside the pole of a ball is laid anew from its places: a rod through a ball, its side less than a thousandth of a millimetre beside the pole, cut nothing |
+| `0053` | bodies of other programs that came in damaged are read as they are meant: a face with the wrong side, a hole joined with the border by a line, a ball whose axis comes out within a face, a cone on several arcs, an edge across the beginning of a closed spline surface, a hollow in the same shell |
 
 `setup.sh` fetches the public revision into `.kernel` (about 30 MB), applies the patches in order and
 compares the result with `expected-tree`, the git tree that was tested. `[patch]` in `Cargo.toml`
