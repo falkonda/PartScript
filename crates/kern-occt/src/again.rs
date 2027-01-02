@@ -25,6 +25,7 @@ impl Key {
         self.told.push(s.tshape_addr() as u64 * 4 + match s.orientation() { Orientation::Forward => 0, Orientation::Reversed => 1, Orientation::Internal => 2, Orientation::External => 3 });
         self.place(s.location());
     }
+    pub fn hold(&mut self, s: &Shape) { self.shape(s); self.hold.push(s.clone()); }
     fn place(&mut self, l: &occt_topo::Location) {
         if l.is_identity() { self.told.push(0); return; }
         let Some(t) = motion(l) else { self.blank = true; return };
@@ -69,7 +70,6 @@ pub fn again<T: Clone + Send + Sync + 'static>(k: Key, size: impl Fn(&T) -> usiz
         let now = l.clock;
         if let Some(s) = l.all.get_mut(&k.told) { s.used = now; if let Some(t) = s.got.downcast_ref::<T>() { return Ok(t.clone()); } }
     }
-    crate::fail::note("new work", &(k.told.iter().take_while(|c| **c < 128).map(|c| *c as u8 as char).collect::<String>(), k.told.len(), k.told.iter().skip(8).take(24).collect::<Vec<_>>()));
     let t = work()?;
     let size = 1 + k.hold.len() + size(&t);
     if let Ok(mut l) = kept().lock() {

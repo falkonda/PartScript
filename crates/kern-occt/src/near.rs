@@ -7,6 +7,7 @@ use crate::boolean::{History, coarse, reach, swept, trace};
 use crate::fail::{Explain, Res, note};
 use crate::geom::{Curve, CurveKind, Surf, SurfKind};
 use crate::again::{Key, again};
+use crate::chord::{self, Chord};
 use crate::measure::{Carried, Skin};
 use crate::merge::merge_near;
 use kern_math::{Aabb3, Point2};
@@ -75,33 +76,52 @@ fn grazing(a: &[&Face], b: &[&Body]) -> bool {
 
 /// A flat face without its holes that lie apart from all tools: nothing happens to them, but looking at hundreds of them is most of the
 /// work on a large face. They are put back into the piece that they lie in.
-struct Slim { face: Face, holes: Vec<Shape> }
+struct Slim { face: Face, holes: Vec<Shape>, /** Its long outline is cut short too. */ chords: Vec<Chord> }
 
 /// Fewer holes than this are not worth it.
 const HOLES: usize = 6;
 
-/// `hair` is how far apart they have to be.
-fn slim(f: &Face, boxes: &[Aabb3], hair: f64) -> Res<Option<Slim>> {
+/// `hair` is how far apart they have to be. `held` tells which edges have to stay, if the outline may be cut short.
+fn slim(f: &Face, boxes: &[Aabb3], hair: f64, held: Option<&dyn Fn(&Shape) -> bool>) -> Res<Option<Slim>> {
     let s = f.as_shape().oriented(Orientation::Forward);
     let wires = children(&s);
-    if wires.len() <= HOLES || !matches!(Surf::of(f)?.kind, SurfKind::Plane) { return Ok(None); }
+    let surf = Surf::of(f)?;
+    if !matches!(surf.kind, SurfKind::Plane) { return Ok(None); }
+    let (far, near) = if wires.len() <= HOLES { (vec![], (0..wires.len()).collect()) } else { apart(&wires, boxes, hair) };
+    let holes = far.len() >= HOLES;
+    let near: Vec<Shape> = if holes { near.into_iter().map(|i| wires[i].clone()).collect() } else { wires.clone() };
+    let short = match held { Some(h) => chord::short(&surf, &near, boxes, hair, h)?, None => None };
+    if short.is_none() && !holes { return Ok(None); }
+    let (near, chords) = short.unwrap_or((near, vec![]));
+    let (surface, at) = bt::surface(f);
+    let face = Builder.make_face_loc(Some(surface.because("a face has no surface")?), &at, bt::tolerance_face(f));
+    for w in &near { Builder.add(face.as_shape(), w).because(WHAT)?; }
+    Ok(Some(Slim { face: face.oriented(f.as_shape().orientation()), holes: if holes { far.into_iter().map(|i| wires[i].clone()).collect() } else { vec![] }, chords }))
+}
+
+/// The holes that lie apart from all tools, and the other loops.
+fn apart(wires: &[Shape], boxes: &[Aabb3], hair: f64) -> (Vec<usize>, Vec<usize>) {
     // the box of each, if it is known exactly
     let reach = |w: &Shape| -> Option<Aabb3> {
         children(w).into_iter().try_fold(Aabb3::EMPTY, |b, e| { let c = Curve::of(&Edge::from_shape_unchecked(e))?; (!matches!(c.kind, CurveKind::Other)).then(|| b.union(c.bounds())) })
     };
     let all: Vec<Option<Aabb3>> = wires.iter().map(reach).collect();
     // The outline is around all others.
-    let Some(outline) = (0..all.len()).max_by(|a, b| { let d = |i: &usize| all[*i].map_or(f64::INFINITY, |b| b.size().norm()); d(a).total_cmp(&d(b)) }) else { return Ok(None) };
-    let apart = |i: usize| i != outline && all[i].is_some_and(|w| { let w = w.inflate(hair); !boxes.iter().any(|b| b.intersects(&w)) });
-    let (far, near): (Vec<usize>, Vec<usize>) = (0..wires.len()).partition(|i| apart(*i));
-    if far.len() < HOLES { return Ok(None); }
-    let (surface, at) = bt::surface(f);
-    let face = Builder.make_face_loc(Some(surface.because("a face has no surface")?), &at, bt::tolerance_face(f));
-    for i in near { Builder.add(face.as_shape(), &wires[i]).because(WHAT)?; }
-    Ok(Some(Slim { face: face.oriented(f.as_shape().orientation()), holes: far.into_iter().map(|i| wires[i].clone()).collect() }))
+    let outline = (0..all.len()).max_by(|a, b| { let d = |i: &usize| all[*i].map_or(f64::INFINITY, |b| b.size().norm()); d(a).total_cmp(&d(b)) });
+    (0..wires.len()).partition(|i| Some(*i) != outline && all[*i].is_some_and(|w| { let w = w.inflate(hair); !boxes.iter().any(|b| b.intersects(&w)) }))
 }
 
 pub fn near(cx: &Ctx, op: Operation, a: &Body, b: &[&Body]) -> Res<Option<Body>> {
+    // (with outlines cut short first, if there are any)
+    let mut cut = true;
+    let r = near_with(cx, op, a, b, &mut cut);
+    if cut && !matches!(r, Ok(Some(_))) { cut = false; return near_with(cx, op, a, b, &mut cut); }
+    r
+}
+
+/// `cut` says whether long outlines may be cut short, and then whether one was.
+fn near_with(cx: &Ctx, op: Operation, a: &Body, b: &[&Body], cut: &mut bool) -> Res<Option<Body>> {
+    let may_cut = std::mem::replace(cut, false);
     let fuse = match op { Operation::Fuse => true, Operation::Cut => false, _ => return Ok(None) };
     let whole = |b: &Body| !b.sheet && b.parts.open_edges() == 0 && all(&b.shape, ShapeEnum::Shell).len() == 1;
     if a.parts.faces.len() < FEW || b.is_empty() || b.len() > TOOLS || !whole(a) || !b.iter().all(|b| whole(b)) || !a.tidy() { return Ok(None); }
@@ -118,33 +138,41 @@ pub fn near(cx: &Ctx, op: Operation, a: &Body, b: &[&Body]) -> Res<Option<Body>>
     let no = |why: &str| { note("only near faces", &why); Ok(None) };
 
     // The faces near the tools as a small body of their own.
-    let slims: Vec<Option<Slim>> = touched.iter().map(|i| slim(&a.parts.faces[*i], &boxes, hair)).collect::<Res<_>>()?;
+    let mut is_near = vec![false; info.len()];
+    touched.iter().for_each(|i| is_near[*i] = true);
     let of_a = a.index();
+    // (an edge stays where the face behind it takes part as well)
+    let held = |e: &Shape| of_a.get(e).is_none_or(|i| a.parts.edges[i].sides.iter().filter(|s| is_near[s.face]).count() != 1);
+    let slims: Vec<Option<Slim>> = touched.iter().map(|i| slim(&a.parts.faces[*i], &boxes, hair, may_cut.then_some(&held))).collect::<Res<_>>()?;
+    let chords: Vec<&Chord> = slims.iter().flatten().flat_map(|s| &s.chords).collect();
+    *cut = !chords.is_empty();
+    let stands_in = |e: &Shape| chords.iter().any(|c| c.edge.as_shape().is_same(e));
     let small = {
         let shape = compound(touched.iter().zip(&slims).map(|(i, s)| s.as_ref().map_or(&a.parts.faces[*i], |s| &s.face).as_shape().clone()))?;
         let parts = Parts::of(&shape);
         if parts.faces.len() != touched.len() { return no("a face is there twice"); }
         let tags = touched.iter().map(|i| a.face_tags[*i].clone()).collect();
-        let Some(edges) = parts.edges.iter().map(|e| of_a.get(e.edge.as_shape()).map(|i| a.edge_tags[i].clone())).collect::<Option<Vec<_>>>() else { return no("an edge is not known") };
+        let Some(edges) = parts.edges.iter().map(|e| of_a.get(e.edge.as_shape()).map(|i| a.edge_tags[i].clone()).or_else(|| stands_in(e.edge.as_shape()).then(|| vec![0]))).collect::<Option<Vec<_>>>() else { return no("an edge is not known") };
         Body::new(shape, parts, tags, edges)
     };
-    let mut is_near = vec![false; info.len()];
-    touched.iter().for_each(|i| is_near[*i] = true);
     // Its edges with an untouched face beside them, those faces numbered as they come.
     let mut beyond: Vec<usize> = vec![];
     let mut rim: Vec<Option<(usize, bool)>> = vec![];
     for e in &small.parts.edges {
         let [s] = &e.sides[..] else { rim.push(None); continue };
-        let Some(far) = of_a.get(e.edge.as_shape()).and_then(|i| a.parts.edges[i].sides.iter().find(|s| !is_near[s.face])) else { return no("an edge is open") };
-        let k = beyond.iter().position(|f| *f == far.face).unwrap_or_else(|| { beyond.push(far.face); beyond.len() - 1 });
+        let far = if stands_in(e.edge.as_shape()) { Some(info.len()) } else { of_a.get(e.edge.as_shape()).and_then(|i| a.parts.edges[i].sides.iter().find(|s| !is_near[s.face])).map(|s| s.face) };
+        let Some(far) = far else { return no("an edge is open") };
+        let k = beyond.iter().position(|f| *f == far).unwrap_or_else(|| { beyond.push(far); beyond.len() - 1 });
         rim.push(Some((k, !s.reversed)));
     }
     // Corners of the untouched faces, which bodies may also have in common where they touch in a point only.
     let fixed: Vec<Shape> = {
         let mut mine: HashMap<ShapeKey, bool> = small.parts.edges.iter().flat_map(|e| children(e.edge.as_shape())).map(|v| (ShapeKey(v), false)).collect();
         for e in a.parts.edges.iter().filter(|e| !e.sides.iter().any(|s| is_near[s.face])) { let (p, q) = top_exp::vertices(&e.edge, false); for v in [p, q] { if let Some(m) = mine.get_mut(&key(v.as_shape())) { *m = true; } } }
+        // and the ends of what stands in for others
+        let stands: HashSet<ShapeKey> = chords.iter().flat_map(|c| children(c.edge.as_shape())).map(ShapeKey).collect();
         let mut seen = HashSet::new();
-        small.parts.edges.iter().flat_map(|e| children(e.edge.as_shape())).filter(|v| mine[&key(v)] && seen.insert(key(v))).collect()
+        small.parts.edges.iter().flat_map(|e| children(e.edge.as_shape())).filter(|v| (mine[&key(v)] || stands.contains(&key(v))) && seen.insert(key(v))).collect()
     };
 
     let mut k = Key::new(if fuse { "join near" } else { "cut near" }, cx.feature);
@@ -162,6 +190,7 @@ pub fn near(cx: &Ctx, op: Operation, a: &Body, b: &[&Body]) -> Res<Option<Body>>
     })?;
     let Some((plain, merged)) = got else { return Ok(None) };
     // Merging may need some of the untouched faces after all.
+    if *cut && merged.is_err() { return Ok(None); }
     let mut want = match merged { Ok(n) => return finish(a, &is_near, &slims, &n), Err(w) => w.into_iter().map(|k| beyond[k]).collect::<Vec<_>>() };
     let mut more: Vec<usize> = vec![];
     for _ in 0..3 {
@@ -296,11 +325,15 @@ fn with(new: &Body, a: &Body, more: &[usize]) -> Res<Body> {
 
 /// The faces of `n` with the holes of the slim ones in them again. None if the place of a hole is not plain.
 fn back(slims: &[Option<Slim>], n: &Body) -> Res<Option<Vec<Shape>>> {
+    let chords: Vec<&Chord> = slims.iter().flatten().flat_map(|s| &s.chords).collect();
     let mut more: Vec<Vec<Shape>> = vec![vec![]; n.parts.faces.len()];
     let turned = |f: &Face| f.as_shape().orientation() == Orientation::Reversed;
     for s in slims.iter().flatten() {
         let mine = Surf::of(&s.face)?;
         let own: Vec<usize> = (0..more.len()).filter(|i| { let f = &n.parts.faces[*i]; Surf::of(f).is_ok_and(|o| matches!(o.kind, SurfKind::Plane) && o.same(&mine) && (o.at.z.dot(mine.at.z) > 0.0) == (turned(f) == turned(&s.face))) }).collect();
+        if s.holes.is_empty() { continue; }
+        // (a hole may lie behind what stands in for a part of the outline)
+        if own.len() > 1 && !s.chords.is_empty() { return Ok(None); }
         let skins: Vec<Skin> = if own.len() > 1 { own.iter().map(|i| Skin::of(&n.parts.faces[*i])).collect::<Res<_>>()? } else { vec![] };
         // the piece that fell into the tool is mostly too small for any
         let room: Vec<Aabb3> = if own.len() > 1 { own.iter().map(|i| all(n.parts.faces[*i].as_shape(), ShapeEnum::Edge).into_iter().filter_map(|e| Curve::of(&Edge::from_shape_unchecked(e))).fold(Aabb3::EMPTY, |b, c| b.union(c.bounds())).inflate(1e-6)).collect() } else { vec![] };
@@ -323,10 +356,12 @@ fn back(slims: &[Option<Slim>], n: &Body) -> Res<Option<Vec<Shape>>> {
     }
     n.parts.faces.iter().zip(more).map(|(f, more)| {
         let f = f.as_shape();
-        if more.is_empty() { return Ok(f.clone()); }
         let base = f.oriented(Orientation::Forward);
+        let cut = !chords.is_empty() && children(&base).iter().flat_map(children).any(|e| chords.iter().any(|c| c.edge.as_shape().is_same(&e)));
+        if more.is_empty() && !cut { return Ok(f.clone()); }
         let out = base.empty_copied();
-        for w in children(&base).iter().chain(&more) { Builder.add(&out, w).because(WHAT)?; }
+        for w in children(&base) { Builder.add(&out, &if cut { chord::long(&w, &chords)? } else { w }).because(WHAT)?; }
+        for w in &more { Builder.add(&out, w).because(WHAT)?; }
         Ok(out.oriented(f.orientation()))
     }).collect::<Res<Vec<_>>>().map(Some)
 }
@@ -420,5 +455,46 @@ mod tests {
         }
         eprintln!("{alone} of {steps} steps");
         assert!(alone * 6 > steps, "{alone} of {steps} steps");
+    }
+
+    /// Combs with teeth of all sizes, holes through their sides and pins on them: long outlines are cut short meanwhile.
+    #[test]
+    fn long_outlines_come_back_whole() {
+        let (mut alone, mut steps) = (0, 0);
+        for seed in 1..=6u64 {
+            let mut d = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let cx = |f: usize| Ctx::new(f as u32, Cancel::default());
+            let mut b = Occt.cuboid(&cx(1), &Frame::WORLD, Vec3::new(240.0, 20.0, 30.0)).unwrap();
+            let round = seed % 2 == 0;
+            for i in 2..60 {
+                let (x, z) = (d.below(58) * 4.0 - 114.0, 6.0 + d.below(6) * 3.0);
+                let i = i as u32;
+                let up = |t: Body, at: Transform| Occt.transform(&cx(i as usize), &t, &at, &[(i, i)]).unwrap();
+                let side = Transform::rotation(Vec3::ZERO, Vec3::X, std::f64::consts::FRAC_PI_2).unwrap();
+                let (t, op) = match if i < 30 { 0 } else { d.below(5) as u32 } {
+                    0 | 1 if round && d.below(2) == 0.0 => (up(Occt.cylinder(&cx(i as usize), &Frame::WORLD, 1.5, 60.0).unwrap(), side.then(&Transform::translation(Vec3::new(x, 30.0, 30.0)))), Operation::Cut),
+                    0 | 1 => (up(Occt.cuboid(&cx(i as usize), &Frame::WORLD, Vec3::new(2.0 + d.below(3), 60.0, 40.0)).unwrap(), Transform::translation(Vec3::new(x, 0.0, z))), Operation::Cut),
+                    2 => (up(Occt.cylinder(&cx(i as usize), &Frame::WORLD, 1.2, 60.0).unwrap(), side.then(&Transform::translation(Vec3::new(x, 30.0, 3.0)))), Operation::Cut),
+                    3 => (up(Occt.cylinder(&cx(i as usize), &Frame::WORLD, 1.0, 14.0).unwrap(), side.then(&Transform::translation(Vec3::new(x, 20.0, 3.0)))), Operation::Fuse),
+                    _ => (up(Occt.cuboid(&cx(i as usize), &Frame::WORLD, Vec3::new(3.0, 20.0, 5.0)).unwrap(), Transform::translation(Vec3::new(x, 0.0, 28.0))), Operation::Fuse),
+                };
+                let Ok(all) = run_all(&cx(i as usize), op, &[&b], &[&t], false) else { continue };
+                steps += 1;
+                let mut cut = true;
+                if let Some(n) = near_with(&cx(i as usize), op, &b, &[&t], &mut cut).unwrap() {
+                    if cut { alone += 1; }
+                    assert_eq!(all.len(), 1, "seed {seed} step {i}");
+                    let (m, w) = (n.mass().unwrap(), all[0].mass().unwrap());
+                    assert!((m.volume - w.volume).abs() < 1e-9 * w.volume && m.center.dist(w.center) < 1e-9, "seed {seed} step {i}: {m:?} {w:?}");
+                    assert_eq!(sorted(&n), sorted(&all[0]), "seed {seed} step {i}");
+                    assert!(crate::ask::check(&n).unwrap().is_empty(), "seed {seed} step {i}");
+                    if d.below(2) == 0.0 { b = n; continue; }
+                }
+                let Some(large) = all.into_iter().max_by(|a, b| a.mass().unwrap().volume.total_cmp(&b.mass().unwrap().volume)) else { continue };
+                b = large;
+            }
+        }
+        eprintln!("{alone} of {steps} steps with a shorter outline");
+        assert!(alone * 4 > steps, "{alone} of {steps}");
     }
 }
