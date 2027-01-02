@@ -57,6 +57,8 @@ pub struct Ring {
     pub passes: Vec<Pass>,
     mids: OnceLock<Vec<Option<Vec3>>>,
     room: OnceLock<Option<Aabb3>>,
+    /// How large a box around it is on the surface.
+    pub reach: OnceLock<Option<f64>>,
     /// Its part of the integrals over a flat face.
     pub sum: Mutex<Option<Enclosed>>,
 }
@@ -69,7 +71,7 @@ impl Ring {
             let (v, w) = top_exp::vertices(&edge, false);
             Pass { degenerated: bt::degenerated(&edge), ends: [number(v.as_shape()), number(w.as_shape())], edge, reversed }
         }).collect();
-        Self { passes, mids: OnceLock::new(), room: OnceLock::new(), sum: Mutex::new(None) }
+        Self { passes, mids: OnceLock::new(), room: OnceLock::new(), reach: OnceLock::new(), sum: Mutex::new(None) }
     }
     /// Halfway along each edge.
     pub fn mids(&self) -> &[Option<Vec3>] { self.mids.get_or_init(|| self.passes.iter().map(|p| { let c = Curve::of(&p.edge)?; Some(c.d0(0.5 * (c.a + c.b))) }).collect()) }
@@ -152,6 +154,8 @@ impl Index {
         it.for_each(|s| { map.add(s); });
         Self { map, places: vec![] }
     }
+    /// How many different ones it holds.
+    pub fn len(&self) -> usize { self.map.extent() }
     pub fn get(&self, s: &Shape) -> Option<usize> { { let i = self.map.find_index(s).checked_sub(1)?; match self.places.get(i) { None => Some(i), Some(n) => (*n != u32::MAX).then_some(*n as usize) } } }
 }
 
