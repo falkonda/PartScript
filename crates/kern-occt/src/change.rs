@@ -3,6 +3,7 @@ use crate::again::{Key, again};
 use crate::aside::Aside;
 use crate::body::{Body, all};
 use crate::boolean::{History, trace};
+use crate::familiar::familiar;
 use crate::fail::{Explain, Res, guard, note};
 use crate::geom::{Surf, SurfKind, ovec};
 use crate::grow::{self, push::Pushed};
@@ -267,7 +268,7 @@ pub fn fillet(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<B
     let on = |a: &Aside| edges.iter().map(|e| Some((a.edge(e.0)?, e.1))).collect::<Option<Vec<_>>>();
     let some = quick(cx, b, if smooth { "smooth" } else { "round" }, &chosen(edges), |k, _| edges.iter().for_each(|e| { k.num(e.1); }), |cx, p, a| on(a).map(|e| rounded(cx, p, &e, smooth)).transpose())?;
     if let Some(n) = some { return Ok(n); }
-    rounded(cx, b, edges, smooth)
+    Ok(familiar(rounded(cx, b, edges, smooth)?, b))
 }
 
 fn rounded(cx: &Ctx, b: &Body, edges: &[(usize, f64)], smooth: bool) -> Res<Body> {
@@ -334,7 +335,7 @@ pub fn alone(cx: &Ctx, b: &Body, edges: &[(usize, Strip)]) -> Res<Body> {
     let on = |a: &Aside| edges.iter().map(|(e, s)| Some((a.edge(*e)?, match s { Strip::Round(r) => Strip::Round(*r), Strip::Bevel(c) => Strip::Bevel(a.bevel(c)?) }))).collect::<Option<Vec<_>>>();
     let tell = |k: &mut Key, a: &Aside| edges.iter().for_each(|(_, s)| { match s { Strip::Round(r) => { k.num(*r).num(0.0); } Strip::Bevel(c) => a.tell(k, c) } });
     if let Some(n) = quick(cx, b, "alone", &chosen(edges), tell, |cx, p, a| on(a).map(|e| by_itself(cx, p, &e)).transpose())? { return Ok(n); }
-    by_itself(cx, b, edges)
+    Ok(familiar(by_itself(cx, b, edges)?, b))
 }
 
 fn by_itself(cx: &Ctx, b: &Body, edges: &[(usize, Strip)]) -> Res<Body> {
@@ -378,7 +379,7 @@ fn quick(cx: &Ctx, b: &Body, what: &str, edges: &[usize], tell: impl Fn(&mut Key
         for e in edges { let Some(e) = a.edge(*e) else { return Ok(None) }; k.int(e); }
         tell(&mut k, &a);
         let own = Ctx::new(cx.feature, cx.cancel.clone()).briefly(true);
-        let got = again(k, |g: &Option<(Body, Vec<(String, String)>)>| g.as_ref().map_or(0, |g| g.0.parts.faces.len()), || Ok(f(&own, &a.plain, &a)?.map(|n| (crate::familiar::familiar(n, &a.plain), own.remarks()))))?;
+        let got = again(k, |g: &Option<(Body, Vec<(String, String)>)>| g.as_ref().map_or(0, |g| g.0.parts.faces.len()), || Ok(f(&own, &a.plain, &a)?.map(|n| (familiar(n, &a.plain), own.remarks()))))?;
         let Some((n, remarks)) = got else { return Ok(None) };
         let (n, cut) = a.back(cx, &n, cx.feature)?;
         // (the port's own check was there already for everything that is new)
@@ -526,7 +527,7 @@ fn try_law(cx: &Ctx, b: &Body, v: &[usize], law: &(dyn Fn(bool) -> Law + Sync), 
 pub fn swell(cx: &Ctx, b: &Body, edges: &[usize], law: &(dyn Fn(bool) -> Law + Sync)) -> Res<Body> {
     let tell = |k: &mut Key, _: &Aside| for l in [law(false), law(true)] { k.int(l.smooth as usize).int(l.at.len()); l.at.iter().flatten().for_each(|x| { k.num(*x); }); };
     if let Some(n) = quick(cx, b, "swell", edges, tell, |cx, p, a| edges.iter().map(|e| a.edge(*e)).collect::<Option<Vec<_>>>().map(|e| swelled(cx, p, &e, law)).transpose())? { return Ok(n); }
-    swelled(cx, b, edges, law)
+    Ok(familiar(swelled(cx, b, edges, law)?, b))
 }
 
 fn swelled(cx: &Ctx, b: &Body, edges: &[usize], law: &(dyn Fn(bool) -> Law + Sync)) -> Res<Body> {
@@ -559,7 +560,7 @@ pub fn chamfer(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)]) -> Res<Body> {
     let on = |a: &Aside| edges.iter().map(|(e, c)| Some((a.edge(*e)?, a.bevel(c)?))).collect::<Option<Vec<_>>>();
     let some = quick(cx, b, "chamfer", &chosen(edges), |k, a| edges.iter().for_each(|(_, c)| a.tell(k, c)), |cx, p, a| on(a).map(|e| cut(cx, p, &e)).transpose())?;
     if let Some(n) = some { return Ok(n); }
-    cut(cx, b, edges)
+    Ok(familiar(cut(cx, b, edges)?, b))
 }
 
 fn cut(cx: &Ctx, b: &Body, edges: &[(usize, Chamfer)]) -> Res<Body> {

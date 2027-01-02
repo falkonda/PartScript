@@ -57,7 +57,7 @@ impl Parts {
                     let n = map.extent();
                     let k = map.add(&e);
                     let o = e.orientation();
-                    if k > n { edges.push(RealEdge { edge: Edge::from_shape_unchecked(e).oriented(Orientation::Forward), sides: vec![] }); }
+                    if k > n { edges.push(RealEdge { edge: Edge::from_shape_unchecked(e).oriented(Orientation::Forward), sides: Vec::with_capacity(2) }); }
                     if matches!(o, Orientation::Forward | Orientation::Reversed) {
                         edges[k - 1].sides.push(Side { face: i, wire: w, reversed: (o == Orientation::Reversed) != turned });
                     }
@@ -134,7 +134,8 @@ pub struct Inner {
     kin: Option<(Body, Transform)>,
     /// What is known of its faces from the body it was made from, until it has been measured.
     carry: Mutex<Option<Arc<Carry>>>,
-    index: OnceLock<Index>,
+    index: Mutex<Option<Arc<Index>>>,
+    news: OnceLock<[usize; 2]>,
     info: Worked<Res<Info>>,
     weight: Worked<Res<Weight>>,
     reach: Worked<Aabb3>,
@@ -157,7 +158,7 @@ impl Body {
     fn with(shape: Shape, parts: Parts, face_tags: Vec<Tags>, edge_tags: Vec<Tags>, sheet: bool, net: Option<Net>) -> Self {
         debug_assert!(parts.faces.len() == face_tags.len() && parts.edges.len() == edge_tags.len());
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self(Arc::new(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, net, face_tags, edge_tags, kin: None, carry: Mutex::new(None), index: OnceLock::new(), info: Worked::new(), weight: Worked::new(), reach: Worked::new(), tidy: Worked::new(), lies: Worked::new() }))
+        Self(Arc::new(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, net, face_tags, edge_tags, kin: None, carry: Mutex::new(None), index: Mutex::new(None), news: OnceLock::new(), info: Worked::new(), weight: Worked::new(), reach: Worked::new(), tidy: Worked::new(), lies: Worked::new() }))
     }
 
     /// Everything in it belongs to one feature.
@@ -203,9 +204,23 @@ impl Body {
             edges: self.parts.edges.iter().map(|e| edges.get(e.edge.as_shape())).collect(), from: from.clone(),
         }
     }
-    /// Finds its edges.
-    pub(crate) fn index(&self) -> &Index { self.index.get_or_init(|| self.parts.edge_index()) }
-    pub(crate) fn carrying(self, c: Option<Carry>) -> Self { if let Ok(mut l) = self.carry.lock() { *l = c.map(Arc::new); } self }
+    /// Finds its edges. Only the bodies that were worked on last keep it, because in a long part it adds up.
+    pub(crate) fn index(&self) -> Arc<Index> {
+        static LAST: Mutex<std::collections::VecDeque<std::sync::Weak<Inner>>> = Mutex::new(std::collections::VecDeque::new());
+        if let Ok(l) = self.index.lock() && let Some(i) = &*l { return i.clone(); }
+        let i = Arc::new(self.parts.edge_index());
+        if let Ok(mut l) = self.index.lock() { *l = Some(i.clone()); }
+        let old = LAST.lock().ok().and_then(|mut l| { l.push_back(Arc::downgrade(&self.0)); if l.len() > 32 { l.pop_front() } else { None } });
+        if let Some(b) = old.and_then(|b| b.upgrade()) && let Ok(mut l) = b.index.lock() { *l = None; }
+        i
+    }
+    pub(crate) fn carrying(self, c: Option<Carry>) -> Self {
+        if let Some(c) = &c { let _ = self.news.set(c.news()); }
+        if let Ok(mut l) = self.carry.lock() { *l = c.map(Arc::new); }
+        self
+    }
+    /// How many faces and edges it does not share with the body that it was made from.
+    pub fn news(&self) -> [usize; 2] { *self.news.get().unwrap_or(&[self.parts.faces.len(), self.parts.edges.len()]) }
     /// What was measured before, if anything.
     pub fn known(&self) -> Option<&Info> { self.info.get()?.as_ref().ok() }
     /// A box about as large as the body, always the same one for it. It comes much sooner than [`Body::bounds`].

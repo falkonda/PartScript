@@ -106,7 +106,9 @@ pub fn lies(b: &Body) -> Res<&[Lie]> {
             return Ok(lies(k)?.iter().zip(&b.face_tags).map(|(l, from)| Lie { sits: l.sits.moved(t), hollow: l.hollow, rim: l.rim.iter().map(|p| t.point(*p)).collect(), from: from.clone() }).collect());
         }
         if let Some(m) = b.mesh() { return Ok(vec![Lie { sits: Sits::Other, hollow: false, rim: vec![m.at(m.t[0][0])], from: b.face_tags[0].clone() }]); }
-        let mut rims: Vec<Vec<Vec3>> = vec![vec![]; b.parts.faces.len()];
+        let mut many = vec![0; b.parts.faces.len()];
+        for s in b.parts.edges.iter().flat_map(|e| &e.sides) { many[s.face] += 1; }
+        let mut rims: Vec<Vec<Vec3>> = many.into_iter().map(Vec::with_capacity).collect();
         for e in &b.parts.edges {
             let Some(c) = Curve::of(&e.edge) else { continue };
             let mid = c.d0(0.5 * (c.a + c.b));
