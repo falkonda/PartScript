@@ -213,3 +213,19 @@ fn twisted_rods_of_one_size_cross() {
         twisted_as_plain(&with(a.1, b.1), &with(0, 0));
     });
 }
+
+/// Lines that come back to the place where two bodies touch: a ring and a cut ball inside of it, and a waisted shape with itself on its side,
+/// whose seam passes the place at a tenth of a millimetre. The place has to end each line, and pieces up to the seam have to stay.
+#[test]
+fn bodies_that_touch_and_cross() {
+    let cases = [
+        ("torus(11,4)", "(sphere(9)-box(30,30,30).at(15,15,0)).at(6,0,0)", 728.7083),
+        ("loft(circle(9).at(0,0,-9),circle(5),circle(8).at(0,0,9))", "a.rotate(X,90)", 821.1060),
+    ];
+    all(&cases, |(a, b, shared)| {
+        let r = run(&format!("a={a}\nb={b}\nc=(a&b).volume\nprint(c,(a+b).volume+c-a.volume-b.volume,(a-b).volume+c-a.volume,(b-a).volume+c-b.volume)"));
+        assert!(r.ok(), "{a}: {r}");
+        let v: Vec<f64> = r.output[0].1.split_whitespace().map(|x| x.parse().unwrap()).collect();
+        assert!((v[0] - shared).abs() < 1e-2 && v[1..].iter().all(|x| x.abs() < 1e-2), "{a}: {v:?}");
+    });
+}

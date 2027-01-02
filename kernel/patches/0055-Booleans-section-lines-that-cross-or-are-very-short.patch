@@ -13,18 +13,20 @@ Three ways in which a part of the section of two faces was lost, mostly without 
 - The search for places to start from passes over short pieces that cut the corner of a face. The edges are
   intersected with the faces before the faces with each other: every place where an edge goes through a face now has
   to lie on a line, and if none goes there, it is traced from there (`FaceFace::set_crossings`).
+
+The ends of a closed line may miss each other by as much as the line may be off: it got a vertex for each and stayed open.
 ---
- .../occt-bopds/src/bopalgo/pave_filler_6.rs   |  19 +
+ .../occt-bopds/src/bopalgo/pave_filler_6.rs   |  23 +-
  .../src/intpatch/impprm/decompose.rs          |   3 +
  crates/occt-inttools/src/exact_section.rs     |  16 +-
  crates/occt-inttools/src/face_face.rs         |  46 +-
  crates/occt-inttools/src/lib.rs               |   1 +
- crates/occt-inttools/src/touch.rs             | 474 ++++++++++++++++++
- 6 files changed, 549 insertions(+), 10 deletions(-)
+ crates/occt-inttools/src/touch.rs             | 505 ++++++++++++++++++
+ 6 files changed, 583 insertions(+), 11 deletions(-)
  create mode 100644 crates/occt-inttools/src/touch.rs
 
 diff --git a/crates/occt-bopds/src/bopalgo/pave_filler_6.rs b/crates/occt-bopds/src/bopalgo/pave_filler_6.rs
-index 34b0e7b..b7e9b1a 100644
+index 34b0e7b..dcfe2a0 100644
 --- a/crates/occt-bopds/src/bopalgo/pave_filler_6.rs
 +++ b/crates/occt-bopds/src/bopalgo/pave_filler_6.rs
 @@ -104,6 +104,7 @@ impl PaveFiller {
@@ -74,6 +76,17 @@ index 34b0e7b..b7e9b1a 100644
  
              if ff_algo
                  .perform(&task.f1, &task.f2, ctx)
+@@ -1915,7 +1934,9 @@ impl PaveFiller {
+             return out;
+         };
+         let bnd_nv = self.get_bound_paves(cur_ind, j);
+-        let is_closed = p1.distance(&p0) <= precision::confusion();
++        // The ends of a closed line may miss each other by as much as the line may be off. With a vertex for each, it stayed open.
++        let gap = p1.distance(&p0);
++        let is_closed = gap <= precision::confusion() || gap <= tol_r3d && ic.curve().is_some_and(|c| c.value(0.5 * (t0 + t1)).is_ok_and(|m| m.distance(&p0) > 100.0 * gap));
+         if is_closed && (bnd_nv[0] > 0 || bnd_nv[1] > 0) {
+             return out;
+         }
 diff --git a/crates/occt-intss/src/intpatch/impprm/decompose.rs b/crates/occt-intss/src/intpatch/impprm/decompose.rs
 index 316fda4..8282d29 100644
 --- a/crates/occt-intss/src/intpatch/impprm/decompose.rs
@@ -266,10 +279,10 @@ index 350c2f9..3d5c825 100644
  pub(crate) mod helpers;
 diff --git a/crates/occt-inttools/src/touch.rs b/crates/occt-inttools/src/touch.rs
 new file mode 100644
-index 0000000..33b52c3
+index 0000000..caee5bb
 --- /dev/null
 +++ b/crates/occt-inttools/src/touch.rs
-@@ -0,0 +1,474 @@
+@@ -0,0 +1,505 @@
 +//! occt-rs addition (no OCCT 8.0.2 counterpart): the places where two surfaces touch and their section crosses itself.
 +//!
 +//! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
@@ -462,6 +475,20 @@ index 0000000..33b52c3
 +            }
 +        })
 +    }
++    /// How far it is from a touch along its arms to the next border it does not lie on.
++    fn nearest(&self, hs: Hs, t: &Touch) -> Option<f64> {
++        let sides = local(hs, &t.uv)?;
++        let way_to = |way: &Vec3| {
++            let ((u1, v1), (u2, v2)) = (sides[0].rates(way), sides[1].rates(way));
++            let to = |(k, rate): (usize, f64)| {
++                let (lo, hi, _) = self.0[k];
++                let far = if rate > 0.0 { hi - t.uv[k] } else { t.uv[k] - lo };
++                (far > 1.0e-6 * (hi - lo) && rate != 0.0).then(|| far / rate.abs())
++            };
++            [u1, v1, u2, v2].into_iter().enumerate().filter_map(to).fold(f64::INFINITY, f64::min)
++        };
++        Some(t.arms.iter().map(|(way, _)| way_to(way)).fold(f64::INFINITY, f64::min))
++    }
 +    /// The same place with its parameters as close to those of `o` as whole turns allow.
 +    fn beside(&self, uv: Uv4, o: &Uv4) -> Uv4 {
 +        std::array::from_fn(|k| {
@@ -509,6 +536,10 @@ index 0000000..33b52c3
 +                continue;
 +            }
 +            (t.uv, t.inside) = (uv, beside < 1.0e-4);
++            // What lies beyond a seam or a border is another line: the zone ends before it.
++            if let (true, Some(nearest)) = (t.inside, ranges.nearest(hs, &t)) {
++                t.zone = t.zone.min(0.9 * nearest);
++            }
 +            if !found.iter().any(|o| o.p.distance(&t.p) < 1.0e-6) {
 +                found.push(t);
 +            }
@@ -546,6 +577,34 @@ index 0000000..33b52c3
 +    points
 +}
 +
++/// The pieces of a walked line that comes by a touch, with the arms they lie on. None if it does not, or comes from nowhere or goes
++/// nowhere there: then it is not one of these.
++fn parted(t: &Touch, points: Vec<PntOn2S>, hs: Hs, ranges: &Ranges) -> Option<Vec<(Vec<PntOn2S>, Vec<usize>)>> {
++    let out = |p: &PntOn2S| p.value().distance(&t.p) > t.zone;
++    let mut pieces = Vec::new();
++    let (mut piece, mut arms) = (Vec::new(), Vec::new());
++    let mut from = 0;
++    // (A closed line comes by twice, once at each end.)
++    while let Some(hit) = (from + 1..points.len()).find(|&i| off(&t.p, points[i - 1].value(), points[i].value()) <= t.zone) {
++        if let Some(before) = (from..hit).rev().find(|&i| out(&points[i])) {
++            arms.push(arm_of(t, points[before].value())?);
++            piece.extend_from_slice(&points[from..=before]);
++            piece.extend(bridge(t, &points[before], hs, ranges).into_iter().rev());
++            pieces.push((std::mem::take(&mut piece), std::mem::take(&mut arms)));
++        }
++        let Some(after) = (hit..points.len()).find(|&i| out(&points[i])) else { return Some(pieces) };
++        arms = vec![arm_of(t, points[after].value())?];
++        piece = bridge(t, &points[after], hs, ranges);
++        from = after;
++    }
++    if from == 0 {
++        return None;
++    }
++    piece.extend_from_slice(&points[from..]);
++    pieces.push((piece, arms));
++    Some(pieces)
++}
++
 +/// Parts the walked lines at the places where the surfaces touch and two lines cross, and adds the arms that are missing there.
 +/// Returns these places.
 +pub(crate) fn part_lines(
@@ -580,29 +639,14 @@ index 0000000..33b52c3
 +                continue;
 +            };
 +            let points: Vec<PntOn2S> = (1..=wl.nb_pnts()).map(|i| *wl.point(i)).collect();
-+            let out = |p: &PntOn2S| p.value().distance(&t.p) > t.zone;
-+            let Some(hit) = (1..points.len()).find(|&i| off(&t.p, points[i - 1].value(), points[i].value()) <= t.zone) else {
++            let Some(pieces) = parted(t, points, hs, &ranges) else {
 +                lines.push(line);
 +                continue;
 +            };
-+            let before = (0..hit).rev().find(|&i| out(&points[i]));
-+            let after = (hit..points.len()).find(|&i| out(&points[i]));
-+            let arm = |i: Option<usize>| i.map(|i| arm_of(t, points[i].value()));
-+            // A line that comes from nowhere or goes nowhere is not one of these.
-+            if matches!(arm(before), Some(None)) || matches!(arm(after), Some(None)) {
-+                lines.push(line);
-+                continue;
-+            }
-+            let (from, to) = (arm(before).flatten(), arm(after).flatten());
-+            if let (Some(i), Some(a)) = (before, from) {
-+                let mut piece = points[..=i].to_vec();
-+                piece.extend(bridge(t, &points[i], hs, &ranges).into_iter().rev());
-+                t.arms[a].1 |= laid(&piece, lines)?;
-+            }
-+            if let (Some(i), Some(a)) = (after, to) {
-+                let mut piece = bridge(t, &points[i], hs, &ranges);
-+                piece.extend_from_slice(&points[i..]);
-+                t.arms[a].1 |= laid(&piece, lines)?;
++            for (piece, arms) in pieces {
++                if laid(&piece, lines)? {
++                    arms.into_iter().for_each(|a| t.arms[a].1 = true);
++                }
 +            }
 +        }
 +        let bounds = ranges.0.map(|(lo, hi, _)| (lo, hi));
