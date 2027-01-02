@@ -39,13 +39,15 @@ pub struct RealEdge {
 pub struct Parts {
     pub faces: Vec<Face>,
     pub edges: Vec<RealEdge>,
+    /// Seams, and points that pose as edges.
+    pub left_out: Vec<RealEdge>,
     /// What is known of each face by itself. Bodies with the same face share it.
     pub rows: Vec<Arc<Row>>,
     pub index: Index,
 }
 
 /// One pass of an edge in a loop.
-pub struct Pass { pub edge: Edge, /** Runs against the loop. None if it lies inside of the face. */ pub reversed: Option<bool>, degenerated: bool, ends: [u32; 2] }
+pub struct Pass { pub edge: Edge, /** Runs against the loop. None if it lies inside of the face. */ pub reversed: Option<bool>, degenerated: bool, pub ends: [u32; 2] }
 
 /// What the loops of a face have been found to enclose, and as seen from where.
 pub type Enclosed = ([Vec3; 3], bool, [f64; 3]);
@@ -122,8 +124,9 @@ impl Parts {
         let mut places = Vec::with_capacity(edges.len());
         let mut n = 0;
         for (e, gone) in edges.iter().zip(gone) { if gone || e.sides.len() == 2 && e.sides[0].face == e.sides[1].face { places.push(u32::MAX); } else { places.push(n); n += 1; } }
-        if (n as usize) < edges.len() { let mut i = 0; edges.retain(|_| { i += 1; places[i - 1] != u32::MAX }); }
-        Self { faces, edges, rows, index: Index { map, places } }
+        let mut left_out = vec![];
+        if (n as usize) < edges.len() { let mut i = 0; (edges, left_out) = edges.into_iter().partition(|_| { i += 1; places[i - 1] != u32::MAX }); }
+        Self { faces, edges, left_out, rows, index: Index { map, places } }
     }
     /// Faces alone.
     pub fn bare(faces: Vec<Face>) -> Self { let rows = faces.iter().map(|_| Arc::new(Row::with(vec![]))).collect(); Self::with(faces, rows) }
