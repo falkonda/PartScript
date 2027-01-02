@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 struct Lists { ends: Vec<u32>, all: Vec<u32> }
 impl Lists {
     fn new(l: &[Tags]) -> Self {
-        let mut s = Self { ends: Vec::with_capacity(l.len()), all: Vec::with_capacity(l.iter().map(Vec::len).sum()) };
+        let mut s = Self { ends: Vec::with_capacity(l.len()), all: Vec::with_capacity(l.iter().map(|t| t.len()).sum()) };
         for t in l { s.all.extend(t); s.ends.push(s.all.len() as u32); }
         s
     }
-    fn open(&self) -> Vec<Tags> { let mut from = 0; self.ends.iter().map(|e| { let t = self.all[from..*e as usize].to_vec(); from = *e as usize; t }).collect() }
+    fn open(&self) -> Vec<Tags> { let mut from = 0; self.ends.iter().map(|e| { let t = self.all[from..*e as usize].into(); from = *e as usize; t }).collect() }
 }
 
 /// What a body keeps.
@@ -83,7 +83,9 @@ impl Home {
         }
         let (raw, carry) = b.measured();
         let rest = Rest { shape: b.shape.clone(), rows: b.parts.rows.clone(), sheet: b.sheet, faces: Lists::new(&b.face_tags), edges: Lists::new(&b.edge_tags), raw, carry, tidy: b.tidied(), last: Arc::downgrade(b) };
-        *s = State::Asleep(Box::new(rest));
+        let was = std::mem::replace(&mut *s, State::Asleep(Box::new(rest)));
+        // (there is much to clear away, and nobody has to wait for that)
+        rayon::spawn(move || drop(was));
         AWAKE.fetch_sub(self.size, Ordering::Relaxed);
     }
     pub fn is_awake(&self) -> bool { self.state.lock().is_ok_and(|s| matches!(*s, State::Awake(_))) }

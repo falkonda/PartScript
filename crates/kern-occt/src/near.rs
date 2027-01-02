@@ -125,9 +125,9 @@ fn near_with(cx: &Ctx, op: Operation, a: &Body, b: &[&Body], cut: &mut bool) -> 
     let boxes: Vec<Aabb3> = b.iter().map(|b| reach(b)).collect::<Res<_>>()?;
     if boxes.iter().enumerate().any(|(i, x)| boxes[..i].iter().any(|y| y.intersects(x))) { return Ok(None); }
     let hair = 1e-6 + b.iter().map(|b| coarse(b)).fold(coarse(a), f64::max);
-    let info = a.faces()?;
+    let info = a.rooms()?;
     let touched: Vec<usize> = (0..info.len()).filter(|i| {
-        let x = info[*i].bounds;
+        let x = info[*i];
         let x = x.inflate(hair + if a.parts.elementary(*i) { 0.0 } else { 1e-3 * x.size().norm() });
         boxes.iter().any(|b| b.intersects(&x))
     }).collect();
@@ -149,7 +149,7 @@ fn near_with(cx: &Ctx, op: Operation, a: &Body, b: &[&Body], cut: &mut bool) -> 
         let parts = Parts::of(&shape);
         if parts.faces.len() != touched.len() { return no("a face is there twice"); }
         let tags = touched.iter().map(|i| a.face_tags[*i].clone()).collect();
-        let Some(edges) = parts.edges.iter().map(|e| of_a.get(e.edge.as_shape()).map(|i| a.edge_tags[i].clone()).or_else(|| stands_in(e.edge.as_shape()).then(|| vec![0]))).collect::<Option<Vec<_>>>() else { return no("an edge is not known") };
+        let Some(edges) = parts.edges.iter().map(|e| of_a.get(e.edge.as_shape()).map(|i| a.edge_tags[i].clone()).or_else(|| stands_in(e.edge.as_shape()).then(|| smallvec![0]))).collect::<Option<Vec<_>>>() else { return no("an edge is not known") };
         Body::new(shape, parts, tags, edges)
     };
     // Its edges with an untouched face beside them, those faces numbered as they come.

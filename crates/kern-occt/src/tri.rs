@@ -36,7 +36,7 @@ fn said(e: No) -> KernelError { match e { No::Stopped => KernelError::cancelled(
 
 impl Body {
     /// A body of triangles. An open one counts as a surface.
-    pub fn of_mesh(m: Mesh, feature: u32) -> Res<Self> { of(Arc::new(m), vec![feature]) }
+    pub fn of_mesh(m: Mesh, feature: u32) -> Res<Self> { of(Arc::new(m), smallvec![feature]) }
     /// The triangles, if that is all it is.
     pub fn mesh(&self) -> Option<&Arc<Mesh>> { self.net.as_ref().map(Net::mesh) }
 }
@@ -156,7 +156,7 @@ pub fn scale(b: &Body, at: Vec3, k: Vec3) -> Res<Body> {
 
 pub fn work(cx: &Ctx, b: &Body, op: &MeshOp) -> Res<Body> {
     let stop = || cx.cancel.is_cancelled();
-    let mine = |m: Mesh| of(Arc::new(m), { let mut t: Tags = if b.net.is_some() { b.face_tags.first().cloned().unwrap_or_default() } else { crate::show::faced(b) }; if !t.contains(&cx.feature) { t.push(cx.feature); } t });
+    let mine = |m: Mesh| of(Arc::new(m), { let mut t: Tags = if b.net.is_some() { b.face_tags.first().cloned().unwrap_or_default() } else { crate::show::faced(b).into() }; if !t.contains(&cx.feature) { t.push(cx.feature); } t });
     if let MeshOp::Make { off } = op { if b.net.is_some() { return Ok(b.clone()); } return mine((*triangles_of(b, off.map_or_else(|| chord(b), Ok)?)?).clone()); }
     let Some(m) = b.mesh() else { return Err(KernelError::failed("this body is no mesh").hint("b.mesh() makes one of it")) };
     match *op {
@@ -209,6 +209,6 @@ pub fn show(b: &Body) -> Res<Shown> {
     let (at, out, tri) = kern_mesh::looks(m, CREASE);
     let big = (0..m.t.len()).max_by(|a, b| m.across(*a).norm2().total_cmp(&m.across(*b).norm2())).unwrap_or(0);
     let c = m.corners(big);
-    let face = ShownFace { sits: Sits::Other, spot: (c[0] + c[1] + c[2]) / 3.0, out: m.across(big).normalized().unwrap_or(Vec3::Z), hollow: false, from: b.face_tags.first().cloned().unwrap_or_default() };
+    let face = ShownFace { sits: Sits::Other, spot: (c[0] + c[1] + c[2]) / 3.0, out: m.across(big).normalized().unwrap_or(Vec3::Z), hollow: false, from: b.face_tags.first().map(|t| t.to_vec()).unwrap_or_default() };
     Ok(Shown { face: vec![0; at.len()], at, out, tri, faces: vec![face], edges: vec![], blank: 0 })
 }

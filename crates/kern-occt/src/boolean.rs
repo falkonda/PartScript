@@ -24,7 +24,7 @@ impl<'a> From<'a> {
 }
 
 pub fn joined<'a>(v: impl IntoIterator<Item = &'a Tags>) -> Tags {
-    let mut out: Tags = vec![];
+    let mut out: Tags = smallvec![];
     for t in v { for f in t { if !out.contains(f) { out.push(*f); } } }
     out
 }
@@ -94,7 +94,7 @@ pub fn trace(shape: Shape, from: &[&Body], h: &mut dyn History, feature: u32) ->
     }
     let parts = Parts::of(&shape);
     recognise(&parts, from, &mut faces, &mut edges);
-    let own = vec![feature];
+    let own: Tags = smallvec![feature];
     let who: Vec<Vec<usize>> = parts.faces.iter().map(|f| faces.get(f.as_shape()).map(|v| v.iter().map(|x| x.0).collect()).unwrap_or_default()).collect();
     let face_tags = parts.faces.iter().map(|f| faces.get(f.as_shape()).map_or_else(|| own.clone(), |v| joined(v.iter().map(|x| x.1)))).collect();
     let edge_tags = parts.edges.iter().map(|e| {
@@ -102,7 +102,7 @@ pub fn trace(shape: Shape, from: &[&Body], h: &mut dyn History, feature: u32) ->
         match edges.get(e.edge.as_shape()) {
             Some(v) if !apart => joined(v.iter().map(|x| x.1)),
             // a line that both of them bring along stays
-            Some(v) if v.iter().all(|x| x.1.contains(&KEPT)) => vec![feature, KEPT],
+            Some(v) if v.iter().all(|x| x.1.contains(&KEPT)) => smallvec![feature, KEPT],
             _ => own.clone(),
         }
     }).collect();

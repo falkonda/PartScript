@@ -154,7 +154,7 @@ impl<'a> Aside<'a> {
         let whole = b.parts.edge_index();
         let edges = parts.edges.iter().map(|e| whole.get(e.edge.as_shape())).collect::<Option<Vec<_>>>().because(WHAT)?;
         let order: Vec<usize> = order.into_iter().map(|k| faces.get(k).copied().unwrap_or(n + k - faces.len())).collect();
-        let (f, e) = (order.iter().map(|f| b.face_tags.get(*f).cloned().unwrap_or_else(|| vec![LID - (*f - n) as u32])).collect(), edges.iter().map(|e| b.edge_tags[*e].clone()).collect());
+        let (f, e) = (order.iter().map(|f| b.face_tags.get(*f).cloned().unwrap_or_else(|| smallvec![LID - (*f - n) as u32])).collect(), edges.iter().map(|e| b.edge_tags[*e].clone()).collect());
         let plain = Body::new(shape, parts, f, e);
         let carry = plain.same_as(b).of(&plain.parts);
         let plain = plain.carrying(carry);
@@ -256,7 +256,7 @@ impl<'a> Aside<'a> {
         let mut open: Vec<(usize, usize, Shape)> = vec![];
         let is_lid = |i: usize| (0..self.lids.len()).find(|k| n.face_tags[i].first() == Some(&(LID - *k as u32)));
         // what touched a lid touched the face that it stands for
-        let real = |t: &Tags| -> Tags { let mut v: Tags = vec![]; for t in t { let k = (LID - self.lids.len().min(100) as u32..=LID).contains(t).then(|| (LID - t) as usize).filter(|k| *k < self.lids.len()); for t in k.map_or(std::slice::from_ref(t), |k| &b.face_tags[self.lids[k].face][..]) { if !v.contains(t) { v.push(*t); } } } v };
+        let real = |t: &Tags| -> Tags { let mut v: Tags = smallvec![]; for t in t { let k = (LID - self.lids.len().min(100) as u32..=LID).contains(t).then(|| (LID - t) as usize).filter(|k| *k < self.lids.len()); for t in k.map_or(std::slice::from_ref(t), |k| &b.face_tags[self.lids[k].face][..]) { if !v.contains(t) { v.push(*t); } } } v };
         for i in 0..n.parts.faces.len() {
             let Some(k) = is_lid(i) else { continue };
             let (l, f) = (&self.lids[k], n.face(i)?);

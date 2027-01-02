@@ -708,7 +708,7 @@ fn assemble(w: &Whole, runs: &[Run], new: New, feature: u32) -> Out<Body> {
         };
         faces.push((made, b.face_tags[i].clone()));
     }
-    faces.extend(new.rounds.into_iter().map(|f| (f, vec![feature])));
+    faces.extend(new.rounds.into_iter().map(|f| (f, smallvec![feature])));
     let mut edges: Vec<(Edge, Tags)> = vec![];
     for (e, t) in b.parts.edges.iter().zip(&b.edge_tags) {
         let k = w.index(e.edge.as_shape()).because(WHAT)?;
@@ -716,6 +716,6 @@ fn assemble(w: &Whole, runs: &[Run], new: New, feature: u32) -> Out<Body> {
     }
     let known: HashSet<usize> = edges.iter().map(|e| e.0.as_shape().tshape_addr()).collect();
     let mut seen = known;
-    for (f, _) in &faces { for e in all(f, ShapeEnum::Edge) { if seen.insert(e.tshape_addr()) { edges.push((Edge::from_shape_unchecked(e), vec![feature])); } } }
+    for (f, _) in &faces { for e in all(f, ShapeEnum::Edge) { if seen.insert(e.tshape_addr()) { edges.push((Edge::from_shape_unchecked(e), smallvec![feature])); } } }
     Ok(solid(faces, edges)?)
 }

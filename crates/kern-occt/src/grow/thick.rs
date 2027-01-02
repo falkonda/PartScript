@@ -156,7 +156,7 @@ fn built(sheet: &Body, front: f64, back: f64, more: &[(usize, f64)], by: u32, ti
     id += more;
     let mut faces: Vec<Face> = sheet.parts.faces.iter().chain(&sheet.parts.faces).cloned().collect();
     // The side that lies further off is new, the other one keeps its marks.
-    let (one, two): (Vec<Tags>, Vec<Tags>) = (sheet.face_tags.clone(), vec![vec![by]; nf]);
+    let (one, two): (Vec<Tags>, Vec<Tags>) = (sheet.face_tags.clone(), vec![smallvec![by]; nf]);
     let mut tags: Vec<Tags> = if back.abs() < front.abs() { two.into_iter().chain(one).collect() } else { one.into_iter().chain(two).collect() };
 
     // The rims with their walls, and which of them end in a corner.
@@ -187,7 +187,7 @@ fn built(sheet: &Body, front: f64, back: f64, more: &[(usize, f64)], by: u32, ti
         let (p, q) = ties[v].unwrap_or((twin.v[v].0 - n * back, twin.v[v].0 + n * front));
         let c: HCurve = Arc::new(profile::line(p, q)?);
         up[v] = Some(net.e.len());
-        net.e.push(E { a: v + nv, b: v, curve: Some(Curve::new(c, None, 0.0, p.dist(q))), sort: if i == j { Sort::Seam } else { Sort::Real }, smooth: i != j && m1.dot(m2) > 0.0 && m1.cross(m2).norm() < SMOOTH, on: vec![], old: None, tags: vec![] });
+        net.e.push(E { a: v + nv, b: v, curve: Some(Curve::new(c, None, 0.0, p.dist(q))), sort: if i == j { Sort::Seam } else { Sort::Real }, smooth: i != j && m1.dot(m2) > 0.0 && m1.cross(m2).norm() < SMOOTH, on: vec![], old: None, tags: smallvec![] });
     }
     for (i, f, c, w, ahead) in &rims {
         let face = net.f.len();
@@ -226,7 +226,7 @@ fn built(sheet: &Body, front: f64, back: f64, more: &[(usize, f64)], by: u32, ti
             id += 1;
         }
         faces.push(w.face.clone());
-        tags.push(vec![by]);
+        tags.push(smallvec![by]);
     }
     let shape = compound(faces.iter().map(|f| f.as_shape().clone()))?;
     let b = Body::new(shape, Parts::bare(faces), tags, vec![]);

@@ -26,8 +26,6 @@ pub struct Info {
     pub edges: Vec<EdgeInfo>,
     pub mass: Mass,
     pub bounds: Aabb3,
-    /// The same without rounding, for bodies that are made from this one.
-    pub raw: Option<Arc<Raw>>,
 }
 
 impl Info {
@@ -45,7 +43,7 @@ impl Info {
             let (origin, also) = of(tags);
             EdgeInfo { kind, bounds: moved_box(e.bounds, t), mid: p(e.mid), origin, also, ..e.clone() }
         }).collect();
-        Self { faces, edges, mass: Mass { center: p(self.mass.center), ..self.mass }, bounds: moved_box(self.bounds, t), raw: None }
+        Self { faces, edges, mass: Mass { center: p(self.mass.center), ..self.mass }, bounds: moved_box(self.bounds, t) }
     }
 }
 
@@ -605,6 +603,20 @@ struct EdgeRaw { bounds: Aabb3, len: f64, mid: Vec3, kind: EdgeKind, bend: Bend 
 /// All of a body, and the place its integrals are measured from.
 pub struct Raw { o: Vec3, /** Bodies that are made from each other have most of them in common. */ faces: Vec<Arc<FaceRaw>>, edges: Vec<Arc<EdgeRaw>> }
 
+/// A face as far as it matters where two of them are held against each other.
+pub struct Look { pub kind: FaceKind, pub convex: Option<bool>, pub bounds: Aabb3, pub mid: Vec3 }
+
+impl Raw {
+    pub fn rooms(&self) -> impl Iterator<Item = Aabb3> { self.faces.iter().map(|f| f.bounds) }
+    pub fn looks(&self) -> impl Iterator<Item = Look> { self.faces.iter().map(|f| Look { kind: f.kind, convex: f.convex, bounds: f.bounds, mid: f.mid }) }
+    /// The box around it and how large that is.
+    pub fn bounds(&self) -> (Aabb3, f64) {
+        let b = self.rooms().fold(Aabb3::EMPTY, |a, b| a.union(b));
+        let size = if b.is_empty() { 0.0 } else { b.size().norm() };
+        (tidy_box(b, size), size)
+    }
+}
+
 /// Where the faces and edges of a body were in the one it was made from, if they are the very same ones. They need not be measured again,
 /// so a hole in a part of a thousand faces costs what its own faces cost.
 pub struct Carried { pub from: Body, pub faces: Vec<Option<usize>>, pub edges: Vec<Option<usize>> }
@@ -614,7 +626,7 @@ impl Carry { /** Faces and edges that were not there before. */ pub fn news(&sel
 
 impl Carried {
     pub fn of(self, body: &Parts) -> Option<Carry> {
-        let raw = self.from.known()?.raw.clone()?;
+        let raw = self.from.known_raw()?.clone();
         let old = &self.from.parts;
         // a flat face that was cut elsewhere still looks the same way
         let like = |i: usize, j: usize| {
@@ -710,7 +722,7 @@ impl Weight { pub fn only(mass: Mass) -> Self { Self { mass, o: Vec3::ZERO, face
 pub fn weigh(body: &Body, known: Option<Arc<Carry>>) -> Res<Weight> { Ready::new(body, known).weigh() }
 
 /// Everything. `weight` may be known already.
-pub fn measure(body: &Body, weight: &Worked<Res<Weight>>, known: Option<Arc<Carry>>) -> Res<Info> {
+pub fn measure(body: &Body, weight: &Worked<Res<Weight>>, known: Option<Arc<Carry>>) -> Res<(Arc<Raw>, Mass)> {
     let parts = &body.parts;
     let ready = Ready::new(body, known);
     let weight = weight.get_or(|| ready.weigh()).as_ref().map_err(KernelError::clone)?;
@@ -741,15 +753,13 @@ pub fn measure(body: &Body, weight: &Worked<Res<Weight>>, known: Option<Arc<Carr
         let mid = match c.kind { CurveKind::Circle { at, .. } if c.is_full() => at.o, _ => c.d0(c.half()) };
         Ok(Arc::new(EdgeRaw { kind, bounds, len: c.length(), mid, bend }))
     }).into_iter().collect::<Res<_>>()?;
-    Ok(told(body, Arc::new(Raw { o: weight.o, faces, edges }), weight.mass))
+    Ok((Arc::new(Raw { o: weight.o, faces, edges }), weight.mass))
 }
 
 /// What is said of a body by what was measured.
-pub fn told(body: &Body, raw: Arc<Raw>, mass: Mass) -> Info {
+pub fn told(body: &Body, raw: &Raw, mass: Mass) -> Info {
     let (faces, edges, parts) = (&raw.faces, &raw.edges, &body.parts);
-    let bounds = faces.iter().fold(Aabb3::EMPTY, |a, b| a.union(b.bounds));
-    let size = if bounds.is_empty() { 0.0 } else { bounds.size().norm() };
-    let bounds = tidy_box(bounds, size);
+    let (bounds, size) = raw.bounds();
 
     let origin = |t: &[u32]| (Origin { feature: t[0], role: 0 }, t[1..].iter().copied().filter(|f| *f != crate::score::KEPT).collect::<Vec<_>>());
     let of_faces = faces.iter().zip(&body.face_tags).map(|(r, t)| { let (origin, also) = origin(t); FaceInfo { kind: r.kind, bounds: tidy_box(r.bounds, size), mid: tidy(r.mid, size), area: r.sum.area, convex: r.convex, origin, also } }).collect();
@@ -759,7 +769,7 @@ pub fn told(body: &Body, raw: Arc<Raw>, mass: Mass) -> Info {
         let inner = e.sides.iter().any(|s| faces[s.face].holes.contains(&s.wire));
         EdgeInfo { kind: r.kind, bounds: tidy_box(r.bounds, size), len: r.len, mid: tidy(r.mid, size), bend: r.bend, inner, faces: sides, origin, also }
     }).collect();
-    Info { faces: of_faces, edges: of_edges, mass, bounds, raw: Some(raw) }
+    Info { faces: of_faces, edges: of_edges, mass, bounds }
 }
 
 fn bend<'a>(e: &crate::body::RealEdge, c: &Curve, skin: &dyn Fn(usize) -> Res<&'a Skin>) -> Res<Bend> {

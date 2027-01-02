@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Features that own a face or edge, the first one first; more than one where touching faces
 /// in one plane or cylinder became one.
-pub type Tags = Vec<u32>;
+pub type Tags = smallvec::SmallVec<[u32; 2]>;
+/// The passes along an edge.
+pub type Sides = smallvec::SmallVec<[Side; 2]>;
 
 /// One pass of a face's boundary along an edge.
 #[derive(Clone, Debug)]
@@ -30,7 +32,7 @@ pub struct Side {
 pub struct RealEdge {
     pub edge: Edge,
     /// Two for a closed body, one at the rim of a sheet.
-    pub sides: Vec<Side>,
+    pub sides: Sides,
     /// Numbers for its two corners. Two corners may have the same one, but one corner has always the same.
     pub ends: [u32; 2],
 }
@@ -118,7 +120,7 @@ impl Parts {
                 for (at, p) in ring.passes.iter().enumerate() {
                     let n = map.extent();
                     let k = map.add(p.edge.as_shape());
-                    if k > n { edges.push(RealEdge { edge: p.edge.clone(), sides: Vec::with_capacity(2), ends: p.ends }); gone.push(p.degenerated); }
+                    if k > n { edges.push(RealEdge { edge: p.edge.clone(), sides: Sides::new(), ends: p.ends }); gone.push(p.degenerated); }
                     if let Some(r) = p.reversed { edges[k - 1].sides.push(Side { face: i, wire: w, at: at as u32, reversed: r != turned }); }
                 }
             }
@@ -207,8 +209,8 @@ pub struct Inner {
     /// What is known of its faces from the body it was made from, until it has been measured.
     carry: Mutex<Option<Arc<Carry>>>,
     info: Worked<Res<Info>>,
-    /// What was measured before it rested.
-    was: Option<(Arc<Raw>, Mass)>,
+    /// What was measured, before it is told. That of a copy is with the body it is a copy of.
+    raw: Worked<Res<(Arc<Raw>, Mass)>>,
     weight: Worked<Res<Weight>>,
     reach: Worked<Aabb3>,
     tidy: Worked<bool>,
@@ -231,14 +233,15 @@ impl Inner {
     pub(crate) fn again(id: u64, shape: Shape, sheet: bool, parts: Parts, face_tags: Vec<Tags>, edge_tags: Vec<Tags>, was: Option<(Arc<Raw>, Mass)>, carry: Option<Arc<Carry>>, tidy: Option<bool>) -> Self {
         let t = Worked::new();
         if let Some(v) = tidy { t.get_or(|| v); }
-        Self { id, shape, sheet, parts, net: None, face_tags, edge_tags, kin: OnceLock::new(), carry: Mutex::new(carry), info: Worked::new(), was, weight: Worked::new(), reach: Worked::new(), tidy: t, lies: Worked::new() }
+        let raw = Worked::new();
+        if let Some(w) = was { raw.get_or(|| Ok(w)); }
+        Self { id, shape, sheet, parts, net: None, face_tags, edge_tags, kin: OnceLock::new(), carry: Mutex::new(carry), info: Worked::new(), raw, weight: Worked::new(), reach: Worked::new(), tidy: t, lies: Worked::new() }
     }
     pub(crate) fn kin(&self) -> Option<&(Body, Transform)> { self.kin.get() }
     pub(crate) fn tidied(&self) -> Option<bool> { self.tidy.get().copied() }
     /// What was measured, and what is known of its faces if nothing was.
     pub(crate) fn measured(&self) -> (Option<(Arc<Raw>, Mass)>, Option<Arc<Carry>>) {
-        let raw = self.info.get().and_then(|i| { let i = i.as_ref().ok()?; Some((i.raw.clone()?, i.mass)) }).or_else(|| self.was.clone());
-        (raw, self.carry.lock().ok().and_then(|c| c.clone()))
+        (self.raw.get().and_then(|r| r.as_ref().ok()).cloned(), self.carry.lock().ok().and_then(|c| c.clone()))
     }
 }
 
@@ -248,13 +251,13 @@ impl Body {
     fn with(shape: Shape, parts: Parts, face_tags: Vec<Tags>, edge_tags: Vec<Tags>, sheet: bool, net: Option<Net>) -> Self {
         debug_assert!(parts.faces.len() == face_tags.len() && parts.edges.len() == edge_tags.len());
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self::from(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, net, face_tags, edge_tags, kin: OnceLock::new(), carry: Mutex::new(None), info: Worked::new(), was: None, weight: Worked::new(), reach: Worked::new(), tidy: Worked::new(), lies: Worked::new() })
+        Self::from(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, net, face_tags, edge_tags, kin: OnceLock::new(), carry: Mutex::new(None), info: Worked::new(), raw: Worked::new(), weight: Worked::new(), reach: Worked::new(), tidy: Worked::new(), lies: Worked::new() })
     }
 
     /// Everything in it belongs to one feature.
     pub fn made(shape: Shape, feature: u32) -> Self {
         let parts = Parts::of(&shape);
-        let (f, e) = (vec![vec![feature]; parts.faces.len()], vec![vec![feature]; parts.edges.len()]);
+        let (f, e) = (vec![smallvec![feature]; parts.faces.len()], vec![smallvec![feature]; parts.edges.len()]);
         Self::new(shape, parts, f, e)
     }
 
@@ -263,7 +266,7 @@ impl Body {
     pub fn like(kin: &Self, shape: Shape, feature: u32) -> Self {
         if let Some(n) = &kin.net {
             let t = motion(&shape.location().multiplied(&kin.shape.location().inverted())).unwrap_or(Transform::IDENTITY);
-            return crate::tri::with(shape, n.moved(&t), vec![feature]);
+            return crate::tri::with(shape, n.moved(&t), smallvec![feature]);
         }
         let b = Self::made(shape, feature);
         let kin = kin.kin().map_or(kin, |k| k.0);
@@ -286,13 +289,26 @@ impl Body {
         self.info.get_or(|| {
             // (a box that is turned some other way is no longer tight)
             if let Some((k, t)) = self.kin() && square(t) && let Ok(i) = k.info() { return Ok(i.moved(t, self)); }
-            if let Some(m) = self.mesh() { let (mass, bounds) = (self.mass()?, m.bounds()); return Ok(Info { faces: vec![tri::face(m, bounds, mass.area, &self.face_tags[0])], edges: vec![], mass, bounds, raw: None }); }
-            if let Some((r, m)) = &self.was { return Ok(crate::measure::told(self, r.clone(), *m)); }
-            let i = measure(self, &self.weight, self.carry());
-            if let Ok(mut c) = self.carry.lock() { *c = None; }
-            i
+            if let Some(m) = self.mesh() { let (mass, bounds) = (self.mass()?, m.bounds()); return Ok(Info { faces: vec![tri::face(m, bounds, mass.area, &self.face_tags[0])], edges: vec![], mass, bounds }); }
+            let (r, m) = self.raw()?;
+            Ok(crate::measure::told(self, r, *m))
         }).as_ref().map_err(KernelError::clone)
     }
+    /// What was measured alone, for a body that is neither a copy nor made of triangles.
+    fn raw(&self) -> Res<&(Arc<Raw>, Mass)> {
+        self.raw.get_or(|| {
+            let r = measure(self, &self.weight, self.carry());
+            if let Ok(mut c) = self.carry.lock() { *c = None; }
+            r
+        }).as_ref().map_err(KernelError::clone)
+    }
+    fn plain(&self) -> bool { self.kin().is_none() && self.net.is_none() }
+    /// What was measured, if it was.
+    pub(crate) fn known_raw(&self) -> Option<&Arc<Raw>> { Some(&self.raw.get()?.as_ref().ok()?.0) }
+    /// The boxes of its faces, without putting everything else into words.
+    pub(crate) fn rooms(&self) -> Res<Vec<Aabb3>> { Ok(if self.plain() { self.raw()?.0.rooms().collect() } else { self.faces()?.iter().map(|f| f.bounds).collect() }) }
+    /// What matters of its faces where they are held against each other.
+    pub(crate) fn looks(&self) -> Res<Vec<crate::measure::Look>> { Ok(if self.plain() { self.raw()?.0.looks().collect() } else { self.faces()?.iter().map(|f| crate::measure::Look { kind: f.kind, convex: f.convex, bounds: f.bounds, mid: f.mid }).collect() }) }
     fn carry(&self) -> Option<Arc<Carry>> { self.carry.lock().ok()?.clone() }
     /// What this body and another one have in common.
     pub(crate) fn same_as(&self, from: &Body) -> crate::measure::Carried {
@@ -312,7 +328,7 @@ impl Body {
     /// How many faces and edges it does not share with the body that it was made from.
     pub fn news(&self) -> [usize; 2] { *self.home.news.get().unwrap_or(&self.count()) }
     /// What was measured before, if anything.
-    pub fn known(&self) -> Option<&Info> { if self.was.is_some() { return self.info().ok(); } self.info.get()?.as_ref().ok() }
+    pub fn known(&self) -> Option<&Info> { if self.known_raw().is_some() { return self.info().ok(); } self.info.get()?.as_ref().ok() }
     /// A box about as large as the body, always the same one for it. It comes much sooner than [`Body::bounds`].
     pub fn reach(&self) -> Aabb3 {
         match self.kin() { Some((k, t)) => moved_box(k.reach(), t), None => *self.reach.get_or(|| if let Some(m) = self.mesh() { m.bounds() } else { crate::measure::rough_box(self) }) }
@@ -321,7 +337,7 @@ impl Body {
     pub fn edges(&self) -> Res<&[EdgeInfo]> { Ok(&self.info()?.edges) }
     /// That of a copy is the same, however it is turned.
     pub fn mass(&self) -> Res<Mass> {
-        if let Some((_, m)) = &self.was { return Ok(*m); }
+        if let Some(Ok((_, m))) = self.raw.get() { return Ok(*m); }
         if let Some(i) = self.known() { return Ok(i.mass); }
         if let Some((k, t)) = self.kin() { let m = k.mass()?; return Ok(Mass { center: t.point(m.center), ..m }); }
         self.weight.get_or(|| if let Some(m) = self.mesh() { Ok(Weight::only(tri::mass(m, self.sheet))) } else { weigh(self, self.carry()) }).as_ref().map(|w| w.mass).map_err(KernelError::clone)
@@ -331,8 +347,8 @@ impl Body {
     /// Whether [`crate::merge::merge`] has nothing to do.
     pub fn tidy(&self) -> bool { self.home.settled.get().is_some() || *self.tidy.get_or(|| !crate::merge::wanted(self)) }
     /// Whether [`Body::mass`] answers at once. For free-form faces it may take seconds.
-    pub fn is_weighed(&self) -> bool { self.was.is_some() || self.info.get().is_some() || self.weight.get().is_some() || self.kin().is_some_and(|k| k.0.is_weighed()) }
-    pub fn bounds(&self) -> Res<Aabb3> { Ok(self.info()?.bounds) }
+    pub fn is_weighed(&self) -> bool { self.raw.get().is_some() || self.info.get().is_some() || self.weight.get().is_some() || self.kin().is_some_and(|k| k.0.is_weighed()) }
+    pub fn bounds(&self) -> Res<Aabb3> { if self.plain() && self.info.get().is_none() { Ok(self.raw()?.0.bounds().0) } else { Ok(self.info()?.bounds) } }
 
     pub fn face(&self, i: usize) -> Res<&Face> { self.parts.faces.get(i).because("internal error: no such face") }
     pub fn edge(&self, i: usize) -> Res<&Edge> { Ok(&self.parts.edges.get(i).because("internal error: no such edge")?.edge) }

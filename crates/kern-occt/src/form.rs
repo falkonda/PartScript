@@ -127,7 +127,7 @@ pub fn form(cx: &Ctx, s: &Skin, points: &[Vec3]) -> Res<Body> {
             let (x, y) = if i == 0 { (b.ends[0], b.ends[1]) } else { (b.ends[1], b.ends[0]) };
             around[group[d.patch as usize]].push((e.oriented(if fwd { Orientation::Forward } else { Orientation::Reversed }), x, y));
         } }
-        edges.push((e, vec![cx.feature]));
+        edges.push((e, smallvec![cx.feature]));
     }
     let mut out: Vec<(Shape, Tags)> = vec![];
     for (f, mut rest) in faces.into_iter().zip(around) {
@@ -137,7 +137,7 @@ pub fn form(cx: &Ctx, s: &Skin, points: &[Vec3]) -> Res<Body> {
             while at != start { let i = rest.iter().position(|r| r.1 == at).because(WHAT)?; let (e, _, z) = rest.swap_remove(i); run.push(e); at = z; }
             Builder.add(f.as_shape(), profile::close(&run)?.as_shape()).because(WHAT)?;
         }
-        out.push((f.into_shape(), vec![cx.feature]));
+        out.push((f.into_shape(), smallvec![cx.feature]));
     }
     if s.borders.iter().any(|b| b.sides[1].is_none() || b.sides[0].is_none()) {
         let shell = Builder.make_shell();

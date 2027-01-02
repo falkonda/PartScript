@@ -38,8 +38,8 @@ pub(crate) fn trsf(t: &Transform) -> Res<Trsf> {
 
 pub fn transform(b: &Body, t: &Transform, relabel: &[(u32, u32)]) -> Res<Body> {
     let what = "the body cannot be moved";
-    let new = |t: &Vec<u32>| -> Res<Vec<u32>> {
-        let mut v: Vec<u32> = vec![];
+    let new = |t: &crate::body::Tags| -> Res<crate::body::Tags> {
+        let mut v = crate::body::Tags::new();
         for f in t {
             if *f == crate::score::KEPT { v.push(*f); continue; }
             let i = relabel.binary_search_by_key(f, |r| r.0).ok().because("internal error: a feature has no new name")?;

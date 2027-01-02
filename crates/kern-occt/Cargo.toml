@@ -15,6 +15,7 @@ kern-form = { path = "../kern-form" }
 kern-script = { path = "../kern-script" }
 kern-mesh = { path = "../kern-mesh" }
 rayon = "1"
+smallvec = "1"
 occt-gp.workspace = true
 occt-geom.workspace = true
 occt-topo.workspace = true

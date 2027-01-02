@@ -66,7 +66,7 @@ pub fn score(cx: &Ctx, b: &Body, faces: &[usize], by: &[By<'_, Body>]) -> Res<Bo
         let shape = shape.oriented(b.shape.orientation());
         for f in all(&shape, ShapeEnum::Face) { for e in children(&f).iter().flat_map(children) { if e.orientation() == Orientation::Internal { return Err(ends(&e)); } } }
         let r = trace(shape, &[b], &mut Said(&gf), cx.feature);
-        let tags = r.parts.edges.iter().zip(&r.edge_tags).map(|(e, t)| if new.contains(&ShapeKey(e.edge.as_shape().clone())) && !t.contains(&KEPT) { [&t[..], &[KEPT]].concat() } else { t.clone() }).collect();
+        let tags = r.parts.edges.iter().zip(&r.edge_tags).map(|(e, t)| if new.contains(&ShapeKey(e.edge.as_shape().clone())) && !t.contains(&KEPT) { t.iter().copied().chain([KEPT]).collect() } else { t.clone() }).collect();
         let r = Body::new(r.shape.clone(), Parts::of(&r.shape), r.face_tags.clone(), tags);
         // it is still the same body, in more pieces
         let (x, y, size) = (b.mass()?, r.mass()?, b.bounds()?.size().norm());
@@ -84,7 +84,7 @@ pub(crate) fn divided(cx: &Ctx, b: &Body, heights: &[f64]) -> Res<Body> {
     let all: Vec<usize> = (0..b.parts.faces.len()).collect();
     let r = score(cx, b, &all, &planes)?;
     // (an edge that was marked before keeps the steps that it had then)
-    let old = |t: &Vec<u32>| b.edge_tags.iter().any(|o| o.contains(&KEPT) && o == t);
+    let old = |t: &crate::body::Tags| b.edge_tags.iter().any(|o| o.contains(&KEPT) && o == t);
     let tags = r.edge_tags.iter().map(|t| if t.contains(&KEPT) && !old(t) { t.iter().copied().filter(|f| *f != KEPT).collect() } else { t.clone() }).collect();
     Ok(Body::new(r.shape.clone(), Parts::of(&r.shape), r.face_tags.clone(), tags))
 }

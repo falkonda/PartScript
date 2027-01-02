@@ -2,6 +2,9 @@
 //!
 //! [`Occt`] implements [`kern_script::Kernel`]. Every operation leaves its inputs alone,
 //! checks what the port returns, and gives an error rather than a wrong body.
+#[macro_use]
+extern crate smallvec;
+
 mod again;
 mod aside;
 mod ask;
