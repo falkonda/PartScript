@@ -145,6 +145,8 @@ impl<'a> Aside<'a> {
         let order = parts.faces.iter().map(|f| made.iter().position(|m| m.is_same(f.as_shape())).map(|k| faces.get(k).copied().unwrap_or(n + k - faces.len()))).collect::<Option<Vec<_>>>().because(WHAT)?;
         let (f, e) = (order.iter().map(|f| b.face_tags.get(*f).cloned().unwrap_or_else(|| vec![LID - (*f - n) as u32])).collect(), edges.iter().map(|e| b.edge_tags[*e].clone()).collect());
         let plain = Body::new(shape, parts, f, e);
+        let carry = plain.same_as(b).of(&plain.parts);
+        let plain = plain.carrying(carry);
         if plain.parts.open_edges() > 0 { return Ok(None); }
         Ok(Some(Self { from: b, plain, edges, loops, lids, turned, off }))
     }
@@ -160,7 +162,7 @@ impl<'a> Aside<'a> {
             faces.push((lid(b, l)?.reversed(), b.face_tags[l.face].clone()));
         }
         if faces.len() == v.len() { return Ok(None); }
-        let p = whole(&faces, &[b])?;
+        let p = whole(&faces, &[b], &Tags::clone)?;
         Ok((p.parts.open_edges() == 0 && p.mass()?.volume > 0.0).then_some(p))
     }
 
@@ -172,7 +174,11 @@ impl<'a> Aside<'a> {
         let b = self.from;
         let was = Surf::of(b.face(l.face)?)?;
         let p = start(b.edge(l.edges[0])?);
+        let info = n.faces()?;
         for (i, f) in n.parts.faces.iter().enumerate() {
+            // (the box of a free surface goes by places on it)
+            let x = info[i].bounds;
+            if !x.inflate(1e-5 + 1e-2 * x.size().norm()).contains(p) { continue; }
             let s = Skin::of(f)?;
             if !s.surf.same(&was) && !matches!(was.kind, SurfKind::Other) { continue; }
             let uv = s.foot(p);
@@ -234,7 +240,9 @@ impl<'a> Aside<'a> {
         }
         // the holes that the lids closed have the form of the lids now
         let mut open: Vec<(usize, usize, Shape)> = vec![];
-        let is_lid = |i: usize| (0..self.lids.len()).find(|k| n.face_tags[i].contains(&(LID - *k as u32)));
+        let is_lid = |i: usize| (0..self.lids.len()).find(|k| n.face_tags[i].first() == Some(&(LID - *k as u32)));
+        // what touched a lid touched the face that it stands for
+        let real = |t: &Tags| -> Tags { let mut v: Tags = vec![]; for t in t { let k = (LID - self.lids.len().min(100) as u32..=LID).contains(t).then(|| (LID - t) as usize).filter(|k| *k < self.lids.len()); for t in k.map_or(std::slice::from_ref(t), |k| &b.face_tags[self.lids[k].face][..]) { if !v.contains(t) { v.push(*t); } } } v };
         for i in 0..n.parts.faces.len() {
             let Some(k) = is_lid(i) else { continue };
             let (l, f) = (&self.lids[k], n.face(i)?);
@@ -258,7 +266,7 @@ impl<'a> Aside<'a> {
             if is_lid(i).is_some() { continue; }
             let f = f.as_shape();
             let f = if more[i].is_empty() { f.clone() } else { with(f, &[children(&f.oriented(Orientation::Forward)), more[i].clone()].concat())? };
-            faces.push((if self.turned { f.reversed() } else { f }, n.face_tags[i].clone()));
+            faces.push((if self.turned { f.reversed() } else { f }, real(&n.face_tags[i])));
         }
         for f in off.iter().flat_map(|v| v.iter()) {
             let face = b.face(*f)?.as_shape();
@@ -267,18 +275,20 @@ impl<'a> Aside<'a> {
             for (_, k, w) in open.iter().filter(|o| o.0 == *f) { (wires[*k], same) = (w.clone(), false); }
             faces.push((if same { face.clone() } else { with(face, &wires)? }, b.face_tags[*f].clone()));
         }
-        Ok((n, whole(&faces, &[n, b])?))
+        let all = whole(&faces, &[n, b], &real)?;
+        let carry = all.same_as(b).of(&all.parts);
+        Ok((n, all.carrying(carry)))
     }
 }
 
-/// The body of all these faces. Its edges come from the others.
-fn whole(faces: &[(Shape, Tags)], from: &[&Body]) -> Res<Body> {
+/// The body of all these faces. Its edges come from the others, and `real` tells whose they are.
+fn whole(faces: &[(Shape, Tags)], from: &[&Body], real: &dyn Fn(&Tags) -> Tags) -> Res<Body> {
     let shape = solid(&faces.iter().map(|f| f.0.clone()).collect::<Vec<_>>())?;
     let parts = Parts::of(&shape);
     let list = crate::body::Index::new(faces.iter().map(|f| &f.0));
     let known: Vec<_> = from.iter().map(|b| (b, b.parts.edge_index())).collect();
     let f = parts.faces.iter().map(|f| list.get(f.as_shape()).map(|k| faces[k].1.clone())).collect::<Option<Vec<_>>>().because(WHAT)?;
-    let e = parts.edges.iter().map(|e| known.iter().find_map(|(b, k)| k.get(e.edge.as_shape()).map(|k| b.edge_tags[k].clone()))).collect::<Option<Vec<_>>>().because(WHAT)?;
+    let e = parts.edges.iter().map(|e| known.iter().find_map(|(b, k)| k.get(e.edge.as_shape()).map(|k| real(&b.edge_tags[k])))).collect::<Option<Vec<_>>>().because(WHAT)?;
     Ok(Body::new(shape, parts, f, e))
 }
 

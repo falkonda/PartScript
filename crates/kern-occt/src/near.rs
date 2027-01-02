@@ -6,7 +6,7 @@ use crate::body::{Body, Parts, Tags, all, children, compound};
 use crate::boolean::{History, coarse, reach, swept, trace};
 use crate::fail::{Explain, Res, note};
 use crate::geom::{Curve, CurveKind, Surf, SurfKind};
-use crate::measure::{Carried, Skin};
+use crate::measure::Skin;
 use crate::merge::merge_near;
 use kern_math::{Aabb3, Point2};
 use kern_script::kernel::Ctx;
@@ -302,11 +302,9 @@ fn finish(a: &Body, near: &[bool], new: &Body) -> Res<Option<Body>> {
     while let Some(i) = todo.pop() { n += 1; for j in &beside[i] { if !std::mem::replace(&mut seen[*j], true) { todo.push(*j); } } }
     if n < beside.len() { note("only near faces", &"the result is not in one piece"); return Ok(None); }
     let (f, e) = tags(&parts, [new, a])?;
-    let faces: HashMap<ShapeKey, usize> = a.parts.faces.iter().enumerate().map(|(i, f)| (key(f.as_shape()), i)).collect();
-    let edges: HashMap<ShapeKey, usize> = a.parts.edges.iter().enumerate().map(|(i, e)| (key(e.edge.as_shape()), i)).collect();
-    let was = Carried { from: a.clone(), faces: parts.faces.iter().map(|f| faces.get(&key(f.as_shape())).copied().filter(|i| a.parts.faces[*i].orientation() == f.orientation())).collect(), edges: parts.edges.iter().map(|e| edges.get(&key(e.edge.as_shape())).copied()).collect() };
-    let carry = was.of(&parts);
-    Ok(Some(Body::new(shape, parts, f, e).carrying(carry)))
+    let b = Body::new(shape, parts, f, e);
+    let carry = b.same_as(a).of(&b.parts);
+    Ok(Some(b.carrying(carry)))
 }
 
 #[cfg(test)]

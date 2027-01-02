@@ -194,6 +194,14 @@ impl Body {
         }).as_ref().map_err(KernelError::clone)
     }
     fn carry(&self) -> Option<Arc<Carry>> { self.carry.lock().ok()?.clone() }
+    /// What this body and another one have in common.
+    pub(crate) fn same_as(&self, from: &Body) -> crate::measure::Carried {
+        let (faces, edges) = (Index::new(from.parts.faces.iter().map(|f| f.as_shape())), from.parts.edge_index());
+        crate::measure::Carried {
+            faces: self.parts.faces.iter().map(|f| faces.get(f.as_shape()).filter(|i| from.parts.faces[*i].orientation() == f.orientation())).collect(),
+            edges: self.parts.edges.iter().map(|e| edges.get(e.edge.as_shape())).collect(), from: from.clone(),
+        }
+    }
     pub(crate) fn carrying(self, c: Option<Carry>) -> Self { if let Ok(mut l) = self.carry.lock() { *l = c.map(Arc::new); } self }
     /// What was measured before, if anything.
     pub fn known(&self) -> Option<&Info> { self.info.get()?.as_ref().ok() }
