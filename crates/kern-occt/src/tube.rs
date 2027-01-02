@@ -227,8 +227,8 @@ pub fn build(cx: &Ctx, flow: &dyn Flow, vs: &[f64], knots: &[f64], closed: bool,
         from.push(faces.len());
         let mut all: Vec<Shape> = vec![];
         for (l, w) in from.windows(2).enumerate() { let s = crate::sweep::glue(&faces[w[0]..w[1]], what)?; all.extend(crate::body::all(&s, occt_topo::ShapeEnum::Face).into_iter().map(|f| if l > 0 { f.reversed() } else { f })); }
-        let tags = |s: Shape| (s, vec![cx.feature]);
-        let edges = crate::body::Parts::of(&compound(all.iter().cloned())?).edges.iter().map(|e| (e.edge.clone(), vec![cx.feature])).collect();
+        let tags = |s: Shape| (s, smallvec![cx.feature]);
+        let edges = crate::body::Parts::of(&compound(all.iter().cloned())?).edges.iter().map(|e| (e.edge.clone(), smallvec![cx.feature])).collect();
         crate::grow::solid(all.into_iter().map(tags).collect(), edges)?
     } else { Body::made(crate::sweep::glue(&faces, what)?, cx.feature) };
     let bad = crate::ask::check(&b)?;
