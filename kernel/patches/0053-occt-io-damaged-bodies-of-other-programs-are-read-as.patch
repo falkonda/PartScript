@@ -4,15 +4,15 @@ Date: Sat, 2 Jan 2027 12:38:07 +0000
 Subject: [PATCH] occt-io: damaged bodies of other programs are read as they
  are meant
 
-A face with the wrong side or its outline backwards is turned as its neighbours say; edges gone along there and straight back bound nothing; a ball whose axis comes out within a face is turned; a cone may stand on several arcs; a closed spline surface goes on where an edge runs across its beginning; pieces of a shell without a common edge are shells of their own; edges get the tolerance that the check finds; and a dense net finds the foot of a point beside a surface of thousands of spans.
+A face with the wrong side or its outline backwards is turned as its neighbours say; edges gone along there and straight back bound nothing; a ball whose axis comes out within a face is turned; a cone may stand on several arcs; a closed spline surface goes on where an edge runs across its beginning; pieces of a shell without a common edge are hollows or bodies of their own; edges get the tolerance that the check finds; and a dense net finds the foot of a point beside a surface of thousands of spans.
 ---
- crates/occt-io/src/step_read.rs               | 394 ++++++++++++++-
- .../occt-io/tests/files_of_other_programs.rs  | 457 ++++++++++++++++++
- 2 files changed, 837 insertions(+), 14 deletions(-)
+ crates/occt-io/src/step_read.rs               | 441 +++++++++++++++-
+ .../occt-io/tests/files_of_other_programs.rs  | 477 ++++++++++++++++++
+ 2 files changed, 903 insertions(+), 15 deletions(-)
  create mode 100644 crates/occt-io/tests/files_of_other_programs.rs
 
 diff --git a/crates/occt-io/src/step_read.rs b/crates/occt-io/src/step_read.rs
-index 7846a37..eb31068 100644
+index 7846a37..ba6ed3a 100644
 --- a/crates/occt-io/src/step_read.rs
 +++ b/crates/occt-io/src/step_read.rs
 @@ -1503,6 +1503,8 @@ impl<'a> StepContext<'a> {
@@ -452,14 +452,15 @@ index 7846a37..eb31068 100644
      if v1.is_null() {
          return None;
      }
-@@ -5285,7 +5600,57 @@ fn merge_loop_and_apex_with_seam(surf: &HSurface, e1: &Edge, v_apex: &Vertex) ->
+@@ -5285,14 +5600,110 @@ fn merge_loop_and_apex_with_seam(surf: &HSurface, e1: &Edge, v_apex: &Vertex) ->
          return None;
      }
      let seam = me.edge().ok()?.clone();
 -    Some(vec![e1.clone(), seam.clone(), seam.reversed()])
 +    Some(base.iter().cloned().chain([seam.clone(), seam.reversed()]).collect())
-+}
-+
+ }
+ 
+-/// Assemble shells into a `Solid` and validate outward orientation via `occt-gprop`.
 +/// The pieces of a shell: some files put a hollow into the same shell as the outside, with no edge between them.
 +fn in_one_piece(shell: &Shell) -> Result<Vec<Shell>> {
 +    let faces: Vec<Shape> = faces_of(shell.as_shape());
@@ -508,23 +509,68 @@ index 7846a37..eb31068 100644
 +        ex.next();
 +    }
 +    all
- }
- 
- /// Assemble shells into a `Solid` and validate outward orientation via `occt-gprop`.
-@@ -5293,6 +5658,7 @@ fn finalize_solid(shells: Vec<Shell>) -> Result<Shape> {
++}
++
++/// The shells of each body, where what a file calls one body is several that do not touch: what encloses something the same way
++/// round as the largest shell does is a body, and what does so the other way round is a hollow in the one around it.
++fn bodies_of(shells: &[Shell]) -> Option<Vec<Vec<Shell>>> {
++    if shells.len() < 2 {
++        return None;
++    }
++    let mut all = Vec::with_capacity(shells.len());
++    for s in shells {
++        // (places along the edges are enough to tell what lies within what)
++        let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
++        for e in edges_of(s.as_shape()) {
++            let (Some(c), _, a, b) = bt::curve(&e) else { continue };
++            for p in (0..=8).filter_map(|k| c.d0(a + (b - a) * f64::from(k) / 8.0).ok()) {
++                for (k, x) in [p.x(), p.y(), p.z()].into_iter().enumerate() {
++                    (low[k], high[k]) = (low[k].min(x), high[k].max(x));
++                }
++            }
++        }
++        all.push((occt_gprop::brep_gprop::volume_properties(s.as_shape(), false, false).ok()?.mass(), low, high, s));
++    }
++    all.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
++    let side = all[0].0.signum();
++    let (lumps, hollows): (Vec<_>, Vec<_>) = all.into_iter().partition(|s| s.0 * side > 0.0);
++    if lumps.len() < 2 {
++        return None;
++    }
++    let mut out: Vec<Vec<Shell>> = lumps.iter().map(|l| vec![l.3.clone()]).collect();
++    for h in &hollows {
++        // (the smallest around it comes last)
++        let i = lumps.iter().rposition(|l| (0..3).all(|k| l.1[k] <= h.1[k] && h.2[k] <= l.2[k])).unwrap_or(0);
++        out[i].push(h.3.clone());
++    }
++    Some(out)
++}
++
++/// Assemble shells into a `Solid`, or several where they are bodies of their own.
+ fn finalize_solid(shells: Vec<Shell>) -> Result<Shape> {
      if shells.is_empty() {
          return Err(IoError::EmptyShape("solid has no shells"));
      }
 +    let shells = shells.iter().map(in_one_piece).collect::<Result<Vec<_>>>()?.concat();
++    let Some(bodies) = bodies_of(&shells) else { return one_solid(shells) };
++    let all = Builder.make_compound();
++    for b in bodies {
++        Builder.add(all.as_shape(), &one_solid(b)?)?;
++    }
++    Ok(all.as_shape().clone())
++}
++
++/// Assemble shells into a `Solid` and validate outward orientation via `occt-gprop`.
++fn one_solid(shells: Vec<Shell>) -> Result<Shape> {
      let ms = MakeSolid::from_shells(&shells)?;
      let mut solid_shape = ms.shape().clone();
  
 diff --git a/crates/occt-io/tests/files_of_other_programs.rs b/crates/occt-io/tests/files_of_other_programs.rs
 new file mode 100644
-index 0000000..9f5c536
+index 0000000..15ae60c
 --- /dev/null
 +++ b/crates/occt-io/tests/files_of_other_programs.rs
-@@ -0,0 +1,457 @@
+@@ -0,0 +1,477 @@
 +// Copyright (c) 1999-2026 Open CASCADE SAS
 +//
 +// This file is part of occt-rs, a port of Open CASCADE Technology (OCCT) 8.0.2.
@@ -537,6 +583,7 @@ index 0000000..9f5c536
 +use occt_check::Analyzer;
 +use occt_gprop::brep_gprop::volume_properties_full;
 +use occt_io::read_step;
++use occt_topo::{Explorer, ShapeEnum};
 +use std::collections::HashMap;
 +use std::f64::consts::PI;
 +
@@ -981,4 +1028,23 @@ index 0000000..9f5c536
 +            sound(f.body(&l), PI * r * r * h - gone);
 +        }
 +    }
++}
++
++/// Two blocks in one shell, the smaller one with a hollow.
++#[test]
++fn two_bodies_in_the_same_shell() {
++    let mut f = File::default();
++    let mut l = sides([0.0; 3], [20.0, 10.0, 5.0]).map(|p| f.flat(&p)).to_vec();
++    l.extend(sides([30.0, 0.0, 0.0], [38.0, 8.0, 8.0]).map(|p| f.flat(&p)));
++    l.extend(sides([32.0, 2.0, 2.0], [35.0, 5.0, 5.0]).map(|p| f.flat(&[p[3], p[2], p[1], p[0]])));
++    let r = read_step(&f.body(&l)).unwrap();
++    assert_eq!(r.pieces.len(), 1, "it is one thing in the file");
++    let (mut sizes, mut ex) = (vec![], Explorer::find(&r.pieces[0].shape, ShapeEnum::Solid));
++    while ex.more() {
++        sizes.push(volume_properties_full(ex.current(), 1e-9, false).unwrap().0.mass());
++        ex.next();
++    }
++    sizes.sort_by(f64::total_cmp);
++    assert!(sizes.len() == 2 && (sizes[0] - 485.0).abs() < 1e-6 && (sizes[1] - 1000.0).abs() < 1e-6, "{sizes:?}");
++    assert!(r.pieces.iter().all(|p| Analyzer::new(&p.shape, true).unwrap().is_valid_shape().unwrap()));
 +}
