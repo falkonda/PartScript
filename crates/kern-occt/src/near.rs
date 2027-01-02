@@ -223,6 +223,7 @@ fn joined(cx: &Ctx, fuse: bool, small: &Body, rim: &[Option<(usize, bool)>], b: 
     o.set_non_destructive(true);
     o.perform();
     if o.has_errors() { return no("the port cannot split the faces"); }
+    if o.report().has_warning(occt_bop::BopAlertKind::IntersectionOfPairOfShapesFailed) { return no("the port could not intersect two faces"); }
     let mut context = occt_inttools::Context::new();
 
     // What each face became, turned the way it was.

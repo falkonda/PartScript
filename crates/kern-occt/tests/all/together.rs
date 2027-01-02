@@ -135,3 +135,22 @@ fn a_gap_in_a_round_edge_stops_no_round() {
         assert!((a - b).abs() < 1e-3, "{w}{call} {r}: {a} and {b}");
     });
 }
+
+/// The flat side of a rod that lies half in the end of a disc touched the corner where the seam of the disc begins. The port lost the line
+/// between the two, and the cut took nothing away, without a word.
+#[test]
+fn a_rod_at_the_seam_of_a_disc_cuts_on_both_sides() {
+    let rods: Vec<(f64, f64, &str)> = [2.0, 5.0, 6.0, 10.0].into_iter().flat_map(|d| [1.0, -1.0].into_iter().flat_map(move |s| ["X", "Y"].map(|a| (d, s, a)))).collect();
+    all(&rods, |&(d, s, along)| {
+        let turn = if along == "X" { format!("rotate(Y,90).at(-40,{},0)", s * d / 2.0) } else { format!("rotate(X,90).at({},40,0)", s * d / 2.0) };
+        let v = |what: &str| { let r = run(&format!("b=circle(16).extrude(18){what}cylinder(d={d},h=80).{turn}")); assert!(r.ok(), "{r}"); r.bodies.last().unwrap().1.iter().map(|b| b.mass().unwrap().volume).sum::<f64>() };
+        let n = 20_000;
+        let shared = (0..n).map(|i| {
+            let a = std::f64::consts::PI * (f64::from(i) + 0.5) / f64::from(n);
+            let y = 0.5 * d * (1.0 + a.cos());
+            2.0 * (256.0 - y * y).sqrt() * (0.5 * d * a.sin()).powi(2) * std::f64::consts::PI / f64::from(n)
+        }).sum::<f64>();
+        let whole = std::f64::consts::PI * 256.0 * 18.0;
+        assert!((v("&") - shared).abs() < 1e-3 && (v("-") - (whole - shared)).abs() < 1e-3, "{d} {s} {along}");
+    });
+}
