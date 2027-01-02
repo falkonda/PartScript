@@ -23,6 +23,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::f64::consts::SQRT_2;
 use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Only a solid has walls to work on.
 fn firm(b: &Body) -> Res<()> { if b.sheet { Err(KernelError::failed("a surface has no inside to work on").hint("make it solid first with .thicken(t) or sew(...)")) } else { Ok(()) } }
@@ -154,31 +155,43 @@ fn followed<T: Copy>(b: &Body, v: &[usize], of: impl Fn(usize) -> Option<T>, on:
     Ok(all)
 }
 
-/// How long to look for what would have worked, after something did not.
-const SEARCH: Duration = Duration::from_millis(1200);
+/// How long to look for what would have worked, after something did not, in milliseconds.
+static SEARCH: AtomicU64 = AtomicU64::new(1200);
+fn search() -> Duration { Duration::from_millis(SEARCH.load(Relaxed)) }
+
+/// How long all further work may look for a size that fits after one did not, instead of 1.2 s. For tests, whose answer
+/// must not go by how busy the computer is.
+pub fn patience(ms: u64) { SEARCH.store(ms, Relaxed); }
+
+/// Until a first size that fits is found, the search may take this many times as long.
+const FIRST: u32 = 4;
 
 /// Where to look first if nothing is known about the size that fits.
 const WIDE: f64 = 0.9;
 
 /// Time for attempts that only make a message better. None starts that would probably end too late.
-struct Spare { end: Instant, each: Cell<Duration> }
+struct Spare { end: Instant, /** Until nothing that works is known. */ late: Instant, each: Cell<Duration> }
 
 impl Spare {
     /// Where nothing was tried yet, so that nobody knows how long it takes.
-    fn new() -> Self { Self { end: Instant::now() + SEARCH, each: Cell::new(Duration::ZERO) } }
+    fn new() -> Self { Self::within(search(), Duration::ZERO) }
+
+    fn within(time: Duration, each: Duration) -> Self { let now = Instant::now(); Self { end: now + time, late: now + FIRST * time, each: Cell::new(each) } }
 
     /// Runs `f`. The time it takes tells how long further attempts will take.
     fn after<T>(f: impl FnOnce() -> T) -> (T, Self) {
         let start = Instant::now();
         let r = f();
-        (r, Self { end: Instant::now() + SEARCH, each: Cell::new(start.elapsed()) })
+        (r, Self::within(search(), start.elapsed()))
     }
 
     /// `None` if there is no time left for it.
-    fn attempt(&self, cx: &Ctx, f: impl FnOnce() -> bool) -> Res<Option<bool>> {
+    fn attempt(&self, cx: &Ctx, f: impl FnOnce() -> bool) -> Res<Option<bool>> { self.until(cx, self.end, f) }
+
+    fn until(&self, cx: &Ctx, end: Instant, f: impl FnOnce() -> bool) -> Res<Option<bool>> {
         if cx.cancel.is_cancelled() { return Err(KernelError::cancelled()); }
         let start = Instant::now();
-        if cx.brief || start + self.each.get() > self.end { return Ok(None); }
+        if cx.brief || start + self.each.get() > end { return Ok(None); }
         let ok = f();
         self.each.set(start.elapsed());
         Ok(Some(ok))
@@ -191,7 +204,7 @@ impl Spare {
         let (mut lo, mut hi) = (0.0, 1.0);
         for k in 0..7 {
             let m = if k == 0 { first } else { 0.5 * (lo + hi) };
-            match self.attempt(cx, || f(m))? { Some(true) if k == 0 && m < WIDE && 5 * self.each.get() > SEARCH => return Ok(Some(m)), Some(true) => lo = m, Some(false) => hi = m, None => return Ok((lo > 0.0).then_some(lo)) }
+            match self.until(cx, if lo > 0.0 { self.end } else { self.late }, || f(m))? { Some(true) if k == 0 && m < WIDE && 5 * self.each.get() > search() => return Ok(Some(m)), Some(true) => lo = m, Some(false) => hi = m, None => return Ok((lo > 0.0).then_some(lo)) }
         }
         Ok(Some(lo))
     }
@@ -794,13 +807,15 @@ mod tests {
     #[test]
     fn a_search_ends_in_time() {
         let cx = Ctx::new(0, Cancel::new());
-        let spare = |ms, each| Spare { end: Instant::now() + Duration::from_millis(ms), each: Cell::new(Duration::from_millis(each)) };
+        let spare = |ms, each| Spare::within(Duration::from_millis(ms), Duration::from_millis(each));
         // Enough time: seven steps come within a few percent.
         let k = spare(60_000, 0).largest(&cx, WIDE, |k| k < 0.7).unwrap().unwrap();
         assert!(k < 0.7 && k > 0.68, "{k}");
         assert_eq!(spare(60_000, 0).largest(&cx, WIDE, |_| false).unwrap(), Some(0.0));
         // An attempt that took too long before is not started again.
-        assert_eq!(spare(100, 200).largest(&cx, WIDE, |_| panic!("no time for this")).unwrap(), None);
+        assert_eq!(spare(100, 500).largest(&cx, WIDE, |_| panic!("no time for this")).unwrap(), None);
+        // On a slow computer there is more of it until something works, so that a size can be offered at all.
+        assert_eq!(spare(100, 200).largest(&cx, WIDE, |k| { std::thread::sleep(Duration::from_millis(90)); k < 0.5 }).unwrap(), Some(0.45));
         // What was found before time ran out still counts.
         let slow = |k: f64| { std::thread::sleep(Duration::from_millis(60)); k < 0.95 };
         assert_eq!(spare(100, 0).largest(&cx, WIDE, slow).unwrap(), Some(0.9));

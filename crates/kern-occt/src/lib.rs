@@ -78,6 +78,9 @@ pub fn set_threads(n: usize) { occt_parallel::set_threads(n); }
 
 /// Like [`kern_script::Kernel::swell`], with a law of its own for runs of edges that come back to their start.
 pub fn swell(cx: &Ctx, b: &Body, e: &[usize], law: &(dyn Fn(bool) -> Law + Sync)) -> Res<Body> { tri::plain(b)?; change::swell(cx, b, e, law) }
+/// How long work may look for a size that fits after one did not, in milliseconds. It is 1200 if nobody says otherwise; a test
+/// whose answer must not go by how busy the computer is gives it more.
+pub fn patience(ms: u64) { change::patience(ms) }
 
 /// Modelling through OCCT-Rust.
 #[derive(Clone, Copy, Debug, Default)]

@@ -169,3 +169,12 @@ fn a_rod_beside_the_pole_of_a_ball_goes_through() {
         assert!((v("&") - shared).abs() < 2e-3 && (v("-") - (whole - shared)).abs() < 2e-3, "{y}: {} {shared} {}", v("&"), v("-"));
     });
 }
+
+/// Where the kernel lost the line between two faces, the part is refused, or right.
+#[test]
+fn a_lost_line_is_never_passed_over() {
+    all(&[("4.5+0.0000001", 90), ("4.5+0.0003", 37), ("1+0.0000003", 90)], |&(x, turn): &(&str, i32)| {
+        let r = run(&format!("b=sphere(10)&cylinder(d={},h=40).at({x},0,-20).rotate(Z,{turn})", 2 * x[..1].parse::<i32>().unwrap() + i32::from(x.starts_with("4.5"))));
+        assert!(!r.ok() || r.bodies.last().unwrap().1.iter().map(|b| b.mass().unwrap().volume).sum::<f64>() > 20.0, "{x} {turn}: {r}");
+    });
+}

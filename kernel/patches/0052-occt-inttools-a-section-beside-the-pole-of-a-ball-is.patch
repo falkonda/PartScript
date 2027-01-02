@@ -7,18 +7,22 @@ Subject: [PATCH] occt-inttools: a section beside the pole of a ball is laid
 The angle of a ball turns by half a round within next to nothing there. The curve in its parameters
 was several units to hundreds of units off and the section was dropped, so a rod through a ball
 cut nothing. Its points are now found from their places, and the rounds are counted once they are close.
+
+A line whose curve stays far from both surfaces is still left out, but the boolean warns of it now, as of two faces that could not be intersected.
 ---
- .../tests/rod_beside_the_pole_of_a_ball.rs    | 41 ++++++++++++
- crates/occt-inttools/src/exact_section.rs     | 64 ++++++++++++++++---
- 2 files changed, 97 insertions(+), 8 deletions(-)
+ .../tests/rod_beside_the_pole_of_a_ball.rs    | 44 ++++++++++++
+ .../occt-bopds/src/bopalgo/pave_filler_6.rs   |  8 ++-
+ crates/occt-inttools/src/exact_section.rs     | 71 ++++++++++++++++---
+ crates/occt-inttools/src/face_face.rs         | 11 +++
+ 4 files changed, 124 insertions(+), 10 deletions(-)
  create mode 100644 crates/occt-bop/tests/rod_beside_the_pole_of_a_ball.rs
 
 diff --git a/crates/occt-bop/tests/rod_beside_the_pole_of_a_ball.rs b/crates/occt-bop/tests/rod_beside_the_pole_of_a_ball.rs
 new file mode 100644
-index 0000000..f29080d
+index 0000000..d1379eb
 --- /dev/null
 +++ b/crates/occt-bop/tests/rod_beside_the_pole_of_a_ball.rs
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,44 @@
 +//! A rod through a ball, parallel to its axis, whose side passes the poles of the ball by a millionth to a hundredth of a unit.
 +//! There the ball's angle turns by half a round within next to nothing.
 +
@@ -35,12 +39,15 @@ index 0000000..f29080d
 +
 +#[test]
 +fn it_goes_through() {
-+    let (big, r) = (10.0_f64, 3.0_f64);
++    let big = 10.0_f64;
 +    let ball = MakeOneAxis::sphere_axes(Ax2::new(Pnt::new(0., 0., 0.), Dir::DZ, Dir::DX).unwrap(), big).solid().unwrap().clone().into_shape();
 +    let whole = 4.0 / 3.0 * std::f64::consts::PI * big.powi(3);
-+    for off in [1e-6, 1e-5, 1e-4, 1e-3, 1e-2, -1e-3, -1e-2] {
++    // the rod, how far beside the pole, where it stands around the ball and where its seam lies
++    for (r, off, turn, seam) in [1e-6, 1e-5, 1e-4, 1e-3, 1e-2, -1e-3, -1e-2].map(|off| (3.0_f64, off, 0.0_f64, 0.0_f64)).into_iter().chain([(4.5, 3e-4, -53.0, 37.0)]) {
 +        let y = r + off;
-+        let rod = MakeOneAxis::cylinder_axes(Ax2::new(Pnt::new(0., y, -20.), Dir::DZ, Dir::DX).unwrap(), r, 40.).solid().unwrap().clone().into_shape();
++        let (s, c) = turn.to_radians().sin_cos();
++        let (b, a) = seam.to_radians().sin_cos();
++        let rod = MakeOneAxis::cylinder_axes(Ax2::new(Pnt::new(-y * s, y * c, -20.), Dir::DZ, Dir::new(a, b, 0.).unwrap()).unwrap(), r, 40.).solid().unwrap().clone().into_shape();
 +        // the ball's height over the rod's circle, in rings of the same area
 +        let (rings, round) = (2000, 400);
 +        let shared = (0..rings).flat_map(|i| (0..round).map(move |k| (i, k))).map(|(i, k)| {
@@ -53,15 +60,55 @@ index 0000000..f29080d
 +            ("cut", Cut::new(ball.clone(), rod.clone()).shape().clone(), whole - shared),
 +            ("fuse", Fuse::new(ball.clone(), rod.clone()).shape().clone(), whole + volume(&rod) - shared),
 +        ] {
-+            let name = format!("{what}, past the pole by {off}");
++            let name = format!("{what}, rod of {r}, past the pole by {off}");
 +            assert!(Analyzer::new(&s, true).unwrap().is_valid(&s).unwrap(), "{name}: not valid");
 +            let got = volume(&s);
 +            assert!((got - want).abs() < 1e-6 * whole, "{name}: {got} instead of {want}");
 +        }
 +    }
 +}
+diff --git a/crates/occt-bopds/src/bopalgo/pave_filler_6.rs b/crates/occt-bopds/src/bopalgo/pave_filler_6.rs
+index a0acdb5..34b0e7b 100644
+--- a/crates/occt-bopds/src/bopalgo/pave_filler_6.rs
++++ b/crates/occt-bopds/src/bopalgo/pave_filler_6.rs
+@@ -107,6 +107,7 @@ impl PaveFiller {
+         }
+         struct FfResult {
+             tangent_faces: bool,
++            lost_lines: bool,
+             interferes: bool,
+             curves: Vec<(Curve3d, BndBox, f64)>,
+             nb_curves: usize,
+@@ -173,6 +174,7 @@ impl PaveFiller {
+             }
+ 
+             let tangent_faces = ff_algo.tangent_faces();
++            let lost_lines = ff_algo.lost_lines();
+             let _ = ff_algo.prepare_lines3d(false);
+             let curves_in = ff_algo.lines().map(|s| s.to_vec()).unwrap_or_default();
+             let points_in = ff_algo.points().to_vec();
+@@ -198,7 +200,7 @@ impl PaveFiller {
+             }
+ 
+             let points = points_in.iter().map(|pi| *pi.p1().pnt()).collect();
+-            Some(FfResult { tangent_faces, interferes, curves, nb_curves, points })
++            Some(FfResult { tangent_faces, lost_lines, interferes, curves, nb_curves, points })
+         });
+ 
+         for (task, res) in tasks.iter().zip(results) {
+@@ -209,6 +211,10 @@ impl PaveFiller {
+                 self.add_intersection_failed_warning();
+                 continue;
+             };
++            // The boolean goes on without that line, and may be wrong.
++            if res.lost_lines {
++                self.add_intersection_failed_warning();
++            }
+             if res.interferes {
+                 self.ds_mut().add_interf(task.nf1, task.nf2);
+             }
 diff --git a/crates/occt-inttools/src/exact_section.rs b/crates/occt-inttools/src/exact_section.rs
-index 6ee99ac..24a4cf6 100644
+index 6ee99ac..93336b2 100644
 --- a/crates/occt-inttools/src/exact_section.rs
 +++ b/crates/occt-inttools/src/exact_section.rs
 @@ -10,11 +10,12 @@
@@ -150,7 +197,17 @@ index 6ee99ac..24a4cf6 100644
      lay(&section, old)
          .and_then(|nodes| build(&nodes, old.first_parameter(), ic.tangential_tolerance()))
          .map_or(Refined::Lost, Refined::Laid)
-@@ -651,6 +679,16 @@ fn lay(section: &Section, old: &BSplineCurve) -> Option<Vec<Node>> {
+@@ -647,10 +675,25 @@ fn lay(section: &Section, old: &BSplineCurve) -> Option<Vec<Node>> {
+         if (start.touching || end.touching) && section.sine(&at.uv)? < CERTAIN {
+             continue;
+         }
+-        nodes.push(section.node(None, &at)?);
++        match section.node(None, &at) {
++            Some(n) => nodes.push(n),
++            // The curve itself can swing far away between two of its points. The place is found between its neighbours then.
++            None if section.astray => {}
++            None => return None,
++        }
      }
      nodes.push(end);
      let last = nodes.len() - 1;
@@ -167,7 +224,7 @@ index 6ee99ac..24a4cf6 100644
      let mut range = [(f64::INFINITY, f64::NEG_INFINITY); 4];
      for n in &nodes {
          for (range, x) in range.iter_mut().zip(n.uv()) {
-@@ -701,6 +739,16 @@ fn lay(section: &Section, old: &BSplineCurve) -> Option<Vec<Node>> {
+@@ -701,6 +744,16 @@ fn lay(section: &Section, old: &BSplineCurve) -> Option<Vec<Node>> {
      let mut open: Vec<Node> = all[1..].iter().rev().copied().collect();
      while let Some(mut b) = open.last().copied() {
          let mut a = *out.last()?;
@@ -184,3 +241,57 @@ index 6ee99ac..24a4cf6 100644
          settle(&mut a, &mut b);
          if good(&a, &b)? {
              *out.last_mut()? = a;
+diff --git a/crates/occt-inttools/src/face_face.rs b/crates/occt-inttools/src/face_face.rs
+index fe25091..b830abf 100644
+--- a/crates/occt-inttools/src/face_face.rs
++++ b/crates/occt-inttools/src/face_face.rs
+@@ -60,6 +60,7 @@ pub struct FaceFace {
+     my_face2: Option<Face>,
+     my_pnts: Vec<PntOn2Faces>,
+     my_list_of_pnts: Vec<PntOn2S>,
++    my_lost_lines: bool,
+ }
+ 
+ impl Default for FaceFace {
+@@ -90,6 +91,7 @@ impl FaceFace {
+             my_face2: None,
+             my_pnts: Vec::new(),
+             my_list_of_pnts: Vec::new(),
++            my_lost_lines: false,
+         }
+     }
+ 
+@@ -147,12 +149,19 @@ impl FaceFace {
+         self.my_face2.as_ref()
+     }
+ 
++    /// Whether a line was left out because its curve came out far from both surfaces.
++    #[inline]
++    pub fn lost_lines(&self) -> bool {
++        self.my_lost_lines
++    }
++
+     #[inline]
+     pub fn tangent_faces(&self) -> bool {
+         self.my_tangent_faces
+     }
+ 
+     pub fn perform(&mut self, f1: &Face, f2: &Face, ctx: &mut Context) -> Result<()> {
++        self.my_lost_lines = false;
+         self.my_seq_of_curve.clear();
+         self.my_pnts.clear();
+         self.my_is_done = false;
+@@ -640,11 +649,13 @@ impl FaceFace {
+         }
+         // Where the surfaces only touch, the walk can run off along nothing. What is left then is a
+         // curve on neither, and as an edge its tolerance would swallow the vertices around it.
++        let all = self.my_seq_of_curve.len();
+         self.my_seq_of_curve.retain(|ic| {
+             let tol = ic.tolerance();
+             let length = || ic.curve().and_then(|c| chords(c).ok());
+             tol <= FAR_OFF || length().is_none_or(|length| tol <= FAR_OFF * length)
+         });
++        self.my_lost_lines |= self.my_seq_of_curve.len() < all;
+         Ok(())
+     }
+ 
