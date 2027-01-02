@@ -114,3 +114,24 @@ fn a_gap_in_an_edge_stops_no_round() {
     let r = run("b=rect(36,20,r=2).extrude(25)\nb-=cylinder(d=8,h=30).at(-6,-13,0)\nb.fillet(4,near(18,0,25))");
     assert!(r.ok() && r.to_string().contains("only the chosen edges were rounded"), "{r}");
 }
+
+/// The same in a round edge. A notch in a round foot was filled up inside and made wide on the other side of the foot, by 25 mm³ of
+/// 300, and a chamfer on a round end stopped straight across before a hole.
+#[test]
+fn a_gap_in_a_round_edge_stops_no_round() {
+    let foot = "b=box(60,50,5).at(z=-5)+circle(16).extrude(18)\n";
+    let notch = "w=box(5,5,60).rotate(Z,45).at(0,-13,-5)\n";
+    let (two, far) = ("w=box(5,5,60).rotate(Z,45).at(0,-13,-5)+box(5,5,60).rotate(Z,45).at(0,13,-5)\n", "w=box(5,5,60).rotate(Z,45).at(0,-13,-5)+box(5,5,60).rotate(Z,45).at(13,0,-5)\n");
+    let (slot, hole) = ("b=slot(40,20).extrude(18)\n", "w=cylinder(d=8,h=60).at(-15.3,9.6,-5)\n");
+    let mut cases = vec![];
+    for r in [0.5, 1.5, 2.9] {
+        for w in [notch, two, far] { cases.push((foot, w, "fillet", r, "concave")); }
+        cases.push((slot, hole, "chamfer", r, "top"));
+        cases.push((slot, hole, "fillet", r, "top"));
+    }
+    all(&cases, |(part, w, call, r, edge)| {
+        let v = |s: &str| { let r = run(s); assert!(r.ok() && !r.to_string().contains("only the chosen"), "{s}\n{r}"); r.bodies[0].1.iter().map(|b| b.mass().unwrap().volume).sum::<f64>() };
+        let (a, b) = (v(&format!("{part}{w}b.{call}({r},{edge})\nb-=w\n")), v(&format!("{part}{w}b-=w\nb.{call}({r},{edge} and not w)\n")));
+        assert!((a - b).abs() < 1e-3, "{w}{call} {r}: {a} and {b}");
+    });
+}

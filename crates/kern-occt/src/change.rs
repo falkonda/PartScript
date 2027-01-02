@@ -479,6 +479,8 @@ fn past(cx: &Ctx, b: &Body, own: bool, all: &[(usize, Cut)], v: &[usize], grows:
             let mut s = Steps { cx, b, port, fine, hard: vec![], other: &other, never: None };
             let on = s.go(b, &groups, true)?;
             if let Some((g, gave_up)) = s.never {
+                // on the same circle one may only be possible together with the other
+                if crate::over::gapped(b, &way) && let Ok(n) = tried(b, &way) { return given(n); }
                 never = Some(groups[g].1.clone());
                 if gave_up { dead.replace(never.clone()); }
                 continue;
