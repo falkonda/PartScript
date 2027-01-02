@@ -1,0 +1,1050 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 12:38:07 +0000
+Subject: [PATCH] occt-io: damaged bodies of other programs are read as they
+ are meant
+
+A face with the wrong side or its outline backwards is turned as its neighbours say; edges gone along there and straight back bound nothing; a ball whose axis comes out within a face is turned; a cone may stand on several arcs; a closed spline surface goes on where an edge runs across its beginning; pieces of a shell without a common edge are hollows or bodies of their own; edges get the tolerance that the check finds; and a dense net finds the foot of a point beside a surface of thousands of spans.
+---
+ crates/occt-io/src/step_read.rs               | 441 +++++++++++++++-
+ .../occt-io/tests/files_of_other_programs.rs  | 477 ++++++++++++++++++
+ 2 files changed, 903 insertions(+), 15 deletions(-)
+ create mode 100644 crates/occt-io/tests/files_of_other_programs.rs
+
+diff --git a/crates/occt-io/src/step_read.rs b/crates/occt-io/src/step_read.rs
+index 7846a37..ba6ed3a 100644
+--- a/crates/occt-io/src/step_read.rs
++++ b/crates/occt-io/src/step_read.rs
+@@ -1503,6 +1503,8 @@ impl<'a> StepContext<'a> {
+             }
+         }
+ 
++        let mut edge_loops = without_scars(&surf, edge_loops);
++
+         // Put FACE_OUTER_BOUND first if present.
+         edge_loops.sort_by_key(|(is_outer, _)| !*is_outer);
+ 
+@@ -1535,10 +1537,19 @@ impl<'a> StepContext<'a> {
+             }
+         }
+ 
++        // A part of a ball within one outline of several edges that goes around its axis or through a pole.
++        if let Surface::Sphere(sph) = &*surf {
++            if edge_loops.len() == 1 && edge_loops[0].1.len() > 1 && vertex_loops.is_empty() {
++                if let Some(turned) = ball_beside_its_poles(sph, &edge_loops[0].1) {
++                    surf = Arc::new(Surface::Sphere(turned));
++                }
++            }
++        }
++
+         // Cone tip bounded by a single circular loop without an explicit apex VERTEX_LOOP.
+         if let Surface::Cone(cone) = &*surf {
+             if edge_loops.len() == 1
+-                && edge_loops[0].1.len() == 1
++                && !edge_loops[0].1.is_empty()
+                 && vertex_loops.is_empty()
+                 && loop_wraps_period(&surf, &mut Tracker::new(self.near()), &edge_loops[0].1, true).abs() > 0.5
+             {
+@@ -1567,6 +1578,20 @@ impl<'a> StepContext<'a> {
+         };
+         let sing_tol = 1e-6_f64.max((self.file_uncertainty * 2.0).min(1e-3));
+ 
++        // An edge that runs across the place where a closed surface begins needs one that goes on there.
++        let all: Vec<&Edge> = edge_loops.iter().flat_map(|l| &l.1).collect();
++        let round = match &*surf {
++            Surface::BSpline(b) if !b.is_u_periodic() && !b.is_v_periodic() => going_on(&surf, b, &all),
++            _ => None,
++        };
++        let (face_fwd, runs) = match round {
++            Some(s) => {
++                surf = Arc::new(Surface::BSpline(s));
++                (Builder.make_face(Some(surf.clone()), precision::confusion()), HashMap::new())
++            }
++            None => (face_fwd, runs),
++        };
++
+         // External STEP seam-less periodic or geometrically closed-ends faces:
+         // Case 1: U-closed or V-closed surface with opposite period-wrapping loops -> insert seam edge.
+         let u_seam_closed = is_u_seam_closed(&surf);
+@@ -1583,11 +1608,12 @@ impl<'a> StepContext<'a> {
+         // Case 2: Cone or Sphere with 1 base circular loop + 1 apex/pole VERTEX_LOOP -> insert seam edge.
+         if matches!(&*surf, Surface::Cone(_) | Surface::Sphere(_))
+             && edge_loops.len() == 1
+-            && edge_loops[0].1.len() == 1
+             && vertex_loops.len() == 1
++            && (edge_loops[0].1.len() == 1
++                || matches!(&*surf, Surface::Cone(_)) && !edge_loops[0].1.is_empty() && !runs_through(&edge_loops[0].1, &vertex_loops[0]))
+         {
+             if let Some(merged) =
+-                merge_loop_and_apex_with_seam(&surf, &edge_loops[0].1[0], &vertex_loops[0])
++                merge_loop_and_apex_with_seam(&surf, &edge_loops[0].1, &vertex_loops[0])
+             {
+                 edge_loops = vec![(true, merged)];
+             }
+@@ -1645,6 +1671,8 @@ impl<'a> StepContext<'a> {
+             Builder.add(face_fwd.as_shape(), wire.as_shape())?;
+         }
+ 
++        settle_edges(&face_fwd, &surf);
++
+         // For multi-wire faces where two wires share a vertex (e.g. a hole tangent or a hair
+         // from breaking through a boundary), STEP carries no per-vertex tolerance, so a grazing
+         // line/circle overlap of `eps <= edge_tol` produces a chord of `2*sqrt(2*R*eps)` across
+@@ -1771,24 +1799,27 @@ impl<'a> StepContext<'a> {
+             IoError::ParseError(format!("#{id} SHELL missing cfs_faces list"))
+         })?;
+         self.look_ahead(face_refs);
+-        let shell = Builder.make_shell();
++        let mut faces = Vec::with_capacity(face_refs.len());
+         for fv in face_refs {
+             let fid = fv.as_ref().ok_or_else(|| {
+                 IoError::ParseError(format!("#{id} SHELL face entry is not a ref"))
+             })?;
+             match self.build_advanced_face(fid) {
+-                Ok(face) => {
+-                    Builder.add(shell.as_shape(), face.as_shape())?;
+-                }
++                Ok(face) => faces.push(face),
+                 Err(e) => {
+                     self.faces_lost += 1;
+                     self.warn(format!("skipped face #{fid} in shell #{id}: {e}"));
+                 }
+             }
+         }
+-        if !face_refs.is_empty() && shell.nb_children() == 0 {
++        if !face_refs.is_empty() && faces.is_empty() {
+             return Err(IoError::EmptyShape("none of its faces can be read"));
+         }
++        set_sides_right(&mut faces)?;
++        let shell = Builder.make_shell();
++        for face in &faces {
++            Builder.add(shell.as_shape(), face.as_shape())?;
++        }
+         shell.set_closed(is_closed);
+         Ok((shell, is_closed))
+     }
+@@ -2699,6 +2730,7 @@ impl Net {
+             }
+         }
+         low.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
++        let all = low.len() <= 24;
+         let mut best: Option<(Pnt2d, f64)> = None;
+         for (f, k) in low.into_iter().take(24) {
+             // The foot is never farther from the nearest place than from one place to the next.
+@@ -2713,8 +2745,11 @@ impl Net {
+                 break;
+             }
+         }
+-        // (a point farther away than that does not belong to the surface, and is looked at with more care)
+-        best.filter(|b| b.1 <= (0.1 * self.mesh).max(1e-5))
++        // A point farther away than that does not belong to the surface, and is looked at with more care. That care takes
++        // tenths of a second for one point where a surface has thousands of spans, as the flank of a long thread has, and
++        // finds nothing there that a net of so many places has not.
++        let share = if all && self.at.len() > 10_000 { 1.0 } else { 0.1 };
++        best.filter(|b| b.1 <= (share * self.mesh).max(1e-5))
+     }
+ }
+ 
+@@ -3717,6 +3752,180 @@ fn oriented_edge_uv_at(edge: &Edge, face_fwd: &Face, frac: f64) -> Option<Pnt2d>
+     c.d0(t).ok()
+ }
+ 
++/// The same closed surface without a beginning, if one of these edges runs across it.
++fn going_on(surf: &HSurface, b: &BSplineSurface, edges: &[&Edge]) -> Option<BSplineSurface> {
++    const STEPS: usize = 16;
++    let closed = (b.is_u_closed(), b.is_v_closed());
++    if !closed.0 && !closed.1 {
++        return None;
++    }
++    let (ua, ub, va, vb) = b.bounds();
++    let mut over = (false, false);
++    let mut seen = HashSet::new();
++    for e in edges.iter().filter(|e| seen.insert(e.tshape_addr())) {
++        let (Some(c), _, f, l) = bt::curve(e) else { continue };
++        let mut last: Option<Pnt2d> = None;
++        // (an end can lie on the beginning itself, and is then on either side of it)
++        for k in 1..STEPS {
++            let Ok(p) = c.d0(f + (l - f) * k as f64 / STEPS as f64) else { continue };
++            let q = project_point_on_surface(surf, &p);
++            if let Some(o) = last {
++                over.0 |= closed.0 && (q.x() - o.x()).abs() > 0.6 * (ub - ua);
++                over.1 |= closed.1 && (q.y() - o.y()).abs() > 0.6 * (vb - va);
++            }
++            last = Some(q);
++        }
++    }
++    if !over.0 && !over.1 {
++        return None;
++    }
++    let mut s = b.clone();
++    if over.0 {
++        s.set_u_periodic();
++    }
++    if over.1 {
++        s.set_v_periodic();
++    }
++    Some(s)
++}
++
++/// Gives the curves of a face's edges on its surface the range of the edges, and its edges the tolerance that the check will
++/// find: it looks at more places than were looked at when those curves were laid.
++fn settle_edges(face_fwd: &Face, surf: &HSurface) {
++    const STEPS: usize = 40;
++    let mut seen = HashSet::new();
++    for e in edges_of(face_fwd.as_shape()) {
++        if !seen.insert(e.tshape_addr()) || bt::degenerated(&e) {
++            continue;
++        }
++        let (Some(c), _, a, b) = bt::curve(&e) else { continue };
++        let fwd = e.oriented(Orientation::Forward);
++        let (Some(pc), f, l, _) = bt::curve_on_surface(&fwd, face_fwd) else { continue };
++        let moved = |pc: &HCurve2d| match &**pc {
++            Curve2d::Line(line) => {
++                let (o, d) = (line.location(), line.direction());
++                let by = f - a;
++                Some(Arc::new(Curve2d::Line(Line2d::new(Ax2d::new(Pnt2d::new(o.x() + by * d.x(), o.y() + by * d.y()), *d)))))
++            }
++            _ => None,
++        };
++        if (f - a).abs() > 1.0e-9 && ((l - f) - (b - a)).abs() < 1.0e-9 {
++            let tol = bt::tolerance_edge(&fwd);
++            if bt::is_closed_on_face(&fwd, face_fwd) {
++                let (other, ..) = bt::curve_on_surface(&e.oriented(Orientation::Reversed), face_fwd);
++                if let (Some(one), Some(two)) = (moved(&pc), other.as_ref().and_then(moved)) {
++                    let _ = Builder.update_edge_pcurves_face(&fwd, Some(one), Some(two), face_fwd, tol);
++                    let _ = Builder.range_face(&fwd, face_fwd, a, b);
++                }
++            } else if let Some(one) = moved(&pc) {
++                let _ = Builder.update_edge_pcurve_face(&fwd, Some(one), face_fwd, tol);
++                let _ = Builder.range_face(&fwd, face_fwd, a, b);
++            }
++            continue;
++        }
++        if matches!(&**surf, Surface::Plane(_)) {
++            continue;
++        }
++        let far = (0..=STEPS)
++            .filter_map(|k| {
++                let t = a + (b - a) * k as f64 / STEPS as f64;
++                let q = pc.d0(t).ok()?;
++                Some(surf.d0(q.x(), q.y()).ok()?.distance(&c.d0(t).ok()?))
++            })
++            .fold(0.0, f64::max);
++        if far > 0.9 * bt::tolerance_edge(&fwd) && far < 1.0e-3 {
++            loosen(&fwd, far * 1.2 + 1.0e-7);
++        }
++    }
++}
++
++/// The edges of a face, turned as the face, its outlines and they themselves are.
++fn edges_of(face: &Shape) -> Vec<Edge> {
++    let mut all = Vec::new();
++    let mut ex = Explorer::find(face, ShapeEnum::Edge);
++    while ex.more() {
++        all.push(Edge::from_shape_unchecked(ex.current().clone()));
++        ex.next();
++    }
++    all
++}
++
++/// Whether the outlines of a face go round it the wrong way, so that they enclose everything but the face. `false` where that
++/// cannot be told from the plane of the parameters, as where an outline goes around the surface.
++fn goes_round_backwards(face_fwd: &Face, edges: &[Edge]) -> bool {
++    const STEPS: usize = 16;
++    let (mut area, mut size) = (0.0, 0.0);
++    let mut from: Option<Pnt2d> = None;
++    let (mut starts, mut ends) = (Vec::new(), Vec::new());
++    for e in edges {
++        let mut last: Option<Pnt2d> = None;
++        for k in 0..=STEPS {
++            let Some(p) = oriented_edge_uv_at(e, face_fwd, k as f64 / STEPS as f64) else { return false };
++            let o = *from.get_or_insert(p);
++            if let Some(q) = last {
++                let part = 0.5 * ((q.x() - o.x()) * (p.y() - o.y()) - (p.x() - o.x()) * (q.y() - o.y()));
++                area += part;
++                size += part.abs();
++            }
++            if k == 0 {
++                starts.push(p);
++            }
++            last = Some(p);
++        }
++        ends.extend(last);
++    }
++    // (an edge that lies a whole round beside the others tells nothing)
++    let near = 1.0e-2 * size.sqrt();
++    area < -1.0e-3 * size && ends.iter().all(|e| starts.iter().any(|s| s.distance(e) < near))
++}
++
++/// Some files state the wrong side for a face: its outline, which goes round counterclockwise as seen from outside, then goes
++/// round clockwise. Its neighbours tell which of the two is wrong. Where they agree on the way along the edges they share it is
++/// the side, else the outline.
++fn set_sides_right(faces: &mut [Face]) -> Result<()> {
++    let edges: Vec<Vec<Edge>> = faces.iter().map(|f| edges_of(f.as_shape())).collect();
++    let wrong: Vec<usize> = (0..faces.len())
++        .filter(|&i| {
++            let fwd = faces[i].oriented(Orientation::Forward);
++            let own = edges_of(fwd.as_shape());
++            let mut seen = HashSet::new();
++            // (the two sides of a seam would have to change places)
++            own.iter().all(|e| seen.insert(e.tshape_addr())) && goes_round_backwards(&fwd, &own)
++        })
++        .collect();
++    if wrong.is_empty() {
++        return Ok(());
++    }
++    let mut uses: HashMap<usize, Vec<(usize, Orientation)>> = HashMap::new();
++    for (i, l) in edges.iter().enumerate() {
++        l.iter().for_each(|e| uses.entry(e.tshape_addr()).or_default().push((i, e.orientation())));
++    }
++    for i in wrong {
++        let (mut fits, mut not) = (0, 0);
++        for e in &edges[i] {
++            for (_, o) in uses[&e.tshape_addr()].iter().filter(|u| u.0 != i) {
++                if *o == e.orientation() { not += 1 } else { fits += 1 }
++            }
++        }
++        if fits == not {
++            continue;
++        }
++        let old = faces[i].as_shape().clone();
++        let mut new = old.empty_copied();
++        new.set_orientation(Orientation::Forward);
++        let fwd = old.oriented(Orientation::Forward);
++        let mut ex = Explorer::find(&fwd, ShapeEnum::Wire);
++        while ex.more() {
++            Builder.add(&new, &ex.current().reversed())?;
++            ex.next();
++        }
++        let side = old.orientation();
++        new.set_orientation(if fits > not { if side == Orientation::Reversed { Orientation::Forward } else { Orientation::Reversed } } else { side });
++        faces[i] = Face::from_shape_unchecked(new);
++    }
++    Ok(())
++}
++
+ /// Shift a non-seam edge's pcurve on `face_fwd` by `(du, dv)`.
+ fn shift_edge_pcurve_on_face(edge: &Edge, face_fwd: &Face, du: f64, dv: f64) {
+     if du.abs() < 1e-12 && dv.abs() < 1e-12 {
+@@ -4787,6 +4996,103 @@ fn ball_around_holes(sph: &SphericalSurface, loops: &[(bool, Vec<Edge>)]) -> Opt
+     None
+ }
+ 
++/// Outlines without the edges that go somewhere and straight back: a line that joins a hole with the border, or a hair. Such a line
++/// bounds nothing. On a closed surface an edge that comes twice can be its seam, so there only a hair is taken out.
++fn without_scars(surf: &HSurface, loops: Vec<(bool, Vec<Edge>)>) -> Vec<(bool, Vec<Edge>)> {
++    let closed = surf.is_u_closed() || surf.is_v_closed();
++    if closed && !matches!(&**surf, Surface::Cylinder(_)) {
++        return loops;
++    }
++    let size = |l: &[Edge]| {
++        let p: Vec<Pnt> = l
++            .iter()
++            .filter_map(|e| match bt::curve(e) {
++                (Some(c), _, a, b) => Some((0..8).filter_map(|k| c.d0(a + (b - a) * f64::from(k) / 8.0).ok()).collect::<Vec<_>>()),
++                _ => None,
++            })
++            .flatten()
++            .collect();
++        p.iter().flat_map(|a| p.iter().map(|b| a.distance(b))).fold(0.0, f64::max)
++    };
++    let mut done = Vec::with_capacity(loops.len());
++    let mut open: Vec<(bool, Vec<Edge>)> = loops.into_iter().rev().collect();
++    while let Some((outer, l)) = open.pop() {
++        let n = l.len();
++        let scar = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))).find(|&(i, j)| {
++            l[i].tshape_addr() == l[j].tshape_addr() && l[i].orientation() != l[j].orientation() && n > 2 && (!closed || j == i + 1 || (i == 0 && j == n - 1))
++        });
++        let Some((i, j)) = scar else {
++            done.push((outer, l));
++            continue;
++        };
++        let inner = l[i + 1..j].to_vec();
++        let rest: Vec<Edge> = l[j + 1..].iter().chain(&l[..i]).cloned().collect();
++        let first = size(&inner) > size(&rest);
++        for (l, big) in [(inner, first), (rest, !first)] {
++            if !l.is_empty() {
++                open.push((outer && big, l));
++            }
++        }
++    }
++    done
++}
++
++/// The ball of a face within one outline that goes around its axis or through one of its poles, turned so that the outline does
++/// neither. `None` if it does neither already, where a pole is a corner of the outline, which needs no turning, or where the face
++/// is no smaller than half of the ball.
++fn ball_beside_its_poles(sph: &SphericalSurface, edges: &[Edge]) -> Option<SphericalSurface> {
++    const STEPS: usize = 16;
++    let o = *sph.location();
++    let mut seen = HashSet::new();
++    let mut way: Vec<Vec3> = Vec::new();
++    for e in edges {
++        if !seen.insert(e.tshape_addr()) {
++            return None;
++        }
++        let (c, _, a, b) = bt::curve(e);
++        let c = c?;
++        let (a, b) = if e.orientation() == Orientation::Reversed { (b, a) } else { (a, b) };
++        for i in 0..STEPS {
++            way.push(Vec3::from_points(&o, &c.d0(a + (b - a) * i as f64 / STEPS as f64).ok()?));
++        }
++    }
++    let own = [sph.position().x_direction(), sph.position().y_direction(), sph.position().direction()].map(|d| Vec3::from_dir(d));
++    if own[0].crossed(&own[1]).dot(&own[2]) <= 0.0 {
++        return None;
++    }
++    let next = |i: usize| &way[(i + 1) % way.len()];
++    let (mut round, mut at_a_pole) = (0.0, false);
++    for (i, p) in way.iter().enumerate() {
++        let (a, b) = ([p.dot(&own[0]), p.dot(&own[1])], [next(i).dot(&own[0]), next(i).dot(&own[1])]);
++        if a[0].hypot(a[1]) < 1.0e-3 * sph.radius() {
++            if i % STEPS == 0 && a[0].hypot(a[1]) < 1.0e-6 {
++                return None;
++            }
++            at_a_pole = true;
++        }
++        round += (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]);
++    }
++    if !at_a_pole && round.abs() < PI {
++        return None;
++    }
++    let mut out = Vec3::new(0.0, 0.0, 0.0);
++    for (i, p) in way.iter().enumerate() {
++        out += p.crossed(next(i));
++    }
++    let size = out.magnitude();
++    if size < 1.0e-9 * sph.radius().powi(2) {
++        return None;
++    }
++    let out = out * (1.0 / size);
++    if way.iter().any(|p| p.dot(&out) < 0.05 * sph.radius()) {
++        return None;
++    }
++    let side = if out.dot(&own[2]).abs() < 0.8 { own[2] } else { own[0] };
++    let up = side + out * -side.dot(&out);
++    let place = Ax3::new(o, Dir::from_vec(up).ok()?, Dir::from_vec(out).ok()?).ok()?;
++    SphericalSurface::new(place, sph.radius()).ok()
++}
++
+ /// Re-orient a `SphericalSurface` bounded by a single circle edge so that its `+Z` axis aligns
+ /// with the circle's axis pointing into the face interior. This eliminates pole crossings (e.g.
+ /// a great circle through both poles) and turns the rim into an exact iso-V circle enclosing
+@@ -5260,9 +5566,18 @@ fn merge_wrapping_loops_with_seam(
+     out
+ }
+ 
+-/// Merge 1 base circular loop + 1 apex vertex on a seam-less STEP cone into `[e1, seam(+), seam(-)]`.
+-fn merge_loop_and_apex_with_seam(surf: &HSurface, e1: &Edge, v_apex: &Vertex) -> Option<Vec<Edge>> {
+-    let v1 = top_exp::first_vertex(e1, false);
++/// Whether an outline runs through this corner already. Some files name the tip of a cone as an outline of its own all the same.
++fn runs_through(edges: &[Edge], corner: &Vertex) -> bool {
++    let p = bt::pnt(corner);
++    edges.iter().any(|e| {
++        let (a, b) = top_exp::vertices(e, false);
++        [a, b].iter().any(|v| !v.is_null() && bt::pnt(v).distance(&p) < 1.0e-5)
++    })
++}
++
++/// Merge 1 base loop + 1 apex vertex on a seam-less STEP cone into `[loop, seam(+), seam(-)]`.
++fn merge_loop_and_apex_with_seam(surf: &HSurface, base: &[Edge], v_apex: &Vertex) -> Option<Vec<Edge>> {
++    let v1 = top_exp::first_vertex(base.first()?, base.len() > 1);
+     if v1.is_null() {
+         return None;
+     }
+@@ -5285,14 +5600,110 @@ fn merge_loop_and_apex_with_seam(surf: &HSurface, e1: &Edge, v_apex: &Vertex) ->
+         return None;
+     }
+     let seam = me.edge().ok()?.clone();
+-    Some(vec![e1.clone(), seam.clone(), seam.reversed()])
++    Some(base.iter().cloned().chain([seam.clone(), seam.reversed()]).collect())
+ }
+ 
+-/// Assemble shells into a `Solid` and validate outward orientation via `occt-gprop`.
++/// The pieces of a shell: some files put a hollow into the same shell as the outside, with no edge between them.
++fn in_one_piece(shell: &Shell) -> Result<Vec<Shell>> {
++    let faces: Vec<Shape> = faces_of(shell.as_shape());
++    let mut of: Vec<usize> = (0..faces.len()).collect();
++    fn top(of: &mut [usize], mut i: usize) -> usize {
++        while of[i] != i {
++            of[i] = of[of[i]];
++            i = of[i];
++        }
++        i
++    }
++    let mut first: HashMap<usize, usize> = HashMap::new();
++    for (i, f) in faces.iter().enumerate() {
++        for e in edges_of(f) {
++            let j = *first.entry(e.tshape_addr()).or_insert(i);
++            let (a, b) = (top(&mut of, i), top(&mut of, j));
++            of[a.max(b)] = a.min(b);
++        }
++    }
++    let tops: Vec<usize> = (0..faces.len()).map(|i| top(&mut of, i)).collect();
++    let mut pieces: Vec<usize> = tops.clone();
++    pieces.sort_unstable();
++    pieces.dedup();
++    if pieces.len() < 2 {
++        return Ok(vec![shell.clone()]);
++    }
++    pieces
++        .iter()
++        .map(|p| {
++            let s = Builder.make_shell();
++            for (f, _) in faces.iter().zip(&tops).filter(|x| x.1 == p) {
++                Builder.add(s.as_shape(), f)?;
++            }
++            s.set_closed(shell.closed());
++            Ok(s)
++        })
++        .collect()
++}
++
++/// The faces of a shell, turned as they are in it.
++fn faces_of(s: &Shape) -> Vec<Shape> {
++    let mut all = Vec::new();
++    let mut ex = Explorer::find(s, ShapeEnum::Face);
++    while ex.more() {
++        all.push(ex.current().clone());
++        ex.next();
++    }
++    all
++}
++
++/// The shells of each body, where what a file calls one body is several that do not touch: what encloses something the same way
++/// round as the largest shell does is a body, and what does so the other way round is a hollow in the one around it.
++fn bodies_of(shells: &[Shell]) -> Option<Vec<Vec<Shell>>> {
++    if shells.len() < 2 {
++        return None;
++    }
++    let mut all = Vec::with_capacity(shells.len());
++    for s in shells {
++        // (places along the edges are enough to tell what lies within what)
++        let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
++        for e in edges_of(s.as_shape()) {
++            let (Some(c), _, a, b) = bt::curve(&e) else { continue };
++            for p in (0..=8).filter_map(|k| c.d0(a + (b - a) * f64::from(k) / 8.0).ok()) {
++                for (k, x) in [p.x(), p.y(), p.z()].into_iter().enumerate() {
++                    (low[k], high[k]) = (low[k].min(x), high[k].max(x));
++                }
++            }
++        }
++        all.push((occt_gprop::brep_gprop::volume_properties(s.as_shape(), false, false).ok()?.mass(), low, high, s));
++    }
++    all.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
++    let side = all[0].0.signum();
++    let (lumps, hollows): (Vec<_>, Vec<_>) = all.into_iter().partition(|s| s.0 * side > 0.0);
++    if lumps.len() < 2 {
++        return None;
++    }
++    let mut out: Vec<Vec<Shell>> = lumps.iter().map(|l| vec![l.3.clone()]).collect();
++    for h in &hollows {
++        // (the smallest around it comes last)
++        let i = lumps.iter().rposition(|l| (0..3).all(|k| l.1[k] <= h.1[k] && h.2[k] <= l.2[k])).unwrap_or(0);
++        out[i].push(h.3.clone());
++    }
++    Some(out)
++}
++
++/// Assemble shells into a `Solid`, or several where they are bodies of their own.
+ fn finalize_solid(shells: Vec<Shell>) -> Result<Shape> {
+     if shells.is_empty() {
+         return Err(IoError::EmptyShape("solid has no shells"));
+     }
++    let shells = shells.iter().map(in_one_piece).collect::<Result<Vec<_>>>()?.concat();
++    let Some(bodies) = bodies_of(&shells) else { return one_solid(shells) };
++    let all = Builder.make_compound();
++    for b in bodies {
++        Builder.add(all.as_shape(), &one_solid(b)?)?;
++    }
++    Ok(all.as_shape().clone())
++}
++
++/// Assemble shells into a `Solid` and validate outward orientation via `occt-gprop`.
++fn one_solid(shells: Vec<Shell>) -> Result<Shape> {
+     let ms = MakeSolid::from_shells(&shells)?;
+     let mut solid_shape = ms.shape().clone();
+ 
+diff --git a/crates/occt-io/tests/files_of_other_programs.rs b/crates/occt-io/tests/files_of_other_programs.rs
+new file mode 100644
+index 0000000..15ae60c
+--- /dev/null
++++ b/crates/occt-io/tests/files_of_other_programs.rs
+@@ -0,0 +1,477 @@
++// Copyright (c) 1999-2026 Open CASCADE SAS
++//
++// This file is part of occt-rs, a port of Open CASCADE Technology (OCCT) 8.0.2.
++//
++// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
++
++//! What other programs write into a STEP file and ours does not: each of these files is written here by hand, and has to come in
++//! as a sound body of the right size.
++
++use occt_check::Analyzer;
++use occt_gprop::brep_gprop::volume_properties_full;
++use occt_io::read_step;
++use occt_topo::{Explorer, ShapeEnum};
++use std::collections::HashMap;
++use std::f64::consts::PI;
++
++type P = [f64; 3];
++
++fn minus(a: P, b: P) -> P {
++    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
++}
++
++fn cross(a: P, b: P) -> P {
++    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
++}
++
++/// A STEP file in the making. Corners and straight edges that are asked for twice are the same.
++#[derive(Default)]
++struct File {
++    lines: Vec<String>,
++    corners: HashMap<[i64; 3], usize>,
++    straight: HashMap<(usize, usize), usize>,
++}
++
++/// An edge and whether it is gone along forwards.
++type Way = (usize, bool);
++
++impl File {
++    fn add(&mut self, s: String) -> usize {
++        self.lines.push(format!("#{} = {s};", self.lines.len() + 1));
++        self.lines.len()
++    }
++    fn point(&mut self, p: P) -> usize {
++        self.add(format!("CARTESIAN_POINT('',({:?},{:?},{:?}))", p[0], p[1], p[2]))
++    }
++    fn dir(&mut self, p: P) -> usize {
++        let n = p.iter().map(|x| x * x).sum::<f64>().sqrt();
++        self.add(format!("DIRECTION('',({:?},{:?},{:?}))", p[0] / n, p[1] / n, p[2] / n))
++    }
++    fn axes(&mut self, o: P, z: P, x: P) -> usize {
++        let (o, z, x) = (self.point(o), self.dir(z), self.dir(x));
++        self.add(format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"))
++    }
++    fn corner(&mut self, p: P) -> usize {
++        let key = p.map(|x| (x * 1e6).round() as i64);
++        if let Some(i) = self.corners.get(&key) {
++            return *i;
++        }
++        let at = self.point(p);
++        let i = self.add(format!("VERTEX_POINT('',#{at})"));
++        self.corners.insert(key, i);
++        i
++    }
++    fn edge(&mut self, a: P, b: P, curve: usize) -> usize {
++        let (a, b) = (self.corner(a), self.corner(b));
++        self.add(format!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)"))
++    }
++    fn line(&mut self, a: P, b: P) -> Way {
++        let (i, j) = (self.corner(a), self.corner(b));
++        if let Some(e) = self.straight.get(&(j, i)) {
++            return (*e, false);
++        }
++        if let Some(e) = self.straight.get(&(i, j)) {
++            return (*e, true);
++        }
++        let (o, d) = (self.point(a), self.dir(minus(b, a)));
++        let v = self.add(format!("VECTOR('',#{d},1.)"));
++        let c = self.add(format!("LINE('',#{o},#{v})"));
++        let e = self.edge(a, b, c);
++        self.straight.insert((i, j), e);
++        (e, true)
++    }
++    /// Counterclockwise around `z`.
++    fn arc(&mut self, o: P, z: P, r: f64, a: P, b: P) -> usize {
++        let at = self.axes(o, z, minus(a, o));
++        let c = self.add(format!("CIRCLE('',#{at},{r:?})"));
++        self.edge(a, b, c)
++    }
++    fn round(&mut self, l: &[Way]) -> usize {
++        let l: Vec<String> = l
++            .iter()
++            .map(|(e, f)| format!("#{}", self.add(format!("ORIENTED_EDGE('',*,*,#{e},.{}.)", if *f { 'T' } else { 'F' }))))
++            .collect();
++        self.add(format!("EDGE_LOOP('',({}))", l.join(",")))
++    }
++    fn face(&mut self, surface: usize, loops: &[usize], same: bool) -> usize {
++        let l: Vec<String> = loops.iter().map(|l| format!("#{}", self.add(format!("FACE_BOUND('',#{l},.T.)")))).collect();
++        self.add(format!("ADVANCED_FACE('',({}),#{surface},.{}.)", l.join(","), if same { 'T' } else { 'F' }))
++    }
++    fn plane(&mut self, o: P, z: P, x: P) -> usize {
++        let at = self.axes(o, z, x);
++        self.add(format!("PLANE('',#{at})"))
++    }
++    /// The corners counterclockwise as seen from outside, and the plane on which they lie.
++    fn outline(&mut self, p: &[P]) -> (usize, usize) {
++        let l: Vec<Way> = (0..p.len()).map(|i| self.line(p[i], p[(i + 1) % p.len()])).collect();
++        let side = cross(minus(p[1], p[0]), minus(p[2], p[1]));
++        (self.round(&l), self.plane(p[0], side, minus(p[1], p[0])))
++    }
++    fn flat(&mut self, p: &[P]) -> usize {
++        let (l, s) = self.outline(p);
++        self.face(s, &[l], true)
++    }
++    /// The body between these faces.
++    fn body(mut self, faces: &[usize]) -> Vec<u8> {
++        let l: Vec<String> = faces.iter().map(|f| format!("#{f}")).collect();
++        let shell = self.add(format!("CLOSED_SHELL('',({}))", l.join(",")));
++        let solid = self.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
++        let at = self.axes([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
++        let mm = self.add("( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )".into());
++        let rad = self.add("( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) )".into());
++        let sr = self.add("( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() )".into());
++        let tol = self.add(format!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07),#{mm},'','')"));
++        let cx = self.add(format!(
++            "( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{tol})) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{rad},#{sr})) REPRESENTATION_CONTEXT('','') )"
++        ));
++        self.add(format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{at},#{solid}),#{cx})"));
++        format!(
++            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n{}\nENDSEC;\nEND-ISO-10303-21;\n",
++            self.lines.join("\n")
++        )
++        .into_bytes()
++    }
++}
++
++/// The six sides of a block, each counterclockwise as seen from outside: below, above, front, right, back, left.
++fn sides(a: P, b: P) -> [[P; 4]; 6] {
++    let c = |i: usize| [if i & 1 == 0 { a[0] } else { b[0] }, if i & 2 == 0 { a[1] } else { b[1] }, if i & 4 == 0 { a[2] } else { b[2] }];
++    [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [1, 3, 7, 5], [3, 2, 6, 7], [2, 0, 4, 6]].map(|f| f.map(c))
++}
++
++#[track_caller]
++fn sound(file: Vec<u8>, size: f64) {
++    let r = read_step(&file).unwrap();
++    assert!(r.lost.is_empty() && r.pieces.len() == 1, "{} pieces, lost {:?}", r.pieces.len(), r.lost);
++    let s = &r.pieces[0].shape;
++    let v = volume_properties_full(s, 1e-9, false).unwrap().0.mass();
++    assert!((v - size).abs() < 1e-5 * size, "{v} instead of {size}");
++    assert!(Analyzer::new(s, true).unwrap().is_valid_shape().unwrap(), "the check finds it wrong");
++}
++
++#[test]
++fn a_block() {
++    let mut f = File::default();
++    let l = sides([0.0; 3], [20.0, 10.0, 5.0]).map(|p| f.flat(&p));
++    sound(f.body(&l), 1000.0);
++}
++
++/// The neighbours of a face tell on which side of it the body is.
++#[test]
++fn a_face_with_the_wrong_side() {
++    for wrong in 0..6 {
++        let mut f = File::default();
++        let mut l = vec![];
++        for (i, p) in sides([0.0; 3], [20.0, 10.0, 5.0]).iter().enumerate() {
++            let (round, plane) = f.outline(p);
++            l.push(f.face(plane, &[round], i != wrong));
++        }
++        sound(f.body(&l), 1000.0);
++    }
++}
++
++/// And so do they where its outline goes round the wrong way.
++#[test]
++fn a_face_with_its_outline_backwards() {
++    for wrong in 0..6 {
++        let mut f = File::default();
++        let mut l = vec![];
++        for (i, p) in sides([0.0; 3], [20.0, 10.0, 5.0]).iter().enumerate() {
++            let (mut round, plane) = f.outline(p);
++            if i == wrong {
++                let back: Vec<Way> = (0..4).rev().map(|k| f.line(p[(k + 1) % 4], p[k])).collect();
++                round = f.round(&back);
++            }
++            l.push(f.face(plane, &[round], true));
++        }
++        sound(f.body(&l), 1000.0);
++    }
++}
++
++/// A square hole through a block, joined with the border of the face above by a line that is gone along twice.
++#[test]
++fn a_hole_joined_with_the_border() {
++    let (outer, inner) = (sides([0.0; 3], [20.0, 10.0, 5.0]), sides([5.0, 3.0, 0.0], [9.0, 7.0, 5.0]));
++    let mut f = File::default();
++    let mut l = vec![];
++    for (o, i) in outer[2..].iter().zip(&inner[2..]) {
++        l.push(f.flat(o));
++        l.push(f.flat(&[i[3], i[2], i[1], i[0]]));
++    }
++    let back = |p: [P; 4]| [p[0], p[3], p[2], p[1]];
++    let (round, plane) = f.outline(&outer[0]);
++    let hole = f.outline(&back(inner[0])).0;
++    l.push(f.face(plane, &[round, hole], true));
++    let (o, i) = (outer[1], back(inner[1]));
++    let way = [o[0], i[0], i[1], i[2], i[3], i[0], o[0], o[1], o[2], o[3]];
++    let all: Vec<Way> = (0..10).map(|k| f.line(way[k], way[(k + 1) % 10])).collect();
++    let (round, plane) = (f.round(&all), f.plane(o[0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
++    l.push(f.face(plane, &[round], true));
++    sound(f.body(&l), 1000.0 - 80.0);
++}
++
++/// A line that goes from a corner into the face and straight back.
++#[test]
++fn a_hair() {
++    let mut f = File::default();
++    let mut l = vec![];
++    for (i, p) in sides([0.0; 3], [20.0, 10.0, 5.0]).iter().enumerate() {
++        if i == 1 {
++            let (way, plane) = ([p[0], [4.0, 4.0, 5.0], p[0], p[1], p[2], p[3]], f.plane(p[0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
++            let all: Vec<Way> = (0..6).map(|k| f.line(way[k], way[(k + 1) % 6])).collect();
++            let round = f.round(&all);
++            l.push(f.face(plane, &[round], true));
++        } else {
++            l.push(f.flat(p));
++        }
++    }
++    sound(f.body(&l), 1000.0);
++}
++
++/// An eighth of a ball, whose axis comes out in the middle of it, goes along one of its edges, or leaves it alone.
++#[test]
++fn the_pole_of_a_ball_within_a_face() {
++    let r = 7.0;
++    let (x, y, z) = ([r, 0.0, 0.0], [0.0, r, 0.0], [0.0, 0.0, r]);
++    for axis in [[1.0, 1.0, 1.0], [1.0, 2.0, 5.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [-1.0, -2.0, -2.0], [5.0, -1.0, -1.0]] {
++        let mut f = File::default();
++        let (mut l, mut round) = (vec![], vec![]);
++        for (a, b, n) in [(x, y, z), (y, z, x), (z, x, y)] {
++            let arc = f.arc([0.0; 3], n, r, a, b);
++            round.push((arc, true));
++            // the flat side looks away from the body, so the arc is gone along backwards
++            let way = [(arc, false), f.line(a, [0.0; 3]), f.line([0.0; 3], b)];
++            let (w, plane) = (f.round(&way), f.plane([0.0; 3], n.map(|v| -v), a));
++            l.push(f.face(plane, &[w], true));
++        }
++        let at = f.axes([0.0; 3], axis, if axis[2] == 0.0 { [0.0, 0.0, 1.0] } else { [0.0, axis[2], -axis[1]] });
++        let ball = f.add(format!("SPHERICAL_SURFACE('',#{at},{r:?})"));
++        let round = f.round(&round);
++        l.push(f.face(ball, &[round], true));
++        sound(f.body(&l), PI * r.powi(3) / 6.0);
++    }
++}
++
++/// A cone that stands on two or three arcs. Its tip is an outline of its own, or there is no word of it.
++#[test]
++fn a_cone_on_several_arcs() {
++    let (r, h) = (4.0, 9.0);
++    for n in [1, 2, 3] {
++        for tip in [true, false] {
++            let mut f = File::default();
++            let p: Vec<P> = (0..n).map(|k| 2.0 * PI * f64::from(k) / f64::from(n) + 0.4).map(|a| [r * a.cos(), r * a.sin(), 0.0]).collect();
++            let arcs: Vec<usize> = (0..p.len()).map(|k| f.arc([0.0; 3], [0.0, 0.0, 1.0], r, p[k], p[(k + 1) % p.len()])).collect();
++            let round = f.round(&arcs.iter().map(|a| (*a, true)).collect::<Vec<_>>());
++            let back = f.round(&arcs.iter().rev().map(|a| (*a, false)).collect::<Vec<_>>());
++            let plane = f.plane([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
++            let below = f.face(plane, &[back], true);
++            let at = f.axes([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
++            let cone = f.add(format!("CONICAL_SURFACE('',#{at},{r:?},{:?})", (r / h).atan()));
++            let mut loops = vec![round];
++            if tip {
++                let v = f.corner([0.0, 0.0, h]);
++                loops.push(f.add(format!("VERTEX_LOOP('',#{v})")));
++            }
++            let side = f.face(cone, &loops, true);
++            sound(f.body(&[below, side]), PI * r * r * h / 3.0);
++        }
++    }
++}
++
++/// Half a cone whose edges meet in the tip, which is an outline of its own all the same.
++#[test]
++fn a_tip_named_twice() {
++    let (r, h) = (4.0, 9.0);
++    let (a, b, t) = ([r, 0.0, 0.0], [-r, 0.0, 0.0], [0.0, 0.0, h]);
++    let mut f = File::default();
++    let arc = f.arc([0.0; 3], [0.0, 0.0, 1.0], r, a, b);
++    let (up, down) = (f.line(b, t), f.line(t, a));
++    let round = f.round(&[(arc, true), up, down]);
++    let at = f.axes([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
++    let cone = f.add(format!("CONICAL_SURFACE('',#{at},{r:?},{:?})", (r / h).atan()));
++    let v = f.corner(t);
++    let tip = f.add(format!("VERTEX_LOOP('',#{v})"));
++    let side = f.face(cone, &[round, tip], true);
++    let flat = f.flat(&[a, t, b]);
++    let base = f.line(a, b);
++    let round = f.round(&[(arc, false), base]);
++    let plane = f.plane([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
++    let below = f.face(plane, &[round], true);
++    sound(f.body(&[side, flat, below]), PI * r * r * h / 6.0);
++}
++
++/// A part of a tube on a spline surface that closes, across the place where that begins.
++#[test]
++fn across_the_beginning_of_a_closed_surface() {
++    let (r, h) = (6.0, 10.0);
++    for half in [0.5_f64, 1.0, 1.4] {
++        let mut f = File::default();
++        let w = 0.5_f64.sqrt();
++        let (mut poles, mut weights) = (vec![], vec![]);
++        for (x, y) in [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (1, 0)] {
++            let row = [0.0, h].map(|z| format!("#{}", f.point([r * f64::from(x), r * f64::from(y), z])));
++            poles.push(format!("({})", row.join(",")));
++            weights.push(if x * y == 0 { "(1.,1.)".into() } else { format!("({w:?},{w:?})") });
++        }
++        let tube = f.add(format!(
++            "( BOUNDED_SURFACE() B_SPLINE_SURFACE(2,1,({}),.UNSPECIFIED.,.T.,.F.,.F.) B_SPLINE_SURFACE_WITH_KNOTS((3,2,2,2,3),(2,2),(0.,0.25,0.5,0.75,1.),(0.,1.),.UNSPECIFIED.) GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(({})) REPRESENTATION_ITEM('') SURFACE() )",
++            poles.join(","),
++            weights.join(",")
++        ));
++        let at = |a: f64, z: f64| [r * a.cos(), r * a.sin(), z];
++        let (a, b, c, d) = (at(-half, 0.0), at(half, 0.0), at(half, h), at(-half, h));
++        let low = f.arc([0.0; 3], [0.0, 0.0, 1.0], r, a, b);
++        let high = f.arc([0.0, 0.0, h], [0.0, 0.0, 1.0], r, d, c);
++        let way = [(low, true), f.line(b, c), (high, false), f.line(d, a)];
++        let round = f.round(&way);
++        let side = f.face(tube, &[round], true);
++        let flat = f.flat(&[a, d, c, b]);
++        let (one, two) = (f.line(c, d), f.line(a, b));
++        let (round, plane) = (f.round(&[(high, true), one]), f.plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
++        let above = f.face(plane, &[round], true);
++        let (round, plane) = (f.round(&[(low, false), two]), f.plane([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]));
++        let below = f.face(plane, &[round], true);
++        sound(f.body(&[side, flat, above, below]), h * r * r * (half - half.sin() * half.cos()));
++    }
++}
++
++/// A hollow in the same shell as the outside.
++#[test]
++fn a_hollow_in_the_same_shell() {
++    let mut f = File::default();
++    let mut l = sides([0.0; 3], [20.0, 10.0, 5.0]).map(|p| f.flat(&p)).to_vec();
++    l.extend(sides([2.0; 3], [6.0, 5.0, 4.0]).map(|p| f.flat(&[p[3], p[2], p[1], p[0]])));
++    sound(f.body(&l), 1000.0 - 24.0);
++}
++
++/// A pipe bend whose seam runs along the inside of the bend, half round from where the torus begins. Or there is no seam.
++#[test]
++fn a_bend_with_its_seam_inside() {
++    let (wide, r) = (8.0, 3.0);
++    let ways = [(1.0, [1.0, 0.0, 0.0]), (-1.0, [1.0, 0.0, 0.0]), (-1.0, [0.0, 1.0, 0.0]), (1.0, [-1.0, 0.0, 0.0]), (1.0, [1.0, 0.0, 0.0]), (-1.0, [1.0, 1.0, 0.0])];
++    for (i, turn) in (0..6 * 4 * 4).map(|i| (i, [PI, 0.0, 1.0, -2.0][i / 6 % 4])) {
++        let (axis, ahead) = ways[i % 6];
++        // the arc along the seam begins a last digit beside where it should, or the file has the two rims and no seam
++        let (tilt, seamless) = ([0.0, 1e-15, -1e-15, 0.0][i / 24], i / 24 == 3);
++        // the seam as seen from the middle of the pipe
++        let (out, up) = (r * f64::cos(turn), r * f64::sin(turn));
++        let (a, b) = ([wide + out, 0.0, up], [0.0, wide + out, up]);
++        let mut f = File::default();
++        let first = f.arc([wide, 0.0, 0.0], [0.0, -1.0, 0.0], r, a, a);
++        let last = f.arc([0.0, wide, 0.0], [1.0, 0.0, 0.0], r, b, b);
++        let place = f.axes([0.0, 0.0, up], [0.0, 0.0, 1.0], [1.0, tilt, 0.0]);
++        let circle = f.add(format!("CIRCLE('',#{place},{:?})", wide + out));
++        let seam = f.edge(a, b, circle);
++        let loops = if seamless { vec![f.round(&[(last, true)]), f.round(&[(first, false)])] } else { vec![f.round(&[(seam, true), (last, true), (seam, false), (first, false)])] };
++        let at = f.axes([0.0; 3], [0.0, 0.0, axis], ahead);
++        let torus = f.add(format!("TOROIDAL_SURFACE('',#{at},{wide:?},{r:?})"));
++        let mut l = vec![f.face(torus, &loops, true)];
++        for (o, z, x, way) in [([wide, 0.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0], (first, true)), ([0.0, wide, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], (last, false))] {
++            let (round, plane) = (f.round(&[way]), f.plane(o, z, x));
++            l.push(f.face(plane, &[round], true));
++        }
++        println!("{turn} {axis} {ahead:?} {tilt} {seamless}");
++        sound(f.body(&l), PI * r * r * wide * 0.5 * PI);
++    }
++}
++
++/// Round edges on a spline surface that is round to about a millionth of a millimetre, give or take.
++#[test]
++fn edges_a_hair_beside_their_surface() {
++    let (r, h, half) = (6.0, 10.0, 1.0_f64);
++    for n in 12..=40 {
++        let mut f = File::default();
++        let step = 2.0 * half / f64::from(n);
++        let (mut poles, mut knots, mut times) = (vec![], vec![], vec![]);
++        for i in 0..=n {
++            let a = step * f64::from(i) - half;
++            let (on, by) = ([r * a.cos(), r * a.sin()], [-r * a.sin() * step / 3.0, r * a.cos() * step / 3.0]);
++            let end = if i == 0 { [0.0, 1.0] } else if i == n { [-1.0, 0.0] } else { [-1.0, 1.0] };
++            for s in end {
++                let row = [0.0, h].map(|z| format!("#{}", f.point([on[0] + s * by[0], on[1] + s * by[1], z])));
++                poles.push(format!("({})", row.join(",")));
++            }
++            knots.push(format!("{a:?}"));
++            times.push(if i == 0 || i == n { "4" } else { "2" });
++        }
++        let strip = f.add(format!(
++            "B_SPLINE_SURFACE_WITH_KNOTS('',3,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,({}),(2,2),({}),(0.,10.),.UNSPECIFIED.)",
++            poles.join(","),
++            times.join(","),
++            knots.join(",")
++        ));
++        let at = |a: f64, z: f64| [r * a.cos(), r * a.sin(), z];
++        let (a, b, c, d) = (at(-half, 0.0), at(half, 0.0), at(half, h), at(-half, h));
++        let low = f.arc([0.0; 3], [0.0, 0.0, 1.0], r, a, b);
++        let high = f.arc([0.0, 0.0, h], [0.0, 0.0, 1.0], r, d, c);
++        let way = [(low, true), f.line(b, c), (high, false), f.line(d, a)];
++        let round = f.round(&way);
++        let side = f.face(strip, &[round], true);
++        let flat = f.flat(&[a, d, c, b]);
++        let (one, two) = (f.line(c, d), f.line(a, b));
++        let (round, plane) = (f.round(&[(high, true), one]), f.plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
++        let above = f.face(plane, &[round], true);
++        let (round, plane) = (f.round(&[(low, false), two]), f.plane([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]));
++        let below = f.face(plane, &[round], true);
++        println!("{n} spans");
++        sound(f.body(&[side, flat, above, below]), h * r * r * (half - half.sin() * half.cos()));
++    }
++}
++
++/// A disc whose upper border is round. The seam of the round comes wherever the file has it, and the arc along it begins a last
++/// digit before or after the whole turn.
++#[test]
++fn a_disc_with_a_round_border() {
++    let (r, h, k) = (7.0, 4.0, 0.5);
++    for turn in (0..48).map(|i| f64::from(i) * PI / 24.0) {
++        for (axis, away, tilt) in [(1.0, 0.0, 1e-15), (-1.0, 0.0, -1e-15), (1.0, PI, 3e-15), (-1.0, 1.0, 1e-16), (1.0, PI, -3e-15)] {
++            let mut f = File::default();
++            let at = |r: f64, z: f64| [r * turn.cos(), r * turn.sin(), z];
++            let (up, down, x) = ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [(turn + away).cos(), (turn + away).sin(), 0.0]);
++            let (low, mid, top) = (at(r, 0.0), at(r, h - k), at(r - k, h));
++            let first = f.arc([0.0; 3], up, r, low, low);
++            let second = f.arc([0.0, 0.0, h - k], up, r, mid, mid);
++            let third = f.arc([0.0, 0.0, h], up, r - k, top, top);
++            let (o, z) = (at(r - k, h - k), cross(at(1.0, 0.0), up));
++            let place = f.axes(o, z, [turn.cos(), turn.sin(), tilt]);
++            let circle = f.add(format!("CIRCLE('',#{place},{k:?})"));
++            let seam = f.edge(mid, top, circle);
++            let side = f.line(low, mid).0;
++            let place = f.axes([0.0, 0.0, h - k], [0.0, 0.0, axis], x);
++            let torus = f.add(format!("TOROIDAL_SURFACE('',#{place},{:?},{k:?})", r - k));
++            let round = f.round(&[(second, true), (seam, true), (third, false), (seam, false)]);
++            let mut l = vec![f.face(torus, &[round], true)];
++            let place = f.axes([0.0; 3], up, x);
++            let wall = f.add(format!("CYLINDRICAL_SURFACE('',#{place},{r:?})"));
++            let round = f.round(&[(first, true), (side, true), (second, false), (side, false)]);
++            l.push(f.face(wall, &[round], true));
++            for (way, z, o) in [((third, true), up, [0.0, 0.0, h]), ((first, false), down, [0.0; 3])] {
++                let (round, plane) = (f.round(&[way]), f.plane(o, z, x));
++                l.push(f.face(plane, &[round], true));
++            }
++            println!("{turn} {axis} {away} {tilt}");
++            // what the round takes away: a ring with the section of a square without a quarter of a circle
++            let gone = 2.0 * PI * (k * k * (r - 0.5 * k) - (0.25 * PI * k * k * (r - k) + k * k * k / 3.0));
++            sound(f.body(&l), PI * r * r * h - gone);
++        }
++    }
++}
++
++/// Two blocks in one shell, the smaller one with a hollow.
++#[test]
++fn two_bodies_in_the_same_shell() {
++    let mut f = File::default();
++    let mut l = sides([0.0; 3], [20.0, 10.0, 5.0]).map(|p| f.flat(&p)).to_vec();
++    l.extend(sides([30.0, 0.0, 0.0], [38.0, 8.0, 8.0]).map(|p| f.flat(&p)));
++    l.extend(sides([32.0, 2.0, 2.0], [35.0, 5.0, 5.0]).map(|p| f.flat(&[p[3], p[2], p[1], p[0]])));
++    let r = read_step(&f.body(&l)).unwrap();
++    assert_eq!(r.pieces.len(), 1, "it is one thing in the file");
++    let (mut sizes, mut ex) = (vec![], Explorer::find(&r.pieces[0].shape, ShapeEnum::Solid));
++    while ex.more() {
++        sizes.push(volume_properties_full(ex.current(), 1e-9, false).unwrap().0.mass());
++        ex.next();
++    }
++    sizes.sort_by(f64::total_cmp);
++    assert!(sizes.len() == 2 && (sizes[0] - 485.0).abs() < 1e-6 && (sizes[1] - 1000.0).abs() < 1e-6, "{sizes:?}");
++    assert!(r.pieces.iter().all(|p| Analyzer::new(&p.shape, true).unwrap().is_valid_shape().unwrap()));
++}
