@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 10:25:54 +0000
+Subject: [PATCH] occt-inttools, occt-bop: a speck of a section line does not
+ take the whole section along
+
+Two faces are intersected a little wider than they are. Where their line runs out over a corner by less than that, a few points within
+the tolerance are left, and laying a spline through them fails. That error threw away all lines of the two faces, and the boolean went
+on without them: a rod half in the flat end of a disc, touching the corner where the disc's seam begins, cut nothing. Such a speck is
+left out now.
+
+The pave filler warns of a pair of faces that it could not intersect, but the report of the boolean did not hold that warning.
+---
+ crates/occt-bop/src/bopalgo/builder.rs        |  4 ++
+ .../tests/rod_through_a_seam_corner.rs        | 44 +++++++++++++++++++
+ crates/occt-inttools/src/face_face.rs         | 17 ++++++-
+ 3 files changed, 64 insertions(+), 1 deletion(-)
+ create mode 100644 crates/occt-bop/tests/rod_through_a_seam_corner.rs
+
+diff --git a/crates/occt-bop/src/bopalgo/builder.rs b/crates/occt-bop/src/bopalgo/builder.rs
+index 9deb8c2..34f09eb 100644
+--- a/crates/occt-bop/src/bopalgo/builder.rs
++++ b/crates/occt-bop/src/bopalgo/builder.rs
+@@ -284,6 +284,10 @@ impl Builder {
+             // Merge errors from PaveFiller's DS/report.
+             self.report.add_error(BopAlertKind::IntersectionFailed);
+         }
++        // and what it warns of, as OCCT's Merge of its report does
++        for &w in pf.report().warnings() {
++            self.report.add_warning(w.into());
++        }
+     }
+ 
+     pub(crate) fn prepare(&mut self) {
+diff --git a/crates/occt-bop/tests/rod_through_a_seam_corner.rs b/crates/occt-bop/tests/rod_through_a_seam_corner.rs
+new file mode 100644
+index 0000000..07874a9
+--- /dev/null
++++ b/crates/occt-bop/tests/rod_through_a_seam_corner.rs
+@@ -0,0 +1,44 @@
++//! A rod that lies half in the flat end of a disc and touches, with the side of it that lies in that plane, the corner where the
++//! disc's seam begins. Of the line between the two round walls a speck of less than a thousandth of a micrometre is left behind the plane.
++
++use occt_bop::{Common, Cut, Fuse};
++use occt_check::Analyzer;
++use occt_gp::{Ax2, Dir, Pnt};
++use occt_gprop::brep_gprop::volume_properties_full;
++use occt_prim::api::MakeOneAxis;
++use occt_topo::Shape;
++
++fn volume(s: &Shape) -> f64 {
++    volume_properties_full(s, 1e-10, false).unwrap().0.mass()
++}
++
++#[test]
++fn it_cuts_on_both_sides() {
++    let (big, high) = (16.0_f64, 18.0);
++    let disc = MakeOneAxis::cylinder_axes(Ax2::new(Pnt::new(0., 0., 0.), Dir::DZ, Dir::DX).unwrap(), big, high).solid().unwrap().clone().into_shape();
++    let whole = std::f64::consts::PI * big * big * high;
++    for d in [2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0] {
++        for side in [1.0, -1.0] {
++            let r = 0.5 * d;
++            let at = Ax2::new(Pnt::new(-40., side * r, 0.), Dir::DX, Dir::new(0., 0., -1.).unwrap()).unwrap();
++            let rod = MakeOneAxis::cylinder_axes(at, r, 80.).solid().unwrap().clone().into_shape();
++            // half a circle of the rod, as long as the disc is there
++            let n = 20_000;
++            let shared = (0..n).map(|i| {
++                let a = std::f64::consts::PI * (f64::from(i) + 0.5) / f64::from(n);
++                let y = side * r + r * a.cos();
++                2. * (big * big - y * y).sqrt() * (r * a.sin()).powi(2) * std::f64::consts::PI / f64::from(n)
++            }).sum::<f64>();
++            for (what, s, want) in [
++                ("common", Common::new(disc.clone(), rod.clone()).shape().clone(), shared),
++                ("cut", Cut::new(disc.clone(), rod.clone()).shape().clone(), whole - shared),
++                ("fuse", Fuse::new(disc.clone(), rod.clone()).shape().clone(), whole + volume(&rod) - shared),
++            ] {
++                let name = format!("{what}, rod of {d}, side {side}");
++                assert!(Analyzer::new(&s, true).unwrap().is_valid(&s).unwrap(), "{name}: not valid");
++                let got = volume(&s);
++                assert!((got - want).abs() < 1e-6 * whole, "{name}: {got} instead of {want}");
++            }
++        }
++    }
++}
+diff --git a/crates/occt-inttools/src/face_face.rs b/crates/occt-inttools/src/face_face.rs
+index 664747a..fe25091 100644
+--- a/crates/occt-inttools/src/face_face.rs
++++ b/crates/occt-inttools/src/face_face.rs
+@@ -559,7 +559,13 @@ impl FaceFace {
+             snap_tangent_wline_endpoints(&mut lines, &hs1, &hs2, &face1, &face2, tol_arc, far_shift, ctx)?;
+             clean_tangent_zones(&mut lines, &hs1, &hs2, &face1, &face2, tol_arc, far_shift, ctx)?;
+             for line in &lines {
+-                self.make_curve(line, &hs1, &hs2, &mut dom1, &mut dom2, tol_arc, ctx)?;
++                // Where a line runs out over a border by less than the faces were widened, a few points within the
++                // tolerance are left, through which no spline can be laid. They must not take the whole section along.
++                if let Err(e) = self.make_curve(line, &hs1, &hs2, &mut dom1, &mut dom2, tol_arc, ctx) {
++                    if !is_speck(line, 10.0 * self.my_tol) {
++                        return Err(e);
++                    }
++                }
+             }
+             self.compute_tol_reached3d(&hs1, &hs2, ctx)?;
+             self.lay_on_both_surfaces(&hs1, &hs2, ctx)?;
+@@ -4891,6 +4897,15 @@ fn clean_tangent_zones(
+     Ok(())
+ }
+ 
++/// Whether a walked line stays within `size` of its first point.
++fn is_speck(line: &PatchLine, size: f64) -> bool {
++    let PatchLine::W(wl) = line else {
++        return false;
++    };
++    let first = wl.nb_pnts().min(1);
++    (1..=wl.nb_pnts()).all(|i| wl.point(i).value().distance(wl.point(first).value()) <= size)
++}
++
+ /// Whether the points of `wl` come from a walk, so that each is known across the curve only to
+ /// about the tolerance over the sine of the angle between the surfaces. The points of a line
+ /// sampled from an analytic curve (`ImpImp`) are exact, and ALineToWLine shortens its steps on

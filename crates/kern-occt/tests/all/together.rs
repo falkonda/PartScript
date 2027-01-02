@@ -114,3 +114,67 @@ fn a_gap_in_an_edge_stops_no_round() {
     let r = run("b=rect(36,20,r=2).extrude(25)\nb-=cylinder(d=8,h=30).at(-6,-13,0)\nb.fillet(4,near(18,0,25))");
     assert!(r.ok() && r.to_string().contains("only the chosen edges were rounded"), "{r}");
 }
+
+/// The same in a round edge. A notch in a round foot was filled up inside and made wide on the other side of the foot, by 25 mm³ of
+/// 300, and a chamfer on a round end stopped straight across before a hole.
+#[test]
+fn a_gap_in_a_round_edge_stops_no_round() {
+    let foot = "b=box(60,50,5).at(z=-5)+circle(16).extrude(18)\n";
+    let notch = "w=box(5,5,60).rotate(Z,45).at(0,-13,-5)\n";
+    let (two, far) = ("w=box(5,5,60).rotate(Z,45).at(0,-13,-5)+box(5,5,60).rotate(Z,45).at(0,13,-5)\n", "w=box(5,5,60).rotate(Z,45).at(0,-13,-5)+box(5,5,60).rotate(Z,45).at(13,0,-5)\n");
+    let (slot, hole) = ("b=slot(40,20).extrude(18)\n", "w=cylinder(d=8,h=60).at(-15.3,9.6,-5)\n");
+    let mut cases = vec![];
+    for r in [0.5, 1.5, 2.9] {
+        for w in [notch, two, far] { cases.push((foot, w, "fillet", r, "concave")); }
+        cases.push((slot, hole, "chamfer", r, "top"));
+        cases.push((slot, hole, "fillet", r, "top"));
+    }
+    all(&cases, |(part, w, call, r, edge)| {
+        let v = |s: &str| { let r = run(s); assert!(r.ok() && !r.to_string().contains("only the chosen"), "{s}\n{r}"); r.bodies[0].1.iter().map(|b| b.mass().unwrap().volume).sum::<f64>() };
+        let (a, b) = (v(&format!("{part}{w}b.{call}({r},{edge})\nb-=w\n")), v(&format!("{part}{w}b-=w\nb.{call}({r},{edge} and not w)\n")));
+        assert!((a - b).abs() < 1e-3, "{w}{call} {r}: {a} and {b}");
+    });
+}
+
+/// The flat side of a rod that lies half in the end of a disc touched the corner where the seam of the disc begins. The port lost the line
+/// between the two, and the cut took nothing away, without a word.
+#[test]
+fn a_rod_at_the_seam_of_a_disc_cuts_on_both_sides() {
+    let rods: Vec<(f64, f64, &str)> = [2.0, 5.0, 6.0, 10.0].into_iter().flat_map(|d| [1.0, -1.0].into_iter().flat_map(move |s| ["X", "Y"].map(|a| (d, s, a)))).collect();
+    all(&rods, |&(d, s, along)| {
+        let turn = if along == "X" { format!("rotate(Y,90).at(-40,{},0)", s * d / 2.0) } else { format!("rotate(X,90).at({},40,0)", s * d / 2.0) };
+        let v = |what: &str| { let r = run(&format!("b=circle(16).extrude(18){what}cylinder(d={d},h=80).{turn}")); assert!(r.ok(), "{r}"); r.bodies.last().unwrap().1.iter().map(|b| b.mass().unwrap().volume).sum::<f64>() };
+        let n = 20_000;
+        let shared = (0..n).map(|i| {
+            let a = std::f64::consts::PI * (f64::from(i) + 0.5) / f64::from(n);
+            let y = 0.5 * d * (1.0 + a.cos());
+            2.0 * (256.0 - y * y).sqrt() * (0.5 * d * a.sin()).powi(2) * std::f64::consts::PI / f64::from(n)
+        }).sum::<f64>();
+        let whole = std::f64::consts::PI * 256.0 * 18.0;
+        assert!((v("&") - shared).abs() < 1e-3 && (v("-") - (whole - shared)).abs() < 1e-3, "{d} {s} {along}");
+    });
+}
+
+/// A rod whose side passes the pole of a ball by less than a thousandth of a millimetre cut nothing, without a word.
+#[test]
+fn a_rod_beside_the_pole_of_a_ball_goes_through() {
+    all(&[3.000001, 3.00001, 3.0001, 3.001, 3.01, 2.999, 2.99], |&y: &f64| {
+        let v = |what: &str| { let r = run(&format!("b=sphere(10){what}cylinder(d=6,h=40).at(0,{y},-20)")); assert!(r.ok(), "{y}: {r}"); r.bodies.last().unwrap().1.iter().map(|b| b.mass().unwrap().volume).sum::<f64>() };
+        let (rings, round) = (1000, 400);
+        let shared = (0..rings * round).map(|n| {
+            let (p, a) = (3.0 * ((f64::from(n / round) + 0.5) / f64::from(rings)).sqrt(), std::f64::consts::TAU * (f64::from(n % round) + 0.5) / f64::from(round));
+            2.0 * (100.0 - (p * a.cos()).powi(2) - (y + p * a.sin()).powi(2)).sqrt()
+        }).sum::<f64>() * std::f64::consts::PI * 9.0 / f64::from(rings * round);
+        let whole = 4000.0 / 3.0 * std::f64::consts::PI;
+        assert!((v("&") - shared).abs() < 2e-3 && (v("-") - (whole - shared)).abs() < 2e-3, "{y}: {} {shared} {}", v("&"), v("-"));
+    });
+}
+
+/// Where the kernel lost the line between two faces, the part is refused, or right.
+#[test]
+fn a_lost_line_is_never_passed_over() {
+    all(&[("4.5+0.0000001", 90), ("4.5+0.0003", 37), ("1+0.0000003", 90)], |&(x, turn): &(&str, i32)| {
+        let r = run(&format!("b=sphere(10)&cylinder(d={},h=40).at({x},0,-20).rotate(Z,{turn})", 2 * x[..1].parse::<i32>().unwrap() + i32::from(x.starts_with("4.5"))));
+        assert!(!r.ok() || r.bodies.last().unwrap().1.iter().map(|b| b.mass().unwrap().volume).sum::<f64>() > 20.0, "{x} {turn}: {r}");
+    });
+}

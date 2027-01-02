@@ -9,7 +9,7 @@ use crate::miss::{HINT, miss, slip};
 use kern_math::{Aabb3, Frame, Vec3};
 use kern_script::kernel::{BoolOp, Ctx, ErrorKind, KernelError};
 use occt_bop::bopalgo::Operation;
-use occt_bop::{BooleanOperation, ShapeKey};
+use occt_bop::{BooleanOperation, BopAlertKind, ShapeKey};
 use occt_topo::{Builder, Edge, Face, Orientation, Shape, ShapeEnum};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -142,7 +142,7 @@ pub fn run_all(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body], alone: bool) -
     if alone && let [big] = a {
         let air = 1.5 * from.iter().map(|b| coarse(b)).fold(3e-7, f64::max);
         match guard(what, || near(cx, op, big, b)) {
-            Ok(Some(r)) if coarse(&r) <= air && !flawed(&r) => match possible(op, a, b, std::slice::from_ref(&r), 0.0).and_then(|()| proven(op, a, b, std::slice::from_ref(&r))) { Ok(()) => return Ok(vec![r]), Err(e) => note("only near faces", &e) },
+            Ok(Some(r)) if coarse(&r) <= air && !flawed(&r) => match possible(op, a, b, std::slice::from_ref(&r), 0.0).and_then(|()| proven(op, a, b, std::slice::from_ref(&r), false)) { Ok(()) => return Ok(vec![r]), Err(e) => note("only near faces", &e) },
             Ok(_) => {}
             Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
             Err(e) => note("only near faces", &e.message),
@@ -172,7 +172,7 @@ pub fn run_all(cx: &Ctx, op: Operation, a: &[&Body], b: &[&Body], alone: bool) -
             note(name, &(e, gap));
             if !new || possible(op, a, b, &out, gap).is_err() || !out.iter().all(|b| crate::ask::check(b).is_ok_and(|v| v.is_empty())) { return Err(KernelError::failed(what)); }
         }
-        if let Err(e) = proven(op, a, b, &out) { note(name, &e); return Err(KernelError::failed(what)); }
+        if let Err(e) = proven(op, a, b, &out, o.report().has_warning(BopAlertKind::IntersectionOfPairOfShapesFailed)) { note(name, &e); return Err(KernelError::failed(what)); }
         match if new { miss(&from) } else { None } {
             Some(d) => cx.remark(format!("faces miss each other by {d}, so the result is slightly off"), HINT),
             None if exact.is_err() => cx.remark(format!("faces nearly touch, so the edges between them are off by up to {} mm", short(gap.max(1e-4))), HINT),
@@ -238,10 +238,11 @@ fn possible(op: Operation, a: &[&Body], b: &[&Body], out: &[Body], gap: f64) -> 
 }
 
 /// Holds places in space against a result with free-form faces. Where a line between two such faces is missed, whole pieces stay that should
-/// have gone, or go that should have stayed, and neither the volume nor the look at the solid tells it.
-fn proven(op: Operation, a: &[&Body], b: &[&Body], out: &[Body]) -> Result<(), String> {
+/// have gone, or go that should have stayed, and neither the volume nor the look at the solid tells it. The same with any faces where
+/// the port is `unsure`, because it could not intersect two of them: it goes on as if they did not meet.
+fn proven(op: Operation, a: &[&Body], b: &[&Body], out: &[Body], unsure: bool) -> Result<(), String> {
     let all = || a.iter().chain(b).copied();
-    if all().any(|b| b.sheet || b.net.is_some()) || all().all(|b| b.parts.faces.iter().all(crate::measure::elementary)) { return Ok(()); }
+    if all().any(|b| b.sheet || b.net.is_some()) || !unsure && all().all(|b| b.parts.faces.iter().all(crate::measure::elementary)) { return Ok(()); }
     let word = |e: KernelError| e.message;
     let whole = |l: &[&Body]| l.iter().try_fold(Aabb3::EMPTY, |x, b| b.bounds().map(|b| x.union(b))).map_err(word);
     let (x, y) = (whole(a)?, whole(b)?);
@@ -250,6 +251,8 @@ fn proven(op: Operation, a: &[&Body], b: &[&Body], out: &[Body]) -> Result<(), S
     let part = |mut i: usize, n: usize| { let (mut f, mut r) = (1.0, 0.0); while i > 0 { f /= n as f64; r += f * (i % n) as f64; i /= n; } r };
     let spread = |b: &Aabb3, n: usize| -> Vec<Vec3> { let s = b.max - b.min; (1..=n).map(|i| b.min + Vec3::new(s.x * part(i, 2), s.y * part(i, 3), s.z * part(i, 5))).collect() };
     let mut at = spread(&room, 48);
+    // most of what can go wrong lies where both are
+    if unsure { let m = Aabb3 { min: Vec3::new(x.min.x.max(y.min.x), x.min.y.max(y.min.y), x.min.z.max(y.min.z)), max: Vec3::new(x.max.x.min(y.max.x), x.max.y.min(y.max.y), x.max.z.min(y.max.z)) }; if !m.is_empty() { at.extend(spread(&m, 200)); } }
     for r in out.iter().take(12) { at.extend(spread(&r.bounds().map_err(word)?, 4)); }
     let odd = |at: &[Vec3]| -> Result<Vec<bool>, String> {
         let within = |l: &[&Body]| -> Result<Vec<bool>, String> {

@@ -50,7 +50,7 @@ impl Run {
 impl Run {
     /// This one and another on the same line as a single one, with the gap between them.
     fn bridged(&self, b: &Body, o: &Self) -> Option<Self> {
-        if !matches!(self.line, Way::Line { .. }) || !self.line.same(&o.line) || self.concave != o.concave { return None; }
+        if !self.line.same(&o.line) || self.concave != o.concave { return None; }
         // the same walls on both sides, which the gap may have parted, and as much of each
         let alike = |x: usize, y: usize| x == y || b.face(x).and_then(Surf::of).is_ok_and(|s| b.face(y).and_then(Surf::of).is_ok_and(|t| s.same(&t)));
         let turned = [false, true].into_iter().find(|t| (0..2).all(|k| o.faces[if *t { 1 - k } else { k }].iter().any(|f| alike(*f, self.faces[k][0]))) && self.cut == match o.cut { Cut::Bevel([x, y]) if *t => Cut::Bevel([y, x]), c => c })?;
@@ -59,6 +59,15 @@ impl Run {
         let mut n = self.clone();
         n.edges.extend(&o.edges);
         for k in 0..2 { for f in &o.faces[if turned { 1 - k } else { k }] { if !n.faces[k].contains(f) { n.faces[k].push(*f); } } }
+        if let (Way::Ring { axis, .. }, Way::Ring { axis: a, .. }) = (&self.line, &o.line) {
+            // the shorter way around to the other one
+            let (lo, hi) = if axis.dot(*a) > 0.0 { (0, 1) } else { (1, 0) };
+            let long = o.to - o.from;
+            let (after, before) = ((at[lo] - self.to).rem_euclid(TAU), (self.from - at[hi]).rem_euclid(TAU));
+            if self.to - self.from + long + after.min(before) > TAU { return None; }
+            if after < before { (n.to, n.ends[1], n.stops[1]) = (self.to + after + long, o.ends[hi].clone(), o.stops[hi]); } else { (n.from, n.ends[0], n.stops[0]) = (self.from - before - long, o.ends[lo].clone(), o.stops[lo]); }
+            return Some(n);
+        }
         if at[lo] >= self.to { (n.to, n.ends[1], n.stops[1]) = (at[hi], o.ends[hi].clone(), o.stops[hi]); } else if at[hi] <= self.from { (n.from, n.ends[0], n.stops[0]) = (at[lo], o.ends[lo].clone(), o.stops[lo]); } else { return None; }
         Some(n)
     }
@@ -389,8 +398,11 @@ fn widens(b: &Body, r: &Run, p: Vec2, tips: [Vec2; 2]) -> Res<bool> {
 /// Whether a strip ends with a flat face straight across it. The port does that where a wall leans or bends away from the end of the edge.
 pub fn squared(b: &Body, n: &Body, edges: &[(usize, Cut)], feature: u32) -> bool {
     let Ok(runs) = runs(b, edges) else { return false };
-    let along: Vec<Vec3> = runs.iter().filter_map(|r| if let Way::Line { d, .. } = r.line { Some(d) } else { None }).collect();
-    n.parts.faces.iter().zip(&n.face_tags).filter(|x| x.1[..] == [feature]).any(|(f, _)| Surf::of(f).is_ok_and(|s| matches!(s.kind, SurfKind::Plane) && along.iter().any(|d| d.cross(s.at.z).norm() < 1e-6)))
+    let across = |o: Vec3, z: Vec3| runs.iter().any(|r| match r.line {
+        Way::Line { d, .. } => d.cross(z).norm() < 1e-6,
+        Way::Ring { c, axis, .. } => axis.dot(z).abs() < 1e-6 && (c - o).dot(z).abs() < 1e-5,
+    });
+    n.parts.faces.iter().zip(&n.face_tags).filter(|x| x.1[..] == [feature]).any(|(f, _)| Surf::of(f).is_ok_and(|s| matches!(s.kind, SurfKind::Plane) && across(s.at.o, s.at.z)))
 }
 
 /// Whether a body `n` that has these strips lacks a part of one. The port may let a strip end at a notch beside the edge.
@@ -505,6 +517,11 @@ fn turns(b: &Body, runs: &[Run]) -> Res<Vec<([usize; 2], Vertex)>> {
 /// Whether some of these strips go around a corner that sticks out. The port ends both there instead of letting them meet.
 pub fn turning(b: &Body, edges: &[(usize, Cut)]) -> bool { runs(b, edges).and_then(|r| turns(b, &r)).is_ok_and(|t| !t.is_empty()) }
 
+/// Whether two of the strips lie on one circle with a gap between them, which may be so narrow that they meet behind it.
+pub fn gapped(b: &Body, edges: &[(usize, Cut)]) -> bool {
+    runs(b, edges).is_ok_and(|v| (0..v.len()).any(|i| (0..i).any(|j| matches!(v[i].line, Way::Ring { .. }) && v[i].bridged(b, &v[j]).is_some())))
+}
+
 /// Faces on the strips are new, all else belongs to the faces it lies on.
 fn tagged(cx: &Ctx, x: &Body, strips: &[&Surf]) -> Body {
     let tags = x.parts.faces.iter().map(|f| if Surf::of(f).is_ok_and(|s| strips.iter().any(|t| s.same(t))) { smallvec![cx.feature] } else { smallvec![NOBODY] }).collect();
@@ -514,6 +531,9 @@ fn tagged(cx: &Ctx, x: &Body, strips: &[&Surf]) -> Body {
 
 /// What has to be added at a run of edges, or taken away there, with the whole wedge that it was cut from and its strip.
 const OPEN: &str = "nothing stops the strip";
+/// Walls stop a strip that goes around further than `LONG`: made wide, such a wall would cut it once more on the other side.
+const AROUND: &str = "walls stop a strip that goes around";
+const LONG: f64 = 1.6;
 
 /// Whether a strip ends beside its faces on both sides, all along the edge. Such a ball is larger than the whole place: it touches
 /// nothing, and would eat what lies around.
@@ -529,7 +549,40 @@ fn adrift(b: &Body, r: &Run, tips: [Vec2; 2]) -> Res<bool> {
     Ok(true)
 }
 
-/// A little longer than the edge in `first`, and as long as the body where nothing stops it before.
+/// The strip a little longer than its edge.
+fn first(cx: &Ctx, b: &Body, r: &Run, alone: bool) -> Res<(Vec<Body>, Body, Surf)> {
+    match tool_of(cx, b, r, None) { Err(e) if e.message == AROUND => {} t => return t }
+    // one piece after the other, each only as far as its own walls
+    let long = r.to - r.from;
+    let all_around = long > TAU - 1e-3;
+    let n = long.ceil();
+    let spans = |from: f64, to: f64, n: f64| (0..n as usize).map(move |k| [from + (to - from) * k as f64 / n, from + (to - from) * (k + 1) as f64 / n]);
+    let t = pieces(cx, b, r, spans(r.from, r.to, n).enumerate().map(|(k, [from, to])| ([from, to], [k > 0 || all_around || r.stops[0], k + 1 < n as usize || all_around || r.stops[1]])).collect());
+    // Where the gap is so small that both ends run into each other behind it, the strip goes on as one.
+    if alone && !all_around && r.stops == [false; 2] && TAU - long < 2.0 && t.as_ref().is_err_and(|e| e.message == OPEN) {
+        note("over", &"once around past a gap");
+        let gap = TAU - long;
+        let half = 0.5 * gap + 0.4;
+        let mid = r.to + 0.5 * gap;
+        let rest = TAU - 2.0 * half;
+        return pieces(cx, b, r, std::iter::once([mid - half, mid + half]).chain(spans(mid + half, mid + half + rest, rest.ceil())).map(|s| (s, [true; 2])).collect());
+    }
+    t
+}
+
+fn pieces(cx: &Ctx, b: &Body, r: &Run, spans: Vec<([f64; 2], [bool; 2])>) -> Res<(Vec<Body>, Body, Surf)> {
+    let (mut parts, mut whole, mut strip) = (vec![], vec![], None);
+    for ([from, to], stops) in spans {
+        let t = tool_of(cx, b, &Run { from, to, stops, ..r.clone() }, None)?;
+        parts.extend(t.0);
+        whole.push(t.1);
+        strip = Some(t.2);
+    }
+    let mut whole = boolean(cx, BoolOp::Union, &whole.iter().collect::<Vec<_>>(), &[])?;
+    Ok((parts, whole.pop().because(WHAT)?, strip.because(WHAT)?))
+}
+
+/// The strip as it came out, or as long as the body where nothing stops it before.
 fn tool(cx: &Ctx, b: &Body, r: &Run, first: Res<(Vec<Body>, Body, Surf)>) -> Res<(Vec<Body>, Body, Surf)> {
     match first {
         Err(e) if e.message == OPEN && matches!(r.line, Way::Line { .. }) => { let l = b.bounds()?.size().norm(); note("over", &"as long as the body"); tool_of(cx, b, r, Some(l)).map_err(|_| KernelError::failed(WHAT)) }
@@ -629,7 +682,7 @@ fn tool_of(cx: &Ctx, b: &Body, r: &Run, long: Option<f64>) -> Res<(Vec<Body>, Bo
             let within = (0..=64).any(|j| {
                 let q = c.d0(c.a + (c.b - c.a) * f64::from(j) / 64.0);
                 let t = r.line.along(q);
-                let t = if ring.is_some() { let t = t - r.from; r.from + if t > 0.5 * (r.to - r.from) + 0.5 * TAU { t - TAU } else { t } } else { t };
+                let t = if ring.is_some() { let t = (t - r.from).rem_euclid(TAU); r.from + if t > 0.5 * (r.to - r.from) + 0.5 * TAU { t - TAU } else { t } } else { t };
                 let Some(g) = r.line.frame(t) else { return false };
                 let l = g.to_local(q);
                 t > r.from + if r.stops[0] { 1e-6 } else { -room } && t < r.to + if r.stops[1] { -1e-6 } else { room } && Vec2::new(l.x, l.y).dist(p) < reach
@@ -637,6 +690,7 @@ fn tool_of(cx: &Ctx, b: &Body, r: &Run, long: Option<f64>) -> Res<(Vec<Body>, Bo
             if within { behind.push(other); }
         }
     }
+    if ring.is_some() && r.to - r.from > LONG && !behind.is_empty() { return Err(KernelError::failed(AROUND)); }
     note("over", &format!("{} edges, wedge {size:.4}, {} faces behind: {behind:?}", r.edges.len(), behind.len()));
     let reach = whole.bounds()?.inflate(0.1 * size + 1e-3);
     // Rows of these faces stop the wedge, one row after the other. In a row, what lies within all faces between two corners of the
@@ -689,6 +743,7 @@ fn tool_of(cx: &Ctx, b: &Body, r: &Run, long: Option<f64>) -> Res<(Vec<Body>, Bo
     note("over", &format!("{} parts", parts.len()));
     for x in parts {
         let mut touches = false;
+        for t in [0.5, 0.07, 0.93] { touches |= far(&x, r.line.at(r.from + (r.to - r.from) * t))? < 1e-5; }
         for i in &r.edges { let Some(c) = Curve::of(b.edge(*i)?) else { continue }; for t in [0.5, 0.07, 0.93] { touches |= far(&x, c.d0(c.a + (c.b - c.a) * t))? < 1e-5; } }
         if !touches { continue; }
         // it has to end by itself
@@ -721,7 +776,7 @@ pub fn over(cx: &Ctx, b: &Body, on: &Body, edges: &[(usize, Cut)]) -> Res<Body> 
         let r = &runs[i];
         // A hole that breaks through an edge parts it, but behind the hole the strip goes on as one.
         let other = |i: usize| (0..runs.len()).filter(|j| *j != i).find_map(|j| Some((i, j, runs[i].bridged(b, &runs[j])?)));
-        let first = tool_of(&quiet, b, r, None);
+        let first = first(&quiet, b, r, other(i).is_none());
         let mut gap = if first.as_ref().is_err_and(|e| e.message == OPEN) { other(i) } else { None };
         if gap.is_none() {
             let (t, whole, strip) = tool(&quiet, b, r, first)?;

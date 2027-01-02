@@ -1,0 +1,297 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 11:26:50 +0000
+Subject: [PATCH] occt-inttools: a section beside the pole of a ball is laid
+ anew
+
+The angle of a ball turns by half a round within next to nothing there. The curve in its parameters
+was several units to hundreds of units off and the section was dropped, so a rod through a ball
+cut nothing. Its points are now found from their places, and the rounds are counted once they are close.
+
+A line whose curve stays far from both surfaces is still left out, but the boolean warns of it now, as of two faces that could not be intersected.
+---
+ .../tests/rod_beside_the_pole_of_a_ball.rs    | 44 ++++++++++++
+ .../occt-bopds/src/bopalgo/pave_filler_6.rs   |  8 ++-
+ crates/occt-inttools/src/exact_section.rs     | 71 ++++++++++++++++---
+ crates/occt-inttools/src/face_face.rs         | 11 +++
+ 4 files changed, 124 insertions(+), 10 deletions(-)
+ create mode 100644 crates/occt-bop/tests/rod_beside_the_pole_of_a_ball.rs
+
+diff --git a/crates/occt-bop/tests/rod_beside_the_pole_of_a_ball.rs b/crates/occt-bop/tests/rod_beside_the_pole_of_a_ball.rs
+new file mode 100644
+index 0000000..d1379eb
+--- /dev/null
++++ b/crates/occt-bop/tests/rod_beside_the_pole_of_a_ball.rs
+@@ -0,0 +1,44 @@
++//! A rod through a ball, parallel to its axis, whose side passes the poles of the ball by a millionth to a hundredth of a unit.
++//! There the ball's angle turns by half a round within next to nothing.
++
++use occt_bop::{Common, Cut, Fuse};
++use occt_check::Analyzer;
++use occt_gp::{Ax2, Dir, Pnt};
++use occt_gprop::brep_gprop::volume_properties_full;
++use occt_prim::api::MakeOneAxis;
++use occt_topo::Shape;
++
++fn volume(s: &Shape) -> f64 {
++    volume_properties_full(s, 1e-10, false).unwrap().0.mass()
++}
++
++#[test]
++fn it_goes_through() {
++    let big = 10.0_f64;
++    let ball = MakeOneAxis::sphere_axes(Ax2::new(Pnt::new(0., 0., 0.), Dir::DZ, Dir::DX).unwrap(), big).solid().unwrap().clone().into_shape();
++    let whole = 4.0 / 3.0 * std::f64::consts::PI * big.powi(3);
++    // the rod, how far beside the pole, where it stands around the ball and where its seam lies
++    for (r, off, turn, seam) in [1e-6, 1e-5, 1e-4, 1e-3, 1e-2, -1e-3, -1e-2].map(|off| (3.0_f64, off, 0.0_f64, 0.0_f64)).into_iter().chain([(4.5, 3e-4, -53.0, 37.0)]) {
++        let y = r + off;
++        let (s, c) = turn.to_radians().sin_cos();
++        let (b, a) = seam.to_radians().sin_cos();
++        let rod = MakeOneAxis::cylinder_axes(Ax2::new(Pnt::new(-y * s, y * c, -20.), Dir::DZ, Dir::new(a, b, 0.).unwrap()).unwrap(), r, 40.).solid().unwrap().clone().into_shape();
++        // the ball's height over the rod's circle, in rings of the same area
++        let (rings, round) = (2000, 400);
++        let shared = (0..rings).flat_map(|i| (0..round).map(move |k| (i, k))).map(|(i, k)| {
++            let p = r * ((f64::from(i) + 0.5) / f64::from(rings)).sqrt();
++            let a = std::f64::consts::TAU * (f64::from(k) + 0.5) / f64::from(round);
++            2. * (big * big - (p * a.cos()).powi(2) - (y + p * a.sin()).powi(2)).sqrt()
++        }).sum::<f64>() * std::f64::consts::PI * r * r / f64::from(rings * round);
++        for (what, s, want) in [
++            ("common", Common::new(ball.clone(), rod.clone()).shape().clone(), shared),
++            ("cut", Cut::new(ball.clone(), rod.clone()).shape().clone(), whole - shared),
++            ("fuse", Fuse::new(ball.clone(), rod.clone()).shape().clone(), whole + volume(&rod) - shared),
++        ] {
++            let name = format!("{what}, rod of {r}, past the pole by {off}");
++            assert!(Analyzer::new(&s, true).unwrap().is_valid(&s).unwrap(), "{name}: not valid");
++            let got = volume(&s);
++            assert!((got - want).abs() < 1e-6 * whole, "{name}: {got} instead of {want}");
++        }
++    }
++}
+diff --git a/crates/occt-bopds/src/bopalgo/pave_filler_6.rs b/crates/occt-bopds/src/bopalgo/pave_filler_6.rs
+index a0acdb5..34b0e7b 100644
+--- a/crates/occt-bopds/src/bopalgo/pave_filler_6.rs
++++ b/crates/occt-bopds/src/bopalgo/pave_filler_6.rs
+@@ -107,6 +107,7 @@ impl PaveFiller {
+         }
+         struct FfResult {
+             tangent_faces: bool,
++            lost_lines: bool,
+             interferes: bool,
+             curves: Vec<(Curve3d, BndBox, f64)>,
+             nb_curves: usize,
+@@ -173,6 +174,7 @@ impl PaveFiller {
+             }
+ 
+             let tangent_faces = ff_algo.tangent_faces();
++            let lost_lines = ff_algo.lost_lines();
+             let _ = ff_algo.prepare_lines3d(false);
+             let curves_in = ff_algo.lines().map(|s| s.to_vec()).unwrap_or_default();
+             let points_in = ff_algo.points().to_vec();
+@@ -198,7 +200,7 @@ impl PaveFiller {
+             }
+ 
+             let points = points_in.iter().map(|pi| *pi.p1().pnt()).collect();
+-            Some(FfResult { tangent_faces, interferes, curves, nb_curves, points })
++            Some(FfResult { tangent_faces, lost_lines, interferes, curves, nb_curves, points })
+         });
+ 
+         for (task, res) in tasks.iter().zip(results) {
+@@ -209,6 +211,10 @@ impl PaveFiller {
+                 self.add_intersection_failed_warning();
+                 continue;
+             };
++            // The boolean goes on without that line, and may be wrong.
++            if res.lost_lines {
++                self.add_intersection_failed_warning();
++            }
+             if res.interferes {
+                 self.ds_mut().add_interf(task.nf1, task.nf2);
+             }
+diff --git a/crates/occt-inttools/src/exact_section.rs b/crates/occt-inttools/src/exact_section.rs
+index 6ee99ac..93336b2 100644
+--- a/crates/occt-inttools/src/exact_section.rs
++++ b/crates/occt-inttools/src/exact_section.rs
+@@ -10,11 +10,12 @@
+ //! some ten nodes do for a section the size of a part. What follows (the crossings of the edges,
+ //! the checks, the volume) costs by the knot, or by its square.
+ 
++use std::f64::consts::TAU;
+ use std::sync::Arc;
+ 
+ use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d};
+-use occt_geom::{BSplineCurve, Curve, GeomAdaptorSurface, GeomCurve, HCurve, Shape};
+-use occt_gp::{Pnt, Pnt2d, Vec3};
++use occt_geom::{BSplineCurve, Curve, GeomAdaptorSurface, GeomCurve, HCurve, Shape, SurfaceType};
++use occt_gp::{elslib, Pnt, Pnt2d, Vec3};
+ 
+ use crate::curve::Curve3d;
+ use crate::error::Result;
+@@ -72,6 +73,8 @@ struct Section<'a> {
+     pc: [&'a HCurve2d; 2],
+     /// How far the old curve may be from the true one.
+     reach: f64,
++    /// Whether its parameters say nothing.
++    astray: bool,
+ }
+ 
+ /// Where a point of the section is looked for, and which way it runs there.
+@@ -238,9 +241,15 @@ impl Section<'_> {
+         }
+         let on_a_break = matches!(along, Some(Along::Coordinate(..)));
+         let along = along.unwrap_or(Along::Plane(at.p, at.d.divided(speed)));
+-        let (p, uv) = self.solve(at.uv, along)?;
+-        if p.distance(&at.p) > at.reach {
+-            return None;
++        let near = |x: Uv4| self.solve(x, along).filter(|(p, _)| p.distance(&at.p) <= at.reach);
++        let (p, mut uv) = near(at.uv).or_else(|| near(self.beside_a_pole(at)?))?;
++        // Beside a pole it can also come to the right place by way of any number of rounds, or from behind the pole.
++        if let Some(read) = self.beside_a_pole(&Guess { p, ..*at }) {
++            for i in (0..2).filter(|i| self.hs[*i].get_type() == SurfaceType::Sphere) {
++                if (2 * i..2 * i + 2).any(|k| (uv[k] - read[k]).abs() > 1.0e-6) {
++                    uv[2 * i..2 * i + 2].copy_from_slice(&read[2 * i..2 * i + 2]);
++                }
++            }
+         }
+         let sides = self.local(&uv)?;
+         let dir = sides[0].normal.crossed(&sides[1].normal);
+@@ -259,6 +268,23 @@ impl Section<'_> {
+         Some(Node { at: row(&Vec3::from_xyz(p.xyz()), &uv), d: row(&dir, &duv), dd, on_a_break, touching: false })
+     }
+ 
++    /// The parameters of `at`, read on a ball from the place itself. Beside its pole the angle turns by half a round within next to
++    /// nothing, and a guess from the curve before says little there.
++    fn beside_a_pole(&self, at: &Guess) -> Option<Uv4> {
++        let mut uv = at.uv;
++        let mut any = false;
++        for i in 0..2 {
++            if self.hs[i].get_type() != SurfaceType::Sphere {
++                continue;
++            }
++            let (u, v) = elslib::parameters_sphere(&self.hs[i].sphere().ok()?, &at.p);
++            uv[2 * i] = u + TAU * ((at.uv[2 * i] - u) / TAU).round();
++            uv[2 * i + 1] = v;
++            any = true;
++        }
++        any.then_some(uv)
++    }
++
+     /// The section's second derivative at `uv`, with the surfaces' own taken `beside` it.
+     fn bend(&self, uv: &Uv4, sides: &[Local; 2], dir: &Vec3, duv: &Uv4, beside: f64) -> Option<Row> {
+         // On each surface S the second derivative is Su u'' + Sv v'' and a part known from the
+@@ -593,13 +619,15 @@ pub(crate) fn refined(
+     let Curve::BSpline(old) = curve.as_ref() else {
+         return Refined::Good;
+     };
+-    let mut section = Section { hs: [hs1, hs2], curve, pc: [pc1, pc2], reach: FARTHEST };
++    let mut section = Section { hs: [hs1, hs2], curve, pc: [pc1, pc2], reach: FARTHEST, astray: false };
+     let strays = section.strays(old);
+-    let misses = !smooth && ic.tolerance() > GOOD_ENOUGH;
++    let far_off = smooth && ic.tolerance() > 1.0e-5_f64.max(10.0 * strays);
++    let misses = far_off || !smooth && ic.tolerance() > GOOD_ENOUGH;
+     if !misses && strays <= GOOD_ENOUGH {
+         return Refined::Good;
+     }
+-    section.reach = (10.0 * ic.tolerance()).max(3.0 * strays);
++    section.astray = far_off;
++    section.reach = if far_off { (3.0 * strays).max(1.0e-3) } else { (10.0 * ic.tolerance()).max(3.0 * strays) };
+     lay(&section, old)
+         .and_then(|nodes| build(&nodes, old.first_parameter(), ic.tangential_tolerance()))
+         .map_or(Refined::Lost, Refined::Laid)
+@@ -647,10 +675,25 @@ fn lay(section: &Section, old: &BSplineCurve) -> Option<Vec<Node>> {
+         if (start.touching || end.touching) && section.sine(&at.uv)? < CERTAIN {
+             continue;
+         }
+-        nodes.push(section.node(None, &at)?);
++        match section.node(None, &at) {
++            Some(n) => nodes.push(n),
++            // The curve itself can swing far away between two of its points. The place is found between its neighbours then.
++            None if section.astray => {}
++            None => return None,
++        }
+     }
+     nodes.push(end);
+     let last = nodes.len() - 1;
++    if section.astray {
++        // no rounds are lost or won from one to the next
++        for i in (0..2).filter(|i| section.hs[*i].get_type() == SurfaceType::Sphere) {
++            for k in 1..=last {
++                let before = nodes[k - 1].at[3 + 2 * i];
++                let u = &mut nodes[k].at[3 + 2 * i];
++                *u -= TAU * ((*u - before) / TAU).round();
++            }
++        }
++    }
+     let mut range = [(f64::INFINITY, f64::NEG_INFINITY); 4];
+     for n in &nodes {
+         for (range, x) in range.iter_mut().zip(n.uv()) {
+@@ -701,6 +744,16 @@ fn lay(section: &Section, old: &BSplineCurve) -> Option<Vec<Node>> {
+     let mut open: Vec<Node> = all[1..].iter().rev().copied().collect();
+     while let Some(mut b) = open.last().copied() {
+         let mut a = *out.last()?;
++        if section.astray {
++            // Past a pole the way round shows only once the nodes are close.
++            for i in (0..2).filter(|i| section.hs[*i].get_type() == SurfaceType::Sphere) {
++                let rounds = TAU * ((b.at[3 + 2 * i] - a.at[3 + 2 * i]) / TAU).round();
++                if rounds != 0.0 {
++                    b.at[3 + 2 * i] -= rounds;
++                    open.iter_mut().for_each(|n| n.at[3 + 2 * i] -= rounds);
++                }
++            }
++        }
+         settle(&mut a, &mut b);
+         if good(&a, &b)? {
+             *out.last_mut()? = a;
+diff --git a/crates/occt-inttools/src/face_face.rs b/crates/occt-inttools/src/face_face.rs
+index fe25091..b830abf 100644
+--- a/crates/occt-inttools/src/face_face.rs
++++ b/crates/occt-inttools/src/face_face.rs
+@@ -60,6 +60,7 @@ pub struct FaceFace {
+     my_face2: Option<Face>,
+     my_pnts: Vec<PntOn2Faces>,
+     my_list_of_pnts: Vec<PntOn2S>,
++    my_lost_lines: bool,
+ }
+ 
+ impl Default for FaceFace {
+@@ -90,6 +91,7 @@ impl FaceFace {
+             my_face2: None,
+             my_pnts: Vec::new(),
+             my_list_of_pnts: Vec::new(),
++            my_lost_lines: false,
+         }
+     }
+ 
+@@ -147,12 +149,19 @@ impl FaceFace {
+         self.my_face2.as_ref()
+     }
+ 
++    /// Whether a line was left out because its curve came out far from both surfaces.
++    #[inline]
++    pub fn lost_lines(&self) -> bool {
++        self.my_lost_lines
++    }
++
+     #[inline]
+     pub fn tangent_faces(&self) -> bool {
+         self.my_tangent_faces
+     }
+ 
+     pub fn perform(&mut self, f1: &Face, f2: &Face, ctx: &mut Context) -> Result<()> {
++        self.my_lost_lines = false;
+         self.my_seq_of_curve.clear();
+         self.my_pnts.clear();
+         self.my_is_done = false;
+@@ -640,11 +649,13 @@ impl FaceFace {
+         }
+         // Where the surfaces only touch, the walk can run off along nothing. What is left then is a
+         // curve on neither, and as an edge its tolerance would swallow the vertices around it.
++        let all = self.my_seq_of_curve.len();
+         self.my_seq_of_curve.retain(|ic| {
+             let tol = ic.tolerance();
+             let length = || ic.curve().and_then(|c| chords(c).ok());
+             tol <= FAR_OFF || length().is_none_or(|length| tol <= FAR_OFF * length)
+         });
++        self.my_lost_lines |= self.my_seq_of_curve.len() < all;
+         Ok(())
+     }
+ 
