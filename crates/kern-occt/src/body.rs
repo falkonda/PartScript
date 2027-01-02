@@ -8,7 +8,7 @@ use kern_math::{Aabb3, Transform, Vec3};
 use kern_script::kernel::{EdgeInfo, FaceInfo, KernelError, Mass};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Builder, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Features that own a face or edge, the first one first; more than one where touching faces
@@ -134,6 +134,7 @@ pub struct Inner {
     kin: Option<(Body, Transform)>,
     /// What is known of its faces from the body it was made from, until it has been measured.
     carry: Mutex<Option<Arc<Carry>>>,
+    index: OnceLock<Index>,
     info: Worked<Res<Info>>,
     weight: Worked<Res<Weight>>,
     reach: Worked<Aabb3>,
@@ -156,7 +157,7 @@ impl Body {
     fn with(shape: Shape, parts: Parts, face_tags: Vec<Tags>, edge_tags: Vec<Tags>, sheet: bool, net: Option<Net>) -> Self {
         debug_assert!(parts.faces.len() == face_tags.len() && parts.edges.len() == edge_tags.len());
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self(Arc::new(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, net, face_tags, edge_tags, kin: None, carry: Mutex::new(None), info: Worked::new(), weight: Worked::new(), reach: Worked::new(), tidy: Worked::new(), lies: Worked::new() }))
+        Self(Arc::new(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, net, face_tags, edge_tags, kin: None, carry: Mutex::new(None), index: OnceLock::new(), info: Worked::new(), weight: Worked::new(), reach: Worked::new(), tidy: Worked::new(), lies: Worked::new() }))
     }
 
     /// Everything in it belongs to one feature.
@@ -196,12 +197,14 @@ impl Body {
     fn carry(&self) -> Option<Arc<Carry>> { self.carry.lock().ok()?.clone() }
     /// What this body and another one have in common.
     pub(crate) fn same_as(&self, from: &Body) -> crate::measure::Carried {
-        let (faces, edges) = (Index::new(from.parts.faces.iter().map(|f| f.as_shape())), from.parts.edge_index());
+        let (faces, edges) = (Index::new(from.parts.faces.iter().map(|f| f.as_shape())), from.index());
         crate::measure::Carried {
             faces: self.parts.faces.iter().map(|f| faces.get(f.as_shape()).filter(|i| from.parts.faces[*i].orientation() == f.orientation())).collect(),
             edges: self.parts.edges.iter().map(|e| edges.get(e.edge.as_shape())).collect(), from: from.clone(),
         }
     }
+    /// Finds its edges.
+    pub(crate) fn index(&self) -> &Index { self.index.get_or_init(|| self.parts.edge_index()) }
     pub(crate) fn carrying(self, c: Option<Carry>) -> Self { if let Ok(mut l) = self.carry.lock() { *l = c.map(Arc::new); } self }
     /// What was measured before, if anything.
     pub fn known(&self) -> Option<&Info> { self.info.get()?.as_ref().ok() }

@@ -6,7 +6,8 @@ use crate::body::{Body, Parts, Tags, all, children, compound};
 use crate::boolean::{History, coarse, reach, swept, trace};
 use crate::fail::{Explain, Res, note};
 use crate::geom::{Curve, CurveKind, Surf, SurfKind};
-use crate::measure::Skin;
+use crate::again::{Key, again};
+use crate::measure::{Carried, Skin};
 use crate::merge::merge_near;
 use kern_math::{Aabb3, Point2};
 use kern_script::kernel::Ctx;
@@ -14,7 +15,7 @@ use occt_bop::bopalgo::Operation;
 use occt_classify::brep_class::FaceClassifier;
 use occt_bop::{IndexedSet, ShapeKey, tools};
 use occt_topo::brep::tool as bt;
-use occt_topo::{Builder, Edge, Face, Orientation, Shape, ShapeEnum, State};
+use occt_topo::{Builder, Edge, Face, Orientation, Shape, ShapeEnum, State, top_exp};
 use std::collections::{HashMap, HashSet};
 
 const WHAT: &str = "the faces near the tool cannot be worked on alone";
@@ -100,37 +101,6 @@ fn slim(f: &Face, boxes: &[Aabb3], hair: f64) -> Res<Option<Slim>> {
     Ok(Some(Slim { face: face.oriented(f.as_shape().orientation()), holes: far.into_iter().map(|i| wires[i].clone()).collect() }))
 }
 
-impl Slim {
-    /// `pieces` are what became of the face. `false` if the place of a hole is not plain.
-    fn back(&self, pieces: &[Shape]) -> Res<bool> {
-        let Some(mine) = bt::surface(&self.face).0 else { return Ok(false) };
-        let own: Vec<Face> = pieces.iter().map(|p| Face::from_shape_unchecked(p.oriented(Orientation::Forward))).filter(|p| bt::surface(p).0.is_some_and(|s| std::sync::Arc::ptr_eq(&s, &mine))).collect();
-        let skins: Vec<Skin> = if own.len() > 1 { own.iter().map(Skin::of).collect::<Res<_>>()? } else { vec![] };
-        // the piece that fell into the tool is mostly too small for any
-        let room: Vec<Aabb3> = if own.len() > 1 { own.iter().map(|f| all(f.as_shape(), ShapeEnum::Edge).into_iter().filter_map(|e| Curve::of(&Edge::from_shape_unchecked(e))).fold(Aabb3::EMPTY, |b, c| b.union(c.bounds())).inflate(1e-6)).collect() } else { vec![] };
-        let mut ask: Vec<FaceClassifier> = skins.iter().map(|_| FaceClassifier::new()).collect();
-        for w in &self.holes {
-            let into = if own.len() == 1 { 0 } else {
-                let Some(c) = children(w).into_iter().next().and_then(|e| Curve::of(&Edge::from_shape_unchecked(e))) else { return Ok(false) };
-                let p = c.d0(0.5 * (c.a + c.b));
-                let mut hit = None;
-                for (i, s) in skins.iter().enumerate() {
-                    if !room[i].contains(p) { continue; }
-                    let l = p - s.surf.at.o;
-                    if s.holds_by(Point2::new(l.dot(s.surf.at.x), l.dot(s.surf.at.y)), 1e-7, &mut ask[i]) { if hit.is_some() { return Ok(false); } hit = Some(i); }
-                }
-                let Some(i) = hit else { return Ok(false) };
-                i
-            };
-            let f = own[into].as_shape();
-            f.set_free(true);
-            Builder.add(f, w).because(WHAT)?;
-            f.set_free(false);
-        }
-        Ok(true)
-    }
-}
-
 pub fn near(cx: &Ctx, op: Operation, a: &Body, b: &[&Body]) -> Res<Option<Body>> {
     let fuse = match op { Operation::Fuse => true, Operation::Cut => false, _ => return Ok(None) };
     let whole = |b: &Body| !b.sheet && b.parts.open_edges() == 0 && all(&b.shape, ShapeEnum::Shell).len() == 1;
@@ -147,10 +117,75 @@ pub fn near(cx: &Ctx, op: Operation, a: &Body, b: &[&Body]) -> Res<Option<Body>>
     if touched.is_empty() || touched.len() * 2 > info.len() || grazing(&touched.iter().map(|i| &a.parts.faces[*i]).collect::<Vec<_>>(), b) { return Ok(None); }
     let no = |why: &str| { note("only near faces", &why); Ok(None) };
 
-    let slims: HashMap<ShapeKey, Slim> = touched.iter().filter_map(|i| { let f = &a.parts.faces[*i]; slim(f, &boxes, hair).map(|s| s.map(|s| (key(f.as_shape()), s))).transpose() }).collect::<Res<_>>()?;
+    // The faces near the tools as a small body of their own.
+    let slims: Vec<Option<Slim>> = touched.iter().map(|i| slim(&a.parts.faces[*i], &boxes, hair)).collect::<Res<_>>()?;
+    let of_a = a.index();
+    let small = {
+        let shape = compound(touched.iter().zip(&slims).map(|(i, s)| s.as_ref().map_or(&a.parts.faces[*i], |s| &s.face).as_shape().clone()))?;
+        let parts = Parts::of(&shape);
+        if parts.faces.len() != touched.len() { return no("a face is there twice"); }
+        let tags = touched.iter().map(|i| a.face_tags[*i].clone()).collect();
+        let Some(edges) = parts.edges.iter().map(|e| of_a.get(e.edge.as_shape()).map(|i| a.edge_tags[i].clone())).collect::<Option<Vec<_>>>() else { return no("an edge is not known") };
+        Body::new(shape, parts, tags, edges)
+    };
+    let mut is_near = vec![false; info.len()];
+    touched.iter().for_each(|i| is_near[*i] = true);
+    // Its edges with an untouched face beside them, those faces numbered as they come.
+    let mut beyond: Vec<usize> = vec![];
+    let mut rim: Vec<Option<(usize, bool)>> = vec![];
+    for e in &small.parts.edges {
+        let [s] = &e.sides[..] else { rim.push(None); continue };
+        let Some(far) = of_a.get(e.edge.as_shape()).and_then(|i| a.parts.edges[i].sides.iter().find(|s| !is_near[s.face])) else { return no("an edge is open") };
+        let k = beyond.iter().position(|f| *f == far.face).unwrap_or_else(|| { beyond.push(far.face); beyond.len() - 1 });
+        rim.push(Some((k, !s.reversed)));
+    }
+    // Corners of the untouched faces, which bodies may also have in common where they touch in a point only.
+    let fixed: Vec<Shape> = {
+        let mut mine: HashMap<ShapeKey, bool> = small.parts.edges.iter().flat_map(|e| children(e.edge.as_shape())).map(|v| (ShapeKey(v), false)).collect();
+        for e in a.parts.edges.iter().filter(|e| !e.sides.iter().any(|s| is_near[s.face])) { let (p, q) = top_exp::vertices(&e.edge, false); for v in [p, q] { if let Some(m) = mine.get_mut(&key(v.as_shape())) { *m = true; } } }
+        let mut seen = HashSet::new();
+        small.parts.edges.iter().flat_map(|e| children(e.edge.as_shape())).filter(|v| mine[&key(v)] && seen.insert(key(v))).collect()
+    };
+
+    let mut k = Key::new(if fuse { "join near" } else { "cut near" }, cx.feature);
+    k.body(&small).int(b.len());
+    b.iter().for_each(|b| { k.body(b); });
+    for r in &rim { k.int(r.map_or(0, |r| 2 + 2 * r.0 + usize::from(r.1))); }
+    k.int(fixed.len());
+    fixed.iter().for_each(|v| k.shape(v));
+    let fixed: HashSet<ShapeKey> = fixed.into_iter().map(ShapeKey).collect();
+    let far: HashMap<ShapeKey, usize> = small.parts.edges.iter().zip(&rim).filter_map(|(e, r)| r.map(|r| (key(e.edge.as_shape()), r.0))).collect();
+    let got = again(k, |g: &Option<Near>| g.as_ref().map_or(0, |g| g.0.parts.faces.len()), || {
+        let Some(plain) = joined(cx, fuse, &small, &rim, b)? else { return Ok(None) };
+        let n = merge_near(&plain, &far, fixed.clone())?;
+        Ok(Some((plain, n)))
+    })?;
+    let Some((plain, merged)) = got else { return Ok(None) };
+    // Merging may need some of the untouched faces after all.
+    let mut want = match merged { Ok(n) => return finish(a, &is_near, &slims, &n), Err(w) => w.into_iter().map(|k| beyond[k]).collect::<Vec<_>>() };
+    let mut more: Vec<usize> = vec![];
+    for _ in 0..3 {
+        let old = more.len();
+        for i in want { if !std::mem::replace(&mut is_near[i], true) { more.push(i); } }
+        if more.len() == old { return no("the faces cannot be merged alone"); }
+        let part = with(&plain, a, &more)?;
+        let far = a.parts.edges.iter().filter_map(|e| match &e.sides[..] { [x, y] if is_near[x.face] != is_near[y.face] => Some((key(e.edge.as_shape()), if is_near[x.face] { y.face } else { x.face })), _ => None }).collect();
+        let fixed = a.parts.edges.iter().filter(|e| !e.sides.iter().any(|s| is_near[s.face])).flat_map(|e| children(e.edge.as_shape())).map(ShapeKey).collect();
+        match merge_near(&part, &far, fixed)? { Ok(n) => return finish(a, &is_near, &slims, &n), Err(w) => want = w }
+    }
+    no("too many faces take part")
+}
+
+/// What became of the small body before its faces were merged, and after it, or the faces beside it that are needed for that.
+type Near = (Body, Result<Body, Vec<usize>>);
+
+/// The faces of `small` with the tools joined to them or cut out. `rim` tells for each of its edges whether the face on the other side of it takes
+/// no part, and how that one runs along it.
+fn joined(cx: &Ctx, fuse: bool, small: &Body, rim: &[Option<(usize, bool)>], b: &[&Body]) -> Res<Option<Body>> {
+    let no = |why: &str| { note("only near faces", &why); Ok(None) };
     let mut o = occt_bop::bopalgo::Builder::new();
     let list = |v: &mut dyn Iterator<Item = &Face>| compound(v.map(|f| f.as_shape().clone()));
-    o.set_arguments(vec![list(&mut touched.iter().map(|i| { let f = &a.parts.faces[*i]; slims.get(&key(f.as_shape())).map_or(f, |s| &s.face) }))?, list(&mut b.iter().flat_map(|b| &b.parts.faces))?]);
+    o.set_arguments(vec![list(&mut small.parts.faces.iter())?, list(&mut b.iter().flat_map(|b| &b.parts.faces))?]);
     o.set_non_destructive(true);
     o.perform();
     if o.has_errors() { return no("the port cannot split the faces"); }
@@ -158,43 +193,35 @@ pub fn near(cx: &Ctx, op: Operation, a: &Body, b: &[&Body]) -> Res<Option<Body>>
 
     // What each face became, turned the way it was.
     let mut fate = HashMap::new();
-    let mut split = |f: &Face| -> Res<Option<Vec<Shape>>> {
+    let mut split = |f: &Face| -> Option<Vec<Shape>> {
         let s = f.as_shape();
-        let slim = slims.get(&key(s));
-        let f = slim.map_or(f, |s| &s.face);
-        let Some(im) = o.images().get(&key(f.as_shape())) else { return Ok(Some(vec![s.clone()])) };
+        let Some(im) = o.images().get(&key(s)) else { return Some(vec![s.clone()]) };
         let mut v = vec![];
         for p in im {
             let p = o.shapes_sd().get(&key(p)).unwrap_or(p);
             let (turn, bad) = tools::is_split_to_reverse_face(&Face::from_shape_unchecked(p.clone()), f, &mut context);
-            if bad != 0 { return Ok(None); }
+            if bad != 0 { return None; }
             v.push(if turn { p.oriented(p.orientation().reverse()) } else { p.clone() });
         }
-        if let Some(s) = slim && !s.back(&v)? { return Ok(None); }
         fate.insert(key(s), v.clone());
-        Ok(Some(v))
+        Some(v)
     };
     let mut pieces = |v: &mut dyn Iterator<Item = &Face>| -> Res<Option<Vec<(Shape, Vec<(Shape, bool)>)>>> {
         let mut out = vec![];
         for f in v {
-            let Some(p) = split(f)? else { return Ok(None) };
+            let Some(p) = split(f) else { return Ok(None) };
             for p in p { if !p.is_same(f.as_shape()) { swept(&p)?; } let Some(e) = around(&p) else { return Ok(None) }; out.push((p, e)); }
         }
         Ok(Some(out))
     };
-    let (Some(ours), Some(theirs)) = (pieces(&mut touched.iter().map(|i| &a.parts.faces[*i]))?, pieces(&mut b.iter().flat_map(|b| &b.parts.faces))?) else { return no("a piece of a face has no clear side") };
-    for e in a.parts.edges.iter().map(|e| &e.edge).filter(|e| o.images().contains_key(&key(e.as_shape()))).chain(b.iter().flat_map(|b| b.parts.edges.iter().map(|e| &e.edge))) {
+    let (Some(ours), Some(theirs)) = (pieces(&mut small.parts.faces.iter())?, pieces(&mut b.iter().flat_map(|b| &b.parts.faces))?) else { return no("a piece of a face has no clear side") };
+    for e in small.parts.edges.iter().map(|e| &e.edge).chain(b.iter().flat_map(|b| b.parts.edges.iter().map(|e| &e.edge))) {
         let Some(im) = o.images().get(&key(e.as_shape())) else { continue };
         fate.insert(key(e.as_shape()), im.iter().map(|p| o.shapes_sd().get(&key(p)).unwrap_or(p).clone()).collect());
     }
 
-    // Edges of the large body with one of its untouched faces beside them.
-    let mut is_near = vec![false; info.len()];
-    touched.iter().for_each(|i| is_near[*i] = true);
-    let rim = |near: &[bool]| -> HashMap<ShapeKey, (usize, bool)> {
-        a.parts.edges.iter().filter_map(|e| match &e.sides[..] { [x, y] if near[x.face] != near[y.face] => { let far = if near[x.face] { y } else { x }; Some((key(e.edge.as_shape()), (far.face, far.reversed))) } _ => None }).collect()
-    };
-    let outer = rim(&is_near);
+    // Edges with an untouched face beside them.
+    let outer: HashMap<ShapeKey, bool> = small.parts.edges.iter().zip(rim).filter_map(|(e, r)| r.map(|r| (key(e.edge.as_shape()), r.1))).collect();
 
     // Pieces that both have.
     let both: HashMap<ShapeKey, bool> = { let m: HashMap<ShapeKey, Orientation> = theirs.iter().map(|p| (key(&p.0), p.0.orientation())).collect(); ours.iter().filter_map(|p| m.get(&key(&p.0)).map(|o| (key(&p.0), *o == p.0.orientation()))).collect() };
@@ -241,30 +268,13 @@ pub fn near(cx: &Ctx, op: Operation, a: &Body, b: &[&Body]) -> Res<Option<Body>>
     for (e, t) in kept.iter().flat_map(|p| &p.1) { let u = uses.entry(key(e)).or_default(); if *t { u.1 += 1 } else { u.0 += 1 } }
     if outer.keys().any(|k| !uses.contains_key(k)) { return no("an edge of an untouched face is gone"); }
     for (k, u) in &uses {
-        let u = match outer.get(k) { Some((_, true)) => (u.0, u.1 + 1), Some(_) => (u.0 + 1, u.1), None => *u };
+        let u = match outer.get(k) { Some(true) => (u.0, u.1 + 1), Some(_) => (u.0 + 1, u.1), None => *u };
         if u != (1, 1) { return no("the pieces do not close"); }
     }
 
-    let from: Vec<&Body> = std::iter::once(a).chain(b.iter().copied()).collect();
+    let from: Vec<&Body> = std::iter::once(small).chain(b.iter().copied()).collect();
     let mut fate = Fate(fate);
-    let plain = trace(compound(kept.into_iter().map(|p| p.0))?, &from, &mut fate, cx.feature);
-    // Merging may need some of the untouched faces after all.
-    let mut more: Vec<usize> = vec![];
-    for _ in 0..4 {
-        let part = if more.is_empty() { plain.clone() } else { with(&plain, a, &more)? };
-        let far = rim(&is_near).into_iter().map(|(k, f)| (k, f.0)).collect();
-        // Corners of the untouched faces, which bodies may also have in common where they touch in a point only.
-        let fixed = a.parts.edges.iter().filter(|e| !e.sides.iter().any(|s| is_near[s.face])).flat_map(|e| children(e.edge.as_shape())).map(ShapeKey).collect();
-        match merge_near(&part, &far, fixed)? {
-            Ok(n) => return finish(a, &is_near, &n),
-            Err(want) => {
-                let old = more.len();
-                for i in want { if !std::mem::replace(&mut is_near[i], true) { more.push(i); } }
-                if more.len() == old { return no("the faces cannot be merged alone"); }
-            }
-        }
-    }
-    no("too many faces take part")
+    Ok(Some(trace(compound(kept.into_iter().map(|p| p.0))?, &from, &mut fate, cx.feature)))
 }
 
 /// The features of parts that come from one of two bodies.
@@ -284,16 +294,56 @@ fn with(new: &Body, a: &Body, more: &[usize]) -> Res<Body> {
     Ok(Body::new(shape, parts, f, e))
 }
 
+/// The faces of `n` with the holes of the slim ones in them again. None if the place of a hole is not plain.
+fn back(slims: &[Option<Slim>], n: &Body) -> Res<Option<Vec<Shape>>> {
+    let mut more: Vec<Vec<Shape>> = vec![vec![]; n.parts.faces.len()];
+    let turned = |f: &Face| f.as_shape().orientation() == Orientation::Reversed;
+    for s in slims.iter().flatten() {
+        let mine = Surf::of(&s.face)?;
+        let own: Vec<usize> = (0..more.len()).filter(|i| { let f = &n.parts.faces[*i]; Surf::of(f).is_ok_and(|o| matches!(o.kind, SurfKind::Plane) && o.same(&mine) && (o.at.z.dot(mine.at.z) > 0.0) == (turned(f) == turned(&s.face))) }).collect();
+        let skins: Vec<Skin> = if own.len() > 1 { own.iter().map(|i| Skin::of(&n.parts.faces[*i])).collect::<Res<_>>()? } else { vec![] };
+        // the piece that fell into the tool is mostly too small for any
+        let room: Vec<Aabb3> = if own.len() > 1 { own.iter().map(|i| all(n.parts.faces[*i].as_shape(), ShapeEnum::Edge).into_iter().filter_map(|e| Curve::of(&Edge::from_shape_unchecked(e))).fold(Aabb3::EMPTY, |b, c| b.union(c.bounds())).inflate(1e-6)).collect() } else { vec![] };
+        let mut ask: Vec<FaceClassifier> = skins.iter().map(|_| FaceClassifier::new()).collect();
+        for w in &s.holes {
+            let into = if own.len() == 1 { 0 } else {
+                let Some(c) = children(w).into_iter().next().and_then(|e| Curve::of(&Edge::from_shape_unchecked(e))) else { return Ok(None) };
+                let p = c.d0(0.5 * (c.a + c.b));
+                let mut hit = None;
+                for (i, s) in skins.iter().enumerate() {
+                    if !room[i].contains(p) { continue; }
+                    let l = p - s.surf.at.o;
+                    if s.holds_by(Point2::new(l.dot(s.surf.at.x), l.dot(s.surf.at.y)), 1e-7, &mut ask[i]) { if hit.is_some() { return Ok(None); } hit = Some(i); }
+                }
+                let Some(i) = hit else { return Ok(None) };
+                i
+            };
+            more[own[into]].push(if turned(&n.parts.faces[own[into]]) == turned(&s.face) { w.clone() } else { w.reversed() });
+        }
+    }
+    n.parts.faces.iter().zip(more).map(|(f, more)| {
+        let f = f.as_shape();
+        if more.is_empty() { return Ok(f.clone()); }
+        let base = f.oriented(Orientation::Forward);
+        let out = base.empty_copied();
+        for w in children(&base).iter().chain(&more) { Builder.add(&out, w).because(WHAT)?; }
+        Ok(out.oriented(f.orientation()))
+    }).collect::<Res<Vec<_>>>().map(Some)
+}
+
 /// The untouched faces and the new ones as one solid.
-fn finish(a: &Body, near: &[bool], new: &Body) -> Res<Option<Body>> {
+fn finish(a: &Body, near: &[bool], slims: &[Option<Slim>], new: &Body) -> Res<Option<Body>> {
+    let Some(news) = back(slims, new)? else { note("only near faces", &"a hole has no clear place"); return Ok(None) };
+    let old: Vec<usize> = (0..near.len()).filter(|i| !near[*i]).collect();
     let shell = Builder.make_shell();
-    for f in a.parts.faces.iter().zip(near).filter(|f| !f.1).map(|f| f.0).chain(&new.parts.faces) { Builder.add(shell.as_shape(), f.as_shape()).because(WHAT)?; }
+    for f in old.iter().map(|i| a.parts.faces[*i].as_shape()).chain(&news) { Builder.add(shell.as_shape(), f).because(WHAT)?; }
     shell.as_shape().set_closed(true);
     let solid = Builder.make_solid();
     Builder.add(solid.as_shape(), shell.as_shape()).because(WHAT)?;
     let shape = solid.into_shape();
     let parts = Parts::of(&shape);
     if parts.open_edges() > 0 { note("only near faces", &"the result has open edges"); return Ok(None); }
+    if parts.faces.len() != old.len() + news.len() { note("only near faces", &"a face is there twice"); return Ok(None); }
     // It may have come apart, or hold a hollow now.
     let mut beside = vec![vec![]; parts.faces.len()];
     for e in &parts.edges { let (x, y) = (e.sides[0].face, e.sides[1].face); beside[x].push(y); beside[y].push(x); }
@@ -301,10 +351,14 @@ fn finish(a: &Body, near: &[bool], new: &Body) -> Res<Option<Body>> {
     seen[0] = true;
     while let Some(i) = todo.pop() { n += 1; for j in &beside[i] { if !std::mem::replace(&mut seen[*j], true) { todo.push(*j); } } }
     if n < beside.len() { note("only near faces", &"the result is not in one piece"); return Ok(None); }
-    let (f, e) = tags(&parts, [new, a])?;
-    let b = Body::new(shape, parts, f, e);
-    let carry = b.same_as(a).of(&b.parts);
-    Ok(Some(b.carrying(carry)))
+    // (the faces are in the order in which they were put in)
+    let (of_new, of_a) = (new.index(), a.index());
+    let was: Vec<Option<usize>> = parts.edges.iter().map(|e| of_a.get(e.edge.as_shape())).collect();
+    let e = parts.edges.iter().zip(&was).map(|(e, was)| of_new.get(e.edge.as_shape()).map(|i| &new.edge_tags[i]).or(was.map(|i| &a.edge_tags[i])).cloned()).collect::<Option<Vec<_>>>().because("internal error: an unknown edge")?;
+    let f = old.iter().map(|i| a.face_tags[*i].clone()).chain(new.face_tags.iter().cloned()).collect();
+    let same = |s: &Shape| (0..near.len()).filter(|i| near[*i]).find(|i| a.parts.faces[*i].as_shape().is_equal(s));
+    let carry = Carried { from: a.clone(), faces: old.iter().map(|i| Some(*i)).chain(news.iter().map(same)).collect(), edges: was }.of(&parts);
+    Ok(Some(Body::new(shape, parts, f, e).carrying(carry)))
 }
 
 #[cfg(test)]
