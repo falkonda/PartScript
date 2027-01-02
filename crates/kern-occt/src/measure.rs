@@ -530,9 +530,9 @@ impl Skin {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn flat_pass(c: &Curve, s: &Side, o: Vec3, ex: Vec3, ey: Vec3, a: &mut f64, mx: &mut f64, my: &mut f64) {
+fn flat_pass(c: &Curve, back: bool, o: Vec3, ex: Vec3, ey: Vec3, a: &mut f64, mx: &mut f64, my: &mut f64) {
     let n = match c.kind { CurveKind::Line { .. } => 2, CurveKind::Other => 12, _ => 10 };
-    let sign = if s.reversed { -1.0 } else { 1.0 };
+    let sign = if back { -1.0 } else { 1.0 };
     for w in c.breaks().windows(2) {
         let (m, h) = (0.5 * (w[0] + w[1]), 0.5 * (w[1] - w[0]));
         for (x, g) in gauss(n) {
@@ -582,7 +582,7 @@ pub fn squares(body: &Body) -> Res<[f64; 6]> {
         for (e, k) in &of_face[i] {
             let Some(l) = ready.curve(*e) else { continue };
             let side = &body.parts.edges[*e].sides[*k];
-            flat_pass(l, side, o, ex, ey, &mut a, &mut mx, &mut my);
+            flat_pass(l, side.reversed, o, ex, ey, &mut a, &mut mx, &mut my);
             flat_squares(l, side, o, ex, ey, &mut q);
         }
         let g = n * h;
@@ -634,18 +634,18 @@ impl Carried {
 }
 
 /// What a body needs to be measured, each worked out when it is asked for.
-struct Ready<'a> { body: &'a Body, known: Option<Arc<Carry>>, curves: Vec<OnceLock<Option<Curve>>>, skins: Vec<OnceLock<Res<Skin>>>, /** The edges of every face and which of their sides, so that a face does not search the whole list. */ of_face: Vec<Vec<(usize, usize)>> }
+struct Ready<'a> { body: &'a Body, known: Option<Arc<Carry>>, curves: Vec<OnceLock<Option<Box<Curve>>>>, skins: Vec<OnceLock<Res<Box<Skin>>>>, /** The edges of every face that has to be measured and which of their sides, so that a face does not search the whole list. */ of_face: Vec<Vec<(usize, usize)>> }
 
 impl<'a> Ready<'a> {
     fn new(body: &'a Body, known: Option<Arc<Carry>>) -> Self {
         let parts = &body.parts;
+        let new = |f: usize| known.as_ref().is_none_or(|k| k.faces[f].is_none());
         let mut of_face: Vec<Vec<(usize, usize)>> = vec![vec![]; parts.faces.len()];
-        for (i, e) in parts.edges.iter().enumerate() { for (k, s) in e.sides.iter().enumerate() { of_face[s.face].push((i, k)); } }
-        let empty = |n: usize| (0..n).map(|_| ()).collect::<Vec<()>>();
-        Self { body, known, curves: empty(parts.edges.len()).into_iter().map(|()| OnceLock::new()).collect(), skins: empty(parts.faces.len()).into_iter().map(|()| OnceLock::new()).collect(), of_face }
+        for (i, e) in parts.edges.iter().enumerate() { for (k, s) in e.sides.iter().enumerate().filter(|s| new(s.1.face)) { of_face[s.face].push((i, k)); } }
+        Self { body, known, curves: std::iter::repeat_with(OnceLock::new).take(parts.edges.len()).collect(), skins: std::iter::repeat_with(OnceLock::new).take(parts.faces.len()).collect(), of_face }
     }
-    fn curve(&self, e: usize) -> Option<&Curve> { self.curves[e].get_or_init(|| { let c = Curve::of(&self.body.parts.edges[e].edge); if c.is_none() { note("measure", &"an edge has no curve"); } c }).as_ref() }
-    fn skin(&self, f: usize) -> Res<&Skin> { self.skins[f].get_or_init(|| Skin::of(&self.body.parts.faces[f])).as_ref().map_err(KernelError::clone) }
+    fn curve(&self, e: usize) -> Option<&Curve> { self.curves[e].get_or_init(|| { let c = Curve::of(&self.body.parts.edges[e].edge); if c.is_none() { note("measure", &"an edge has no curve"); } c.map(Box::new) }).as_deref() }
+    fn skin(&self, f: usize) -> Res<&Skin> { self.skins[f].get_or_init(|| Skin::of(&self.body.parts.faces[f]).map(Box::new)).as_deref().map_err(KernelError::clone) }
     fn old_face(&self, i: usize) -> Option<&Arc<FaceRaw>> { let k = self.known.as_ref()?; k.faces[i].map(|j| &k.raw.faces[j]) }
     fn old_edge(&self, i: usize) -> Option<&Arc<EdgeRaw>> { let k = self.known.as_ref()?; k.edges[i].map(|j| &k.raw.edges[j]) }
     fn edge_box(&self, e: usize) -> Aabb3 { self.old_edge(e).map_or_else(|| self.curve(e).map_or(Aabb3::EMPTY, Curve::bounds), |r| r.bounds) }
@@ -666,16 +666,20 @@ impl<'a> Ready<'a> {
             if let Some(r) = self.old_face(i) { return Ok((r.sum, r.holes.clone())); }
             let s = self.skin(i)?;
             let (SurfKind::Plane, Some(n)) = (s.surf.kind, s.normal(0.0, 0.0)) else { return Ok((s.sum(o, body.sheet), vec![])) };
-            let (ex, base) = (s.surf.at.x, self.of_face[i].first().and_then(|(e, _)| self.curve(*e)).map_or(s.surf.at.o, |c| c.d0(c.a)));
+            let (ex, rings) = (s.surf.at.x, &parts.rows[i].rings);
+            let base = rings.iter().flat_map(|r| &r.passes).find_map(|p| Curve::of(&p.edge)).map_or(s.surf.at.o, |c| c.d0(c.a));
             let ey = n.cross(ex);
-            let mut wires: Vec<(usize, f64, f64, f64)> = vec![];
-            let mut place: HashMap<usize, usize> = HashMap::new();
-            for (e, k) in &self.of_face[i] {
-                let side = &parts.edges[*e].sides[*k];
-                let w = *place.entry(side.wire).or_insert_with(|| { wires.push((side.wire, 0.0, 0.0, 0.0)); wires.len() - 1 });
-                let w = &mut wires[w];
-                if let Some(c) = self.curve(*e) { flat_pass(c, side, base, ex, ey, &mut w.1, &mut w.2, &mut w.3); }
-            }
+            let turned = parts.faces[i].as_shape().orientation() == Orientation::Reversed;
+            // (a loop that was there before, seen from the same place, is not gone along again)
+            let wires: Vec<(usize, f64, f64, f64)> = rings.iter().enumerate().filter(|r| !r.1.passes.is_empty()).map(|(w, r)| {
+                let from = [base, ex, ey];
+                if let Ok(l) = r.sum.lock() && let Some((at, t, [a, x, y])) = *l && at == from && t == turned { return (w, a, x, y); }
+                let mut sum = [0.0; 3];
+                let [a, x, y] = &mut sum;
+                for p in &r.passes { if let Some(back) = p.reversed && let Some(c) = Curve::of(&p.edge) { flat_pass(&c, back != turned, base, ex, ey, a, x, y); } }
+                if let Ok(mut l) = r.sum.lock() { *l = Some((from, turned, sum)); }
+                (w, sum[0], sum[1], sum[2])
+            }).collect();
             let (a, mx, my) = wires.iter().fold((0.0, 0.0, 0.0), |s, w| (s.0 + w.1, s.1 + w.2, s.2 + w.3));
             let h = (base - o).dot(n);
             // Position relative to `o`, integrated over the face.

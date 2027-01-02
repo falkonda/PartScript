@@ -49,7 +49,7 @@ pub(crate) fn of(m: Arc<Mesh>, tags: Tags) -> Res<Body> {
 }
 /// `shape` is the small square.
 pub(crate) fn with(shape: occt_topo::Shape, net: Net, tags: Tags) -> Body {
-    let parts = Parts { edges: vec![], ..Parts::of(&shape) };
+    let parts = Parts::bare(Parts::faces_of(&shape));
     Body::netted(shape, parts, vec![tags], net)
 }
 

@@ -229,7 +229,7 @@ fn built(sheet: &Body, front: f64, back: f64, more: &[(usize, f64)], by: u32, ti
         tags.push(vec![by]);
     }
     let shape = compound(faces.iter().map(|f| f.as_shape().clone()))?;
-    let b = Body::new(shape, Parts { faces, edges: vec![] }, tags, vec![]);
+    let b = Body::new(shape, Parts::bare(faces), tags, vec![]);
     Ok((net, b))
 }
 

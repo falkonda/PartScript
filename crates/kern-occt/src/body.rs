@@ -1,6 +1,6 @@
 //! A solid or flat sheet with the features its faces and edges came from.
 use crate::fail::{Explain, Res};
-use crate::geom::motion;
+use crate::geom::{Curve, CurveKind, motion};
 use crate::measure::{Carry, Info, Raw, Weight, measure, weigh};
 use crate::rest::Home;
 use crate::tri::{self, Net};
@@ -8,7 +8,7 @@ use crate::worked::Worked;
 use kern_math::{Aabb3, Transform, Vec3};
 use kern_script::kernel::{EdgeInfo, FaceInfo, KernelError, Mass};
 use occt_topo::brep::tool as bt;
-use occt_topo::{Builder, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum};
+use occt_topo::{Builder, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, top_exp};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -20,8 +20,9 @@ pub type Tags = Vec<u32>;
 #[derive(Clone, Debug)]
 pub struct Side {
     pub face: usize,
-    /// Position of the wire in the face.
+    /// Position of the wire in the face, and of this pass in the wire.
     pub wire: usize,
+    pub at: u32,
     /// Runs against the edge, as seen with the material on the left.
     pub reversed: bool,
 }
@@ -30,16 +31,68 @@ pub struct RealEdge {
     pub edge: Edge,
     /// Two for a closed body, one at the rim of a sheet.
     pub sides: Vec<Side>,
+    /// Numbers for its two corners. Two corners may have the same one, but one corner has always the same.
+    pub ends: [u32; 2],
 }
 
 /// The parts of a shape in a fixed order, without seams and points that pose as edges.
 pub struct Parts {
     pub faces: Vec<Face>,
     pub edges: Vec<RealEdge>,
+    /// What is known of each face by itself. Bodies with the same face share it.
+    pub rows: Vec<Arc<Row>>,
+    pub index: Index,
+}
+
+/// One pass of an edge in a loop.
+pub struct Pass { pub edge: Edge, /** Runs against the loop. None if it lies inside of the face. */ pub reversed: Option<bool>, degenerated: bool, ends: [u32; 2] }
+
+/// What the loops of a face have been found to enclose, and as seen from where.
+pub type Enclosed = ([Vec3; 3], bool, [f64; 3]);
+
+/// A loop of a face. A hole stays the same one when the face is cut somewhere else.
+pub struct Ring {
+    pub passes: Vec<Pass>,
+    mids: OnceLock<Vec<Option<Vec3>>>,
+    room: OnceLock<Option<Aabb3>>,
+    /// Its part of the integrals over a flat face.
+    pub sum: Mutex<Option<Enclosed>>,
+}
+impl Ring {
+    pub fn of(wire: &Shape) -> Self {
+        let number = |v: &Shape| if v.is_null() { 0 } else { let h = v.hash_code(); (h ^ (h >> 32)) as u32 };
+        let passes = children(wire).into_iter().filter(|e| e.shape_type() == ShapeEnum::Edge).map(|e| {
+            let reversed = match e.orientation() { Orientation::Forward => Some(false), Orientation::Reversed => Some(true), _ => None };
+            let edge = Edge::from_shape_unchecked(e).oriented(Orientation::Forward);
+            let (v, w) = top_exp::vertices(&edge, false);
+            Pass { degenerated: bt::degenerated(&edge), ends: [number(v.as_shape()), number(w.as_shape())], edge, reversed }
+        }).collect();
+        Self { passes, mids: OnceLock::new(), room: OnceLock::new(), sum: Mutex::new(None) }
+    }
+    /// Halfway along each edge.
+    pub fn mids(&self) -> &[Option<Vec3>] { self.mids.get_or_init(|| self.passes.iter().map(|p| { let c = Curve::of(&p.edge)?; Some(c.d0(0.5 * (c.a + c.b))) }).collect()) }
+    /// The box around it, if it is known exactly.
+    pub fn room(&self) -> Option<Aabb3> {
+        *self.room.get_or_init(|| self.passes.iter().try_fold(Aabb3::EMPTY, |b, p| { let c = Curve::of(&p.edge)?; (!matches!(c.kind, CurveKind::Other)).then(|| b.union(c.bounds())) }))
+    }
+}
+
+/// The loops of a face, and what is found out about the face.
+pub struct Row { pub rings: Vec<Arc<Ring>>, elementary: OnceLock<bool>, /** How it lies, and whether it is hollow. */ pub sits: OnceLock<(crate::show::Sits, bool)> }
+impl Row {
+    pub fn of(f: &Face) -> Self { Self::with(children(&f.oriented(Orientation::Forward).into_shape()).iter().map(|w| Arc::new(Ring::of(w))).collect()) }
+    pub fn with(rings: Vec<Arc<Ring>>) -> Self { Self { rings, elementary: OnceLock::new(), sits: OnceLock::new() } }
 }
 
 impl Parts {
     pub fn of(shape: &Shape) -> Self {
+        let faces = Self::faces_of(shape);
+        let rows = faces.iter().map(|f| Arc::new(Row::of(f))).collect();
+        Self::with(faces, rows)
+    }
+    /// What is known of the faces is known already.
+    pub fn again(shape: &Shape, rows: Vec<Arc<Row>>) -> Self { Self::with(Self::faces_of(shape), rows) }
+    pub fn faces_of(shape: &Shape) -> Vec<Face> {
         let mut faces: Vec<Face> = vec![];
         let mut seen = IndexedMapOfShape::new();
         let mut ex = Explorer::find(shape, ShapeEnum::Face);
@@ -48,44 +101,55 @@ impl Parts {
             if !seen.contains(f) { seen.add(f); faces.push(Face::from_shape_unchecked(f.clone())); }
             ex.next();
         }
+        faces
+    }
+    /// From faces that are all different.
+    pub fn with(faces: Vec<Face>, rows: Vec<Arc<Row>>) -> Self {
         let mut map = IndexedMapOfShape::new();
         let mut edges: Vec<RealEdge> = vec![];
-        for (i, f) in faces.iter().enumerate() {
+        let mut gone: Vec<bool> = vec![];
+        for (i, (f, row)) in faces.iter().zip(&rows).enumerate() {
             let turned = f.as_shape().orientation() == Orientation::Reversed;
-            for (w, wire) in children(&f.oriented(Orientation::Forward).into_shape()).iter().enumerate() {
-                for e in children(wire) {
-                    if e.shape_type() != ShapeEnum::Edge { continue; }
+            for (w, ring) in row.rings.iter().enumerate() {
+                for (at, p) in ring.passes.iter().enumerate() {
                     let n = map.extent();
-                    let k = map.add(&e);
-                    let o = e.orientation();
-                    if k > n { edges.push(RealEdge { edge: Edge::from_shape_unchecked(e).oriented(Orientation::Forward), sides: Vec::with_capacity(2) }); }
-                    if matches!(o, Orientation::Forward | Orientation::Reversed) {
-                        edges[k - 1].sides.push(Side { face: i, wire: w, reversed: (o == Orientation::Reversed) != turned });
-                    }
+                    let k = map.add(p.edge.as_shape());
+                    if k > n { edges.push(RealEdge { edge: p.edge.clone(), sides: Vec::with_capacity(2), ends: p.ends }); gone.push(p.degenerated); }
+                    if let Some(r) = p.reversed { edges[k - 1].sides.push(Side { face: i, wire: w, at: at as u32, reversed: r != turned }); }
                 }
             }
         }
-        edges.retain(|e| !bt::degenerated(&e.edge) && !(e.sides.len() == 2 && e.sides[0].face == e.sides[1].face));
-        Self { faces, edges }
+        let mut places = Vec::with_capacity(edges.len());
+        let mut n = 0;
+        for (e, gone) in edges.iter().zip(gone) { if gone || e.sides.len() == 2 && e.sides[0].face == e.sides[1].face { places.push(u32::MAX); } else { places.push(n); n += 1; } }
+        if (n as usize) < edges.len() { let mut i = 0; edges.retain(|_| { i += 1; places[i - 1] != u32::MAX }); }
+        Self { faces, edges, rows, index: Index { map, places } }
     }
+    /// Faces alone.
+    pub fn bare(faces: Vec<Face>) -> Self { let rows = faces.iter().map(|_| Arc::new(Row::with(vec![]))).collect(); Self::with(faces, rows) }
+    /// Halfway along an edge.
+    pub fn mid(&self, e: usize) -> Option<Vec3> { let s = self.edges[e].sides.first()?; self.rows[s.face].rings[s.wire].mids()[s.at as usize] }
+    /// The port sees the surface of a face as one of its simple kinds.
+    pub fn elementary(&self, i: usize) -> bool { *self.rows[i].elementary.get_or_init(|| crate::measure::elementary(&self.faces[i])) }
 
     /// Every edge has material on exactly one side of each of its two faces.
     pub fn open_edges(&self) -> usize { self.edges.iter().filter(|e| e.sides.len() != 2 || e.sides[0].reversed == e.sides[1].reversed).count() }
 
     pub fn face_index(&self) -> Index { Index::new(self.faces.iter().map(|f| f.as_shape())) }
-    pub fn edge_index(&self) -> Index { Index::new(self.edges.iter().map(|e| e.edge.as_shape())) }
+    /// Finds its edges.
+    pub fn edge_index(&self) -> &Index { &self.index }
 }
 
 /// Finds a face or edge of the port in a list.
-pub struct Index { map: IndexedMapOfShape }
+pub struct Index { map: IndexedMapOfShape, /** Where each of them stands in the list, if some were left out. */ places: Vec<u32> }
 
 impl Index {
     pub fn new<'a>(it: impl Iterator<Item = &'a Shape>) -> Self {
         let mut map = IndexedMapOfShape::new();
         it.for_each(|s| { map.add(s); });
-        Self { map }
+        Self { map, places: vec![] }
     }
-    pub fn get(&self, s: &Shape) -> Option<usize> { self.map.find_index(s).checked_sub(1) }
+    pub fn get(&self, s: &Shape) -> Option<usize> { { let i = self.map.find_index(s).checked_sub(1)?; match self.places.get(i) { None => Some(i), Some(n) => (*n != u32::MAX).then_some(*n as usize) } } }
 }
 
 pub fn children(s: &Shape) -> Vec<Shape> {
@@ -135,7 +199,6 @@ pub struct Inner {
     kin: OnceLock<(Body, Transform)>,
     /// What is known of its faces from the body it was made from, until it has been measured.
     carry: Mutex<Option<Arc<Carry>>>,
-    index: Mutex<Option<Arc<Index>>>,
     info: Worked<Res<Info>>,
     /// What was measured before it rested.
     was: Option<(Arc<Raw>, Mass)>,
@@ -161,7 +224,7 @@ impl Inner {
     pub(crate) fn again(id: u64, shape: Shape, sheet: bool, parts: Parts, face_tags: Vec<Tags>, edge_tags: Vec<Tags>, was: Option<(Arc<Raw>, Mass)>, carry: Option<Arc<Carry>>, tidy: Option<bool>) -> Self {
         let t = Worked::new();
         if let Some(v) = tidy { t.get_or(|| v); }
-        Self { id, shape, sheet, parts, net: None, face_tags, edge_tags, kin: OnceLock::new(), carry: Mutex::new(carry), index: Mutex::new(None), info: Worked::new(), was, weight: Worked::new(), reach: Worked::new(), tidy: t, lies: Worked::new() }
+        Self { id, shape, sheet, parts, net: None, face_tags, edge_tags, kin: OnceLock::new(), carry: Mutex::new(carry), info: Worked::new(), was, weight: Worked::new(), reach: Worked::new(), tidy: t, lies: Worked::new() }
     }
     pub(crate) fn kin(&self) -> Option<&(Body, Transform)> { self.kin.get() }
     pub(crate) fn tidied(&self) -> Option<bool> { self.tidy.get().copied() }
@@ -178,7 +241,7 @@ impl Body {
     fn with(shape: Shape, parts: Parts, face_tags: Vec<Tags>, edge_tags: Vec<Tags>, sheet: bool, net: Option<Net>) -> Self {
         debug_assert!(parts.faces.len() == face_tags.len() && parts.edges.len() == edge_tags.len());
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self::from(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, net, face_tags, edge_tags, kin: OnceLock::new(), carry: Mutex::new(None), index: Mutex::new(None), info: Worked::new(), was: None, weight: Worked::new(), reach: Worked::new(), tidy: Worked::new(), lies: Worked::new() })
+        Self::from(Inner { id: NEXT.fetch_add(1, Ordering::Relaxed), shape, sheet, parts, net, face_tags, edge_tags, kin: OnceLock::new(), carry: Mutex::new(None), info: Worked::new(), was: None, weight: Worked::new(), reach: Worked::new(), tidy: Worked::new(), lies: Worked::new() })
     }
 
     /// Everything in it belongs to one feature.
@@ -232,16 +295,8 @@ impl Body {
             edges: self.parts.edges.iter().map(|e| edges.get(e.edge.as_shape())).collect(), from: from.clone(),
         }
     }
-    /// Finds its edges. Only the bodies that were worked on last keep it, because in a long part it adds up.
-    pub(crate) fn index(&self) -> Arc<Index> {
-        static LAST: Mutex<std::collections::VecDeque<std::sync::Weak<Inner>>> = Mutex::new(std::collections::VecDeque::new());
-        if let Ok(l) = self.index.lock() && let Some(i) = &*l { return i.clone(); }
-        let i = Arc::new(self.parts.edge_index());
-        if let Ok(mut l) = self.index.lock() { *l = Some(i.clone()); }
-        let old = LAST.lock().ok().and_then(|mut l| { l.push_back(self.full.get().map_or_else(std::sync::Weak::new, Arc::downgrade)); if l.len() > 32 { l.pop_front() } else { None } });
-        if let Some(b) = old.and_then(|b| b.upgrade()) && let Ok(mut l) = b.index.lock() { *l = None; }
-        i
-    }
+    /// Finds its edges.
+    pub(crate) fn index(&self) -> &Index { self.parts.edge_index() }
     pub(crate) fn carrying(self, c: Option<Carry>) -> Self {
         if let Some(c) = &c { let _ = self.home.news.set(c.news()); }
         if let Ok(mut l) = self.carry.lock() { *l = c.map(Arc::new); }

@@ -216,7 +216,7 @@ fn possible(op: Operation, a: &[&Body], b: &[&Body], out: &[Body], gap: f64) -> 
         let whole = out.iter().try_fold(Aabb3::EMPTY, |x, b| b.bounds().map(|b| x.union(b))).map_err(|e| e.message)?;
         for b in a.iter().chain(b) {
             let x = b.bounds().map_err(|e| e.message)?;
-            let room = 1e-6 + gap + 1e-3 * if b.parts.faces.iter().all(crate::measure::elementary) { 0.0 } else { x.size().norm() };
+            let room = 1e-6 + gap + 1e-3 * if (0..b.parts.faces.len()).all(|i| b.parts.elementary(i)) { 0.0 } else { x.size().norm() };
             let y = whole.inflate(room);
             if !(y.contains(x.min) && y.contains(x.max)) { return Err(format!("{x:?} has got lost from {whole:?}")); }
         }
@@ -225,7 +225,7 @@ fn possible(op: Operation, a: &[&Body], b: &[&Body], out: &[Body], gap: f64) -> 
 }
 
 /// Free-form faces are boxed by sampling, so leave room.
-pub fn reach(b: &Body) -> Res<Aabb3> { let x = b.bounds()?; Ok(x.inflate(1e-6 + 1e-3 * if b.parts.faces.iter().all(crate::measure::elementary) { 0.0 } else { x.size().norm() })) }
+pub fn reach(b: &Body) -> Res<Aabb3> { let x = b.bounds()?; Ok(x.inflate(1e-6 + 1e-3 * if (0..b.parts.faces.len()).all(|i| b.parts.elementary(i)) { 0.0 } else { x.size().norm() })) }
 
 /// Groups of bodies whose boxes touch, in order of their first member.
 fn groups(all: &[&Body]) -> Res<Vec<Vec<usize>>> {

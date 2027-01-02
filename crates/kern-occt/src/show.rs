@@ -109,14 +109,16 @@ pub fn lies(b: &Body) -> Res<&[Lie]> {
         let mut many = vec![0; b.parts.faces.len()];
         for s in b.parts.edges.iter().flat_map(|e| &e.sides) { many[s.face] += 1; }
         let mut rims: Vec<Vec<Vec3>> = many.into_iter().map(Vec::with_capacity).collect();
-        for e in &b.parts.edges {
-            let Some(c) = Curve::of(&e.edge) else { continue };
-            let mid = c.d0(0.5 * (c.a + c.b));
+        for (i, e) in b.parts.edges.iter().enumerate() {
+            let Some(mid) = b.parts.mid(i) else { continue };
             for s in &e.sides { rims[s.face].push(mid); }
         }
-        b.parts.faces.iter().zip(rims).zip(&b.face_tags).map(|((f, rim), from)| {
+        b.parts.faces.iter().zip(rims).zip(&b.face_tags).zip(&b.parts.rows).map(|(((f, rim), from), row)| {
+            if let Some((sits, hollow)) = row.sits.get().copied() { return Ok(Lie { sits, hollow, rim, from: from.clone() }); }
             let s = Surf::of(f)?;
             let (sits, hollow) = sits(&s, f.orientation() == occt_topo::Orientation::Reversed, rim.first().copied().unwrap_or(s.at.o));
+            // (how some others lie is told by the first of their edges, and that may be another one in the next body)
+            if !matches!(s.kind, SurfKind::Other) { let _ = row.sits.set((sits, hollow)); }
             Ok(Lie { sits, hollow, rim, from: from.clone() })
         }).collect()
     })).as_deref().map_err(Clone::clone)

@@ -2,7 +2,7 @@
 //! before. The shapes are shared, but what is known of the faces is written down for each body, and that adds up to gigabytes. So only
 //! the bodies that were used last have all of it at hand. The others keep their shape, whose each face is, and what was measured before
 //! it was rounded, which they share too. The rest is put together again as soon as somebody asks, and comes to the very same.
-use crate::body::{Inner, Parts, Tags};
+use crate::body::{Inner, Parts, Row, Tags};
 use crate::measure::{Carry, Raw};
 use kern_script::kernel::Mass;
 use occt_topo::Shape;
@@ -21,7 +21,7 @@ impl Lists {
 }
 
 /// What a body keeps.
-struct Rest { shape: Shape, sheet: bool, faces: Lists, edges: Lists, raw: Option<(Arc<Raw>, Mass)>, carry: Option<Arc<Carry>>, tidy: Option<bool>, last: Weak<Inner> }
+struct Rest { shape: Shape, rows: Vec<Arc<Row>>, sheet: bool, faces: Lists, edges: Lists, raw: Option<(Arc<Raw>, Mass)>, carry: Option<Arc<Carry>>, tidy: Option<bool>, last: Weak<Inner> }
 
 enum State { Awake(Arc<Inner>), Asleep(Box<Rest>) }
 
@@ -62,7 +62,7 @@ impl Home {
         let b = {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let r = match &*s { State::Awake(b) => return b.clone(), State::Asleep(r) => r };
-            let b = r.last.upgrade().unwrap_or_else(|| Arc::new(Inner::again(self.id, r.shape.clone(), r.sheet, Parts::of(&r.shape), r.faces.open(), r.edges.open(), r.raw.clone(), r.carry.clone(), r.tidy)));
+            let b = r.last.upgrade().unwrap_or_else(|| Arc::new(Inner::again(self.id, r.shape.clone(), r.sheet, Parts::again(&r.shape, r.rows.clone()), r.faces.open(), r.edges.open(), r.raw.clone(), r.carry.clone(), r.tidy)));
             *s = State::Awake(b.clone());
             b
         };
@@ -82,7 +82,7 @@ impl Home {
             assert!(p.edges.len() == b.parts.edges.len() && p.edges.iter().zip(&b.parts.edges).all(|(a, b)| a.edge.as_shape().is_same(b.edge.as_shape())), "its edges stand in another order");
         }
         let (raw, carry) = b.measured();
-        let rest = Rest { shape: b.shape.clone(), sheet: b.sheet, faces: Lists::new(&b.face_tags), edges: Lists::new(&b.edge_tags), raw, carry, tidy: b.tidied(), last: Arc::downgrade(b) };
+        let rest = Rest { shape: b.shape.clone(), rows: b.parts.rows.clone(), sheet: b.sheet, faces: Lists::new(&b.face_tags), edges: Lists::new(&b.edge_tags), raw, carry, tidy: b.tidied(), last: Arc::downgrade(b) };
         *s = State::Asleep(Box::new(rest));
         AWAKE.fetch_sub(self.size, Ordering::Relaxed);
     }
