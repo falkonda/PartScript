@@ -35,6 +35,7 @@ mod profile;
 mod rail;
 mod room;
 mod reach;
+mod rest;
 mod ruled;
 mod scale;
 mod score;
@@ -137,7 +138,14 @@ impl kern_script::Kernel for Occt {
     fn check(&self, b: &Body) -> Res<Vec<String>> { if b.net.is_some() { tri::check(b) } else { ask::check(b) } }
     fn write(&self, cx: &Ctx, format: Format, parts: &[Part<'_, Body>]) -> Res<Vec<u8>> { ask::write(cx, format, parts) }
     fn read(&self, cx: &Ctx, bytes: &[u8]) -> Res<Vec<Body>> { match tri::read(cx, bytes) { Some(r) => r, None => file::bodies(cx, bytes) } }
-    fn size(&self, b: &Body) -> usize { if let Some(n) = &b.net { let (m, t) = n.source(); return if *t == Transform::IDENTITY { 24 * m.p.len() + 12 * m.t.len() + 4096 } else { 2048 + 24 * m.p.len() }; } if b.kin().is_some() { 1024 * (b.parts.faces.len() + 1) + 512 * b.parts.edges.len() } else { let [f, e] = b.news(); 4096 * (f + 1) + 1024 * e + 900 * (b.parts.faces.len() + b.parts.edges.len()) } }
+    fn size(&self, b: &Body) -> usize {
+        // one without many faces may be a mesh or a copy, all others need not be woken
+        let [faces, edges] = b.count();
+        if faces < 2 && let Some(n) = &b.net { let (m, t) = n.source(); return if *t == Transform::IDENTITY { 24 * m.p.len() + 12 * m.t.len() + 4096 } else { 2048 + 24 * m.p.len() }; }
+        // what is shared with the body before it is counted there, and what comes and goes is not counted
+        let [f, e] = b.news();
+        4096 * (f + 1) + 1024 * e + 100 * (faces + edges)
+    }
 }
 
 /// A mesh cannot be what others are cut along.

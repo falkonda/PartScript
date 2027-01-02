@@ -735,6 +735,12 @@ pub fn measure(body: &Body, weight: &Worked<Res<Weight>>, known: Option<Arc<Carr
         let mid = match c.kind { CurveKind::Circle { at, .. } if c.is_full() => at.o, _ => c.d0(c.half()) };
         Ok(Arc::new(EdgeRaw { kind, bounds, len: c.length(), mid, bend }))
     }).into_iter().collect::<Res<_>>()?;
+    Ok(told(body, Arc::new(Raw { o: weight.o, faces, edges }), weight.mass))
+}
+
+/// What is said of a body by what was measured.
+pub fn told(body: &Body, raw: Arc<Raw>, mass: Mass) -> Info {
+    let (faces, edges, parts) = (&raw.faces, &raw.edges, &body.parts);
     let bounds = faces.iter().fold(Aabb3::EMPTY, |a, b| a.union(b.bounds));
     let size = if bounds.is_empty() { 0.0 } else { bounds.size().norm() };
     let bounds = tidy_box(bounds, size);
@@ -747,7 +753,7 @@ pub fn measure(body: &Body, weight: &Worked<Res<Weight>>, known: Option<Arc<Carr
         let inner = e.sides.iter().any(|s| faces[s.face].holes.contains(&s.wire));
         EdgeInfo { kind: r.kind, bounds: tidy_box(r.bounds, size), len: r.len, mid: tidy(r.mid, size), bend: r.bend, inner, faces: sides, origin, also }
     }).collect();
-    Ok(Info { faces: of_faces, edges: of_edges, mass: weight.mass, bounds, raw: Some(Arc::new(Raw { o: weight.o, faces, edges })) })
+    Info { faces: of_faces, edges: of_edges, mass, bounds, raw: Some(raw) }
 }
 
 fn bend<'a>(e: &crate::body::RealEdge, c: &Curve, skin: &dyn Fn(usize) -> Res<&'a Skin>) -> Res<Bend> {
