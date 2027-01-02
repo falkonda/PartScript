@@ -84,12 +84,15 @@ enum Grows { Yes, No, Unsure }
 /// [`sound`] without the port's own check of all faces.
 fn closed(old: &Body, new: Body, grows: Grows, margin: f64) -> Result<Body, String> {
     let text = |e: KernelError| e.message;
+    // both are measured from the same place, so that what is learned of one can be used for what is made of it
+    let x = old.bounds().map_err(text)?.inflate(margin);
+    let new = if new.is_weighed() { new } else { let c = new.same_as(old).of(&new.parts); new.carrying(c) };
     let (a, b) = (old.mass().map_err(text)?.volume, new.mass().map_err(text)?.volume);
     if new.parts.open_edges() > 0 { return Err(format!("{} open edges", new.parts.open_edges())); }
     if !(b > 0.0) { return Err(format!("volume {b}")); }
     let e = 1e-9 * a;
     if grows == Grows::Yes && b < a + e || grows == Grows::No && b > a - e { return Err(format!("volume {a} became {b}")); }
-    let (x, y) = (old.bounds().map_err(text)?.inflate(margin), new.bounds().map_err(text)?);
+    let y = new.bounds().map_err(text)?;
     if !(x.contains(y.min) && x.contains(y.max)) { return Err(format!("box {x:?} became {y:?}")); }
     Ok(new)
 }
