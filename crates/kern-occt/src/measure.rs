@@ -625,7 +625,9 @@ impl Carried {
         };
         let bends = self.edges.iter().zip(&body.edges).map(|(j, e)| j.is_some_and(|j| {
             let o = &old.edges[j];
-            e.sides.len() == o.sides.len() && e.sides.iter().zip(&o.sides).all(|(a, b)| a.reversed == b.reversed && like(a.face, b.face))
+            // (a face that was worked on stands at another place now, and so its edges may have their sides the other way round)
+            let as_before = |a: &Side, b: &Side| a.reversed == b.reversed && like(a.face, b.face);
+            match (&e.sides[..], &o.sides[..]) { ([a], [b]) => as_before(a, b), ([a, b], [c, d]) => as_before(a, c) && as_before(b, d) || as_before(a, d) && as_before(b, c), _ => false }
         })).collect();
         Some(Carry { raw, faces: self.faces, edges: self.edges, bends })
     }
