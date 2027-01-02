@@ -62,9 +62,19 @@ const MOST: usize = 60_000;
 
 fn kept() -> &'static Mutex<Kept> { static K: OnceLock<Mutex<Kept>> = OnceLock::new(); K.get_or_init(Mutex::default) }
 
+static OFF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Does some work without looking at what came out before, to hold the one against the other. That goes for all threads until it is done.
+pub fn anew<T>(work: impl FnOnce() -> T) -> T {
+    use std::sync::atomic::Ordering::SeqCst;
+    struct On; impl Drop for On { fn drop(&mut self) { OFF.fetch_sub(1, SeqCst); } }
+    OFF.fetch_add(1, SeqCst);
+    let _on = On;
+    work()
+}
+
 /// What came out the last time, or else the work is done. An error is not kept. `size` counts the faces in it.
 pub fn again<T: Clone + Send + Sync + 'static>(k: Key, size: impl Fn(&T) -> usize, work: impl FnOnce() -> Res<T>) -> Res<T> {
-    if k.blank { return work(); }
+    if k.blank || OFF.load(std::sync::atomic::Ordering::SeqCst) > 0 { return work(); }
     if let Ok(mut l) = kept().lock() {
         l.clock += 1;
         let now = l.clock;
